@@ -358,9 +358,9 @@ Two host details every engine must handle:
 
 ## 12. Licensing
 
-- Perpendiculars' own code: an OSI-approved licence (proposal: Apache-2.0 for
-  host and guest code; GPL-compatible so we can ship QEMU, WinFsp and
-  virtio-win drivers alongside).
+- Perpendiculars' own code is licensed under **Apache-2.0**
+  ([ADR 0002](decisions/0002-licence.md)). QEMU, WinFsp and the virtio-win
+  drivers ship alongside it under their own licences.
 - Third-party components and their licences are tracked in a
   `THIRD_PARTY_NOTICES` file; GPL source we ship (QEMU and patches) is
   published with each release.

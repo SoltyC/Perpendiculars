@@ -1,0 +1,80 @@
+# Stage 0 spike checklist
+
+Goal: prove Windows 11 ARM64 installs and runs on Hypervisor.framework with the
+platform in [ARCHITECTURE.md §5](../../docs/ARCHITECTURE.md), and find every
+driver gap. Copy this file to `results/<chip>-<macOS>.md` (for example
+`results/m4-air-macos26.md`) and fill it in.
+
+## 0. Before you start
+
+- [ ] Xcode command-line tools: `xcode-select --install`
+- [ ] Homebrew installed
+- [ ] About 80 GB free disk (the VM disk is sparse; Windows uses ~25 GB)
+- [ ] Windows 11 ARM64 ISO from Microsoft's official "Download Windows 11
+      for Arm-based PCs" page
+- [ ] virtio-win ISO from the Fedora virtio-win project (stable release)
+
+## 1. Capability probe
+
+```bash
+./tools/perp-probe/build.sh && ./tools/perp-probe/build/perp-probe
+```
+
+- [ ] Paste the full output into your results file.
+
+## 2. Driver audit
+
+```bash
+./spikes/stage0/audit-virtio-win.sh ~/Downloads/virtio-win.iso
+```
+
+- [ ] Paste the table into your results file. We need ARM64 Windows 11 builds
+      of: NetKVM, vioserial, Balloon, viorng, viostor, viogpudo, viofs.
+
+## 3. Install Windows
+
+```bash
+./spikes/stage0/boot-windows.sh setup ~/Downloads/Win11_ARM64.iso ~/Downloads/virtio-win.iso
+```
+
+| Check | Result | Notes |
+| --- | --- | --- |
+| UEFI boots the installer | | |
+| Installer sees the NVMe disk without extra drivers | | |
+| "This PC can't run Windows 11" does **not** appear (TPM and Secure Boot checks pass) | | |
+| Install finishes; time taken | | |
+| Local account possible (which bypass command worked) | | |
+| Reaches the desktop | | |
+
+## 4. In Windows
+
+| Check | How | Result |
+| --- | --- | --- |
+| Keyboard and mouse work, pointer not captured | use it | |
+| TPM 2.0 present | Win+R → `tpm.msc` | |
+| Secure Boot state | Win+R → `msinfo32` → "Secure Boot State" | |
+| Sound plays (HD Audio inbox driver) | play a video / test sound | |
+| Microphone (HD Audio input) | Sound settings → Input | |
+| Network after installing NetKVM from the virtio-win disc | Device Manager → update driver | |
+| Device Manager: devices with no driver | list each one | |
+| x64 app runs under Prism | install e.g. 7-Zip x64 or Notepad++ x64 | |
+| Windows Update works | Settings → Windows Update | |
+| Activation with your key | Settings → System → Activation | |
+| Display resolution options (expect fixed until Stage 2) | Display settings | |
+| Shutdown from Start menu closes QEMU cleanly | | |
+| Reboot works | | |
+
+## 5. Rough performance
+
+| Check | Result |
+| --- | --- |
+| Boot to login screen (seconds, stopwatch) | |
+| Geekbench 6 CPU (ARM64 Windows build) single / multi | |
+| Same Geekbench on macOS for comparison | |
+| CrystalDiskMark sequential read / write | |
+| Idle CPU of QEMU in Activity Monitor with Windows idle | |
+
+## 6. Notes
+
+Anything surprising, crashes, logs (`~/PerpendicularsSpike/qemu.log`,
+`~/PerpendicularsSpike/tpm/swtpm.log`).

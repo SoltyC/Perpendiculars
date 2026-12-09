@@ -20,7 +20,9 @@ in a window:
 - **Fast and light**: built directly on Apple's Hypervisor.framework, with
   snapshots and clones on APFS.
 
-> Status: **planning**. Nothing is runnable yet. See the plan below.
+> Status: **Stage 0 (feasibility)**. There is no app yet. The Stage 0 test
+> kit (capability probe and Windows boot test) is in
+> [spikes/stage0](spikes/stage0/CHECKLIST.md).
 
 ## Documents
 
@@ -29,6 +31,8 @@ in a window:
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the system is built: host app, engine, firmware, devices, guest tools, chip support |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | The stages we build it in, with deliverables, exit criteria and risks |
 | [docs/decisions/](docs/decisions/) | Architecture decision records (ADRs) |
+| [spikes/stage0/](spikes/stage0/CHECKLIST.md) | Stage 0 test kit: boot Windows 11 ARM on your Mac and record what works |
+| [tools/perp-probe/](tools/perp-probe/) | Reports what your Mac's chip and hypervisor support |
 
 ## What Perpendiculars is not
 
@@ -36,3 +40,7 @@ in a window:
   key and download Windows from Microsoft.
 - It does not run x86 Windows. Apple silicon runs the ARM64 edition of
   Windows 11, which runs most x86/x64 apps through emulation.
+
+## Licence
+
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

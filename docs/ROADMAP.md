@@ -37,25 +37,29 @@ Stage 7                                                               ongoing â†
 project.
 
 Work:
-- Repository, licence (Apache-2.0 proposed), code of conduct, contribution
+- Repository, licence (Apache-2.0, done: ADR 0002), code of conduct, contribution
   guide, security policy, `THIRD_PARTY_NOTICES`.
 - Apple Developer Program account; request the hypervisor entitlement setup
   and, early, the `com.apple.vm.networking` entitlement (approval takes time).
 - **Spike:** boot Windows 11 ARM64 from the official ISO with upstream QEMU
   `-accel hvf`, EDK2 with Secure Boot and Microsoft 2023 keys enrolled, swtpm,
-  NVMe disk, xHCI + USB keyboard/tablet, ramfb, user-mode network. Do it on
-  M1 and on the newest chip available.
+  NVMe disk, xHCI + USB keyboard/tablet, ramfb, user-mode network. Run it
+  first on the M4 MacBook Air, then on an M1 (the most limited chip).
+  The kit is in `spikes/stage0/` (start with `CHECKLIST.md`).
 - Audit what Windows ARM64 supports in-box (NVMe, xHCI, HD Audio) and what the
   virtio-win ARM64 drivers cover (storage, net, serial, balloon, rng,
   viogpudo, virtio-fs). List every gap.
 - Capability probe tool (`perp-probe`): prints CPU features, max IPA size,
   nested-virt and `hv_gic` support. Run it on every chip we can get.
-- First ADRs: hypervisor backend (ADR 0001), licence, guest agent transport,
+- First ADRs: hypervisor backend (ADR 0001), licence (ADR 0002, done), guest agent transport,
   display pipeline.
-- Buy or borrow test Macs: one each of M1, M2, M3, M4, M5 at minimum.
+- Test Macs: an M4 MacBook Air is available now. Still needed: an M1
+  (smallest guest address space, no nested virtualization; a used M1 Mac
+  mini is the cheapest option), then M2, M3 and M5, borrowed or from
+  community testers running the probe and checklist.
 
 Exit criteria:
-- Windows 11 ARM64 installs and reaches the desktop on M1 and M3+, with
+- Windows 11 ARM64 installs and reaches the desktop on the M4, then on an M1, with
   Secure Boot on and the TPM visible in Windows.
 - A written list of driver gaps with an owner for each.
 

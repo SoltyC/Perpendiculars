@@ -1,0 +1,368 @@
+# Perpendiculars architecture
+
+This document describes how Perpendiculars is built. The order in which we
+build it is in [ROADMAP.md](ROADMAP.md).
+
+## 1. Goals and constraints
+
+**Goals**
+
+1. Run Windows 11 ARM64 on every Apple silicon Mac, free of charge.
+2. Make Windows feel native on macOS: windows, clipboard, files, displays,
+   input, audio and devices should just work.
+3. Be fast: near-native CPU performance, fast disk, low idle overhead, long
+   battery life.
+4. Be safe: the VM must not be able to compromise the Mac.
+
+**Hard constraints**
+
+- Apple silicon runs **Windows 11 on ARM** (ARM64), not x86 Windows. Windows
+  11 ARM runs most x86/x64 apps itself through its built-in Prism emulator,
+  so we do not have to.
+- Windows 11 requires **UEFI, Secure Boot, TPM 2.0**, 4 GB RAM and 64 GB
+  disk.
+- We **never distribute Windows**. Users download the official ARM64 ISO from
+  Microsoft and enter their own product key.
+- Shipping a Mac app outside the App Store requires an Apple Developer ID
+  (signing + notarization) and the `com.apple.security.hypervisor`
+  entitlement. Shipping our own Windows kernel drivers requires Microsoft
+  attestation signing (an EV code-signing certificate). The app is free to
+  users; these are the project's running costs.
+
+**Prior art to learn from (not copy)**: UTM (QEMU on macOS, open source),
+VMware Fusion, Parallels Desktop, Apple's Virtualization.framework samples,
+the rust-vmm project, Cloud Hypervisor, libkrun.
+
+## 2. System overview
+
+```
+┌──────────────────────────── macOS host ─────────────────────────────┐
+│                                                                     │
+│  Perpendiculars.app  (Swift, SwiftUI + AppKit + Metal)              │
+│  ├─ Control Center    VM library, create / start / stop, settings   │
+│  ├─ Setup Assistant   ISO download, unattended install, licence key │
+│  ├─ VM Window         Metal renderer, keyboard / mouse capture      │
+│  ├─ Intersect mode    one NSWindow per Windows app window           │
+│  ├─ Integration svc   clipboard, drag & drop, file shares, Dock     │
+│  └─ Menu bar extra    quick actions                                 │
+│           │  Engine API (XPC)        ▲ IOSurface frames (shared mem) │
+│           ▼                          │                              │
+│  perp-engine  (one process per VM, sandboxed, hypervisor entitled)  │
+│  ├─ Engine A: QEMU + hvf accelerator     (Stages 1–4)               │
+│  └─ Engine B: native Rust VMM on HVF     (Stage 5+)                 │
+│     vCPUs · memory · GICv3 · timers · UEFI · TPM · virtio · USB …   │
+│           │                                                         │
+│  Hypervisor.framework  (Apple, kernel)                              │
+└───────────┼─────────────────────────────────────────────────────────┘
+            ▼
+┌──────────────────────────── Windows 11 ARM64 guest ─────────────────┐
+│  Perpendiculars Guest Tools (MSI)                                   │
+│  ├─ Drivers        virtio storage/net/serial/balloon, display, FS   │
+│  ├─ perp-service   SYSTEM service: time, shutdown, updates, shares  │
+│  └─ perp-agent     per-user agent: clipboard, resolution, windows,  │
+│                    app list, file associations, notifications       │
+│        ▲ agent channel (virtio-serial, later virtio-vsock)          │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+### Components and languages
+
+| Component | Language / tech | Why |
+| --- | --- | --- |
+| Host app | Swift, SwiftUI, AppKit, Metal | Native look, windowing, Metal rendering, Keychain, Dock integration |
+| Engine API | XPC with Codable messages, mirrored as a C ABI for the Rust engine | Process isolation, crash containment |
+| Native engine | Rust | Device emulation is the VM's security boundary; memory safety matters most here |
+| QEMU engine | Upstream QEMU + small patch set, C | Proven Windows ARM64 support |
+| Firmware | EDK2 `ArmVirtPkg`, built by us | Open-source UEFI with Secure Boot |
+| TPM | swtpm / libtpms | Software TPM 2.0 |
+| Guest agent and service | Rust (`windows-rs`), cross-compiled to `aarch64-pc-windows-msvc` | One language with the engine; no runtime to install |
+| Guest installer | WiX (MSI), signed | Silent install during setup, clean upgrades |
+| CLI | Swift (`perpctl`) talking to the same Engine API | Scripting and automation |
+
+### Proposed repository layout
+
+```
+perpendiculars/
+├─ apps/macos/            Perpendiculars.app (Xcode project, Swift packages)
+├─ engine/
+│  ├─ api/                Engine API schema (shared by app, CLI and engines)
+│  ├─ native/             Rust VMM (workspace: vcpu, memory, devices, virtio …)
+│  └─ qemu/               QEMU build scripts, pinned version, patch set
+├─ firmware/              EDK2 build, Secure Boot key enrolment, NVRAM template
+├─ guest/windows/
+│  ├─ agent/              perp-agent (Rust)
+│  ├─ service/            perp-service (Rust)
+│  ├─ drivers/            driver sources (ours) and pinned third-party drivers
+│  └─ installer/          WiX MSI + guest tools ISO builder
+├─ tools/perpctl/         command-line tool
+├─ ci/                    build, signing, notarization, test-farm scripts
+└─ docs/                  architecture, roadmap, ADRs
+```
+
+## 3. Host application
+
+### Control Center
+- Library of VMs, each a bundle: `~/Library/Application Support/Perpendiculars/VMs/<name>.perpvm/`
+  containing `config.json`, `disk.img`, `nvram.fd`, `tpm/`, `snapshots/`, `icon.png`.
+- Start, stop, pause, suspend, restart, delete, clone, snapshot.
+- Per-VM settings: CPU count, memory, disk size, shared folders, network
+  mode, display mode, devices, performance profile (battery / balanced / max).
+- Defaults chosen from the Mac: half the performance cores, a third of RAM
+  (minimum 4 GB), 64 GB sparse disk.
+
+### Setup Assistant (the "first five minutes")
+1. Detect the chip and its capabilities (see §8) and explain what will work.
+2. Get Windows: link to Microsoft's official Windows 11 ARM64 ISO download, or
+   let the user pick an ISO they already have. Verify it is an ARM64 image.
+3. Ask for edition, account name, password, optional product key (stored in
+   the Keychain, never sent anywhere but the VM) and language.
+4. Generate an `autounattend.xml` and a small secondary ISO containing it and
+   the guest tools: partitions the disk, skips the online-account and network
+   requirements of OOBE where Windows allows it, creates a local account, and
+   installs drivers and guest tools.
+5. Boot, install unattended with a progress view, reboot into a ready
+   desktop. Target: under 20 minutes on an M1, no user input after step 3.
+
+Activation is between the user and Microsoft. Perpendiculars only passes the
+key the user typed into the unattended setup, or lets them activate later in
+Windows Settings.
+
+### VM Window
+- `NSView` backed by a `CAMetalLayer`. The engine renders the guest
+  framebuffer into an **IOSurface** shared with the app; the app samples it as
+  a Metal texture and presents it, with only dirty regions uploaded.
+- Retina: the guest renders at the window's backing pixel size; the agent sets
+  Windows DPI scaling to match (100% / 150% / 200%).
+- Live resize: the window size is sent to the guest agent, which changes the
+  Windows resolution (needs the display driver from §6).
+- Full screen per display, and multi-display (one guest monitor per Mac
+  display) later.
+- Input: keyboard events translated from macOS key codes to USB HID usages;
+  absolute pointer through a USB tablet (no mouse capture needed); configurable
+  shortcut mapping (Cmd ↔ Ctrl for copy/paste, Cmd-Tab stays on macOS unless
+  captured); trackpad gestures mapped to Windows precision touchpad events in a
+  later stage.
+
+### Intersect mode (Windows apps as Mac windows)
+- The guest agent reports every visible top-level window: handle, title,
+  icon, rectangle, z-order, state, owner process. It sends deltas whenever
+  something changes.
+- The host creates one borderless, shadowed `NSWindow` per Windows window and
+  draws the matching region of the guest framebuffer into it. The guest
+  desktop is sized to cover the union of the Mac's displays; the Windows
+  taskbar and wallpaper are hidden.
+- Focus, moves, resizes, minimise and close are sent back to the agent, which
+  applies them with Win32 calls.
+- Each running Windows app gets a Dock icon and appears in Cmd-Tab (through a
+  lightweight per-app helper process or `NSApplication` proxy).
+- The Windows Start menu becomes a Dock folder / Launchpad folder; Mac files
+  can be opened with Windows apps ("Open with ▸ Windows ▸ Word"), and Windows
+  apps can be registered for file types.
+
+### Integration services (host side of the agent channel)
+- Clipboard: text, RTF, HTML, images, file lists (files transferred through
+  the shared-folder service).
+- Drag and drop: Finder → Windows window (copy in), Windows → Finder (copy out).
+- Shared folders: Home, Desktop, Documents, Downloads or any folder, mapped as
+  drive letters in Windows.
+- Time sync after sleep, graceful shutdown on quit, Windows notifications
+  shown as macOS notifications, battery status passed to the guest (ACPI).
+
+## 4. Engine API
+
+A small, versioned API every engine implements. Messages are defined once in
+`engine/api` and generated for Swift and Rust.
+
+```
+create(config) / destroy
+start / stop(force) / pause / resume
+suspend(to: file) / restore(from: file)
+snapshot.create / snapshot.restore / snapshot.delete
+display.attach → IOSurface handles + dirty-rect notifications
+input.key(usage, down) / input.pointer(x, y, buttons) / input.scroll / input.touch
+agent.open() → bidirectional byte stream to the guest agent
+devices.usb.attach(id) / devices.usb.detach(id)
+stats → CPU, memory, disk and network counters
+events → state changes, guest crash, agent connected, errors
+```
+
+The engine runs in its own process per VM so a crashing or compromised VM
+cannot take the app (or other VMs) down. The engine process is sandboxed and
+holds only the entitlements it needs: hypervisor, file access to its VM
+bundle and user-chosen shares, and network.
+
+## 5. Virtual machine platform
+
+What the guest sees. Chosen so that **Windows installs with its inbox drivers
+alone**, and our drivers add speed and integration afterwards.
+
+| Area | Device | Windows driver | Notes |
+| --- | --- | --- | --- |
+| CPU | ARMv8 vCPUs via HVF | inbox | Count and features from the host; see §8 |
+| Interrupts | GICv3 | inbox | QEMU: emulated. Native: in-kernel `hv_gic` (macOS 15+) |
+| Timers | ARM generic timer | inbox | Virtual timer handled by HVF |
+| Firmware | EDK2 UEFI with Secure Boot, ACPI tables | — | Enrol Microsoft's 2023 Secure Boot certificates (Microsoft's 2011 certificates expire during 2026), keeping the 2011 ones for older install media |
+| TPM | TPM 2.0 (CRB interface) via swtpm | inbox | State stored per VM, encrypted with a key in the Keychain |
+| Boot disk | NVMe | inbox (`stornvme`) | Lets Windows install without extra drivers |
+| Fast disk | virtio-blk | virtio-win `viostor` | Optional switch after install |
+| Network | virtio-net | virtio-win `NetKVM` (ARM64) | Installed from the guest tools ISO during setup |
+| USB | xHCI controller + HID keyboard + HID tablet | inbox | Absolute pointer, no capture |
+| Display | ramfb at boot, then virtio-gpu | inbox Basic Display, then `viogpudo` / our driver | See §6 |
+| Audio | Intel HDA (initial), virtio-sound (later) | inbox HD Audio, later ours | Validate HDA on ARM64 in Stage 0 |
+| Agent channel | virtio-serial port `org.perpendiculars.agent.0` | virtio-win `vioser` | Later virtio-vsock |
+| Memory | virtio-balloon + free page reporting | virtio-win `Balloon` | Return unused RAM to macOS |
+| Entropy | virtio-rng | virtio-win `viorng` | |
+| Shared folders | over the agent channel (v1), virtio-fs (v2) | WinFsp-based | See §7 |
+| Power, battery | ACPI GED, battery device | inbox | Shutdown button, battery level |
+
+The exact ARM64 coverage of the virtio-win driver set is audited in Stage 0;
+any gap becomes our own driver work.
+
+### Storage
+- Disk images are **raw sparse files on APFS**. Snapshots and VM clones use
+  `clonefile()`: instant, and they only use space for blocks that change.
+- The QEMU engine can use qcow2 where it helps, but raw + APFS clones is the
+  default for both engines so VM bundles stay portable between them.
+- TRIM / discard is passed through so deleted Windows files free Mac space.
+
+### Networking
+- Default: **user-mode NAT** inside the engine (QEMU's `user` network first,
+  our own NAT stack in the native engine). Needs no privileges or special
+  entitlements and works on Wi-Fi and VPNs.
+- Optional: **bridged / shared** through `vmnet.framework`. This needs the
+  `com.apple.vm.networking` entitlement, which Apple grants on request; until
+  we have it, bridged mode needs a small privileged helper.
+- Port forwarding UI for running servers inside Windows.
+
+### Suspend, resume and snapshots
+- Suspend writes guest RAM plus device state to the VM bundle and resumes in
+  seconds. Memory images are compressed and written sparsely.
+- Snapshots: disk via APFS clone, plus an optional memory image for
+  "running" snapshots.
+
+## 6. Graphics
+
+Graphics is the hardest part to make feel native, so it is layered:
+
+1. **Boot and install**: UEFI GOP framebuffer (ramfb) → Microsoft Basic
+   Display Adapter. Works with zero drivers. Fixed resolution.
+2. **Display driver (Stage 2)**: virtio-gpu with a WDDM **display-only
+   driver** (start from virtio-win's `viogpudo`, ARM64 build). Gives arbitrary
+   resolutions, live resize, Retina sizes, multiple monitors, hardware cursor.
+   3D in Windows still renders on the CPU through Microsoft's WARP, which is
+   good enough for desktop apps, Office and browsers.
+3. **3D acceleration (Stage 6)**: a paravirtual GPU. The guest needs a full
+   WDDM driver (kernel-mode miniport + user-mode drivers) that sends rendering
+   commands to the host; the host executes them on Metal. Candidate approach:
+   Vulkan forwarded over virtio-gpu (as Mesa's Venus does on Linux), executed
+   on the host through a Vulkan-on-Metal layer (MoltenVK or KosmicKrisp), with
+   DirectX in the guest mapped to Vulkan by DXVK (D3D9–11) and vkd3d-proton
+   (D3D12). This is multi-quarter research with real risk; it is scheduled
+   last and does not block anything else.
+
+## 7. Windows Guest Tools
+
+Shipped as `PerpendicularsTools.iso` attached at setup and installed silently;
+updated later from the host.
+
+- **Drivers**: virtio storage, network, serial, balloon, rng, display, file
+  sharing. Third-party drivers are pinned to known versions and kept signed by
+  their publishers; our own drivers go through Microsoft attestation signing.
+- **perp-service** (runs as SYSTEM): time sync, graceful shutdown and restart,
+  guest tools self-update, shared-folder drive mounting, memory balloon
+  coordination.
+- **perp-agent** (runs in each user session): clipboard, resolution and DPI
+  changes, window tracking for Intersect mode, Start-menu app list and icons,
+  launching apps on request, file associations, drag and drop, notification
+  forwarding, cursor shape.
+- **Protocol**: length-prefixed messages over the agent channel, encoded with
+  a versioned schema (e.g. protobuf or CBOR), with a handshake that negotiates
+  features so host and guest tools versions can differ.
+- **Shared folders**:
+  - v1: a WinFsp-based file system in the guest that talks to a file server in
+    the host app over the agent channel. Works on both engines.
+  - v2: virtio-fs in the native engine (a macOS FUSE-protocol server in Rust),
+    using the upstream virtio-fs Windows driver with WinFsp. Much faster.
+  - WinFsp is GPLv3 with an exception for open-source software, which a
+    licence approved by the OSI covers.
+
+## 8. Chip and macOS compatibility
+
+Perpendiculars never keys features off a chip name. At start-up it probes the
+hardware and Hypervisor.framework, then enables what is available:
+
+- `sysctl` `hw.optional.arm.FEAT_*` flags for CPU features to expose to the guest.
+- `hv_vm_config_get_max_ipa_size()` for the largest guest memory map.
+- `hv_vm_config_get_el2_supported()` for nested virtualization.
+- `hv_gic_*` availability for the in-kernel interrupt controller.
+- Performance vs efficiency core counts for vCPU placement and defaults.
+
+New chips work on day one as long as Apple keeps Hypervisor.framework
+compatible, and get new features as soon as the probe sees them.
+
+| Chip | Windows 11 ARM | Nested virtualization in Windows (WSL 2, Hyper-V, VBS / Memory integrity, Windows Sandbox) | Notes |
+| --- | --- | --- | --- |
+| M1 family | Yes | No (hardware lacks it) | Smallest guest address space; memory limit set by the probe |
+| M2 family | Yes | No (hardware lacks it) | |
+| M3 family | Yes | Yes, on macOS 15 or later | |
+| M4 family | Yes | Yes, on macOS 15 or later | |
+| M5 family | Yes | Yes, on macOS 15 or later | |
+| M6 and later | Expected | Expected | Enabled automatically by the capability probe |
+
+**Minimum macOS**: macOS 14 Sonoma for the QEMU engine. The native engine
+targets macOS 15 Sequoia or later (in-kernel GIC, nested virtualization); on
+macOS 14 the app keeps using the QEMU engine.
+
+Two host details every engine must handle:
+- Apple silicon uses **16 KB pages**; guest memory and MMIO mappings must be
+  16 KB aligned on the host side, while Windows uses 4 KB pages internally.
+- vCPU threads must run with the right QoS so macOS schedules them on
+  performance cores when busy and efficiency cores when idle.
+
+## 9. Security
+
+- The engine process is the security boundary: sandboxed, least entitlements,
+  no access to the user's files beyond the VM bundle and folders they shared.
+- Native engine devices are written in Rust, fuzzed (virtio queues, MMIO,
+  agent protocol) and reviewed.
+- Shared folders are opt-in, scoped, and can be read-only. Clipboard and
+  drag-and-drop sharing can be turned off per VM.
+- TPM state and stored product keys are encrypted with keys in the macOS
+  Keychain.
+- Signed and notarized builds, signed updates (Sparkle with EdDSA keys), a
+  published security policy and a private disclosure channel.
+
+## 10. Distribution and updates
+
+- Direct download (DMG) from the project website and GitHub Releases, plus a
+  Homebrew cask. Not the Mac App Store at first: its sandbox rules make
+  networking, USB and helper processes harder.
+- Sparkle for app updates; guest tools update through the agent.
+- Telemetry off by default; opt-in crash reports only.
+
+## 11. Testing
+
+- **Unit tests** for the app, engine API, agent protocol and devices run on
+  GitHub-hosted macOS runners. Those runners are themselves VMs on Apple
+  silicon without nested virtualization, so they cannot boot a guest.
+- **Integration tests** run on a self-hosted **Mac test farm** (Mac minis /
+  MacBooks covering M1, M2, M3, M4, M5, later M6), on the oldest and newest
+  supported macOS. Each night: create a VM from the ISO unattended, boot,
+  install guest tools, run guest-side checks (resolution change, clipboard,
+  shares, network, audio, suspend/resume), shut down.
+- **Performance benchmarks** tracked over time: boot time, Geekbench /
+  CPU-bound suite, disk throughput (fio / DiskSpd), network (iperf3), idle CPU
+  and energy impact.
+- **Fuzzing** of device emulation and the agent protocol (cargo-fuzz),
+  running continuously.
+
+## 12. Licensing
+
+- Perpendiculars' own code: an OSI-approved licence (proposal: Apache-2.0 for
+  host and guest code; GPL-compatible so we can ship QEMU, WinFsp and
+  virtio-win drivers alongside).
+- Third-party components and their licences are tracked in a
+  `THIRD_PARTY_NOTICES` file; GPL source we ship (QEMU and patches) is
+  published with each release.
+- Name and branding are our own; we do not reuse other products' names,
+  logos, icons or UI.

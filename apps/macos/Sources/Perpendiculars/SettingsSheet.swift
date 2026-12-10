@@ -30,6 +30,16 @@ struct SettingsSheet: View {
     }
     private var changes: [String]? { settings.arguments(name: vm.name, from: original) }
 
+    private var displayFooter: String {
+        if vm.installPending {
+            return "Windows can follow the window\u{2019}s size once it is installed."
+        }
+        if settings.resizableDisplay {
+            return "Windows changes its resolution to fit the window (with the virtio GPU driver from setup). Its startup and recovery screens are not shown. If the screen stays black after starting, turn this off."
+        }
+        return "Windows keeps one resolution; the window scales it."
+    }
+
     private var fastDiskFooter: String {
         if vm.installPending {
             return "Available once Windows is installed."
@@ -76,10 +86,18 @@ struct SettingsSheet: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Section("Display") {
+                Section {
                     Picker("Show Windows", selection: $settings.display) {
                         ForEach(DisplayChoice.allCases) { Text($0.label).tag($0) }
                     }
+                    Toggle("Resize Windows with the window", isOn: $settings.resizableDisplay)
+                        .disabled(vm.installPending)
+                } header: {
+                    Text("Display")
+                } footer: {
+                    Text(displayFooter)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 Section {
                     ForEach($settings.forwards) { $forward in

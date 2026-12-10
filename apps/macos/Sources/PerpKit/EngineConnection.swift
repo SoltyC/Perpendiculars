@@ -117,26 +117,51 @@ public final class EngineConnection: @unchecked Sendable {
         shutdown(fd, SHUT_RDWR)
     }
 
-    /// One Engine API request line.
-    public static func request(id: UInt64, events: [InputEvent]) throws -> Data {
-        struct Params: Encodable { let events: [InputEvent] }
+    private static func line<P: Encodable>(id: UInt64, method: String, params: P) throws -> Data {
         struct Envelope: Encodable {
             let id: UInt64
             let method: String
-            let params: Params
+            let params: P
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        var data = try encoder.encode(Envelope(id: id, method: "input", params: Params(events: events)))
+        var data = try encoder.encode(Envelope(id: id, method: method, params: params))
         data.append(0x0A)
         return data
+    }
+
+    /// One Engine API request line with input.
+    public static func request(id: UInt64, events: [InputEvent]) throws -> Data {
+        struct Params: Encodable { let events: [InputEvent] }
+        return try line(id: id, method: "input", params: Params(events: events))
+    }
+
+    /// One Engine API request line asking Windows for a screen size.
+    public static func request(id: UInt64, displayWidth: Int, displayHeight: Int) throws -> Data {
+        struct Params: Encodable {
+            let width: Int
+            let height: Int
+        }
+        return try line(id: id, method: "set_display_size",
+                        params: Params(width: displayWidth, height: displayHeight))
     }
 
     /// Sends input; returns at once.
     public func send(_ events: [InputEvent]) {
         guard !events.isEmpty else { return }
+        write { id in try Self.request(id: id, events: events) }
+    }
+
+    /// Asks Windows for a screen of `width` × `height` pixels (resizable
+    /// displays); returns at once. The engine rounds it to a size Windows
+    /// takes.
+    public func setDisplaySize(width: Int, height: Int) {
+        write { id in try Self.request(id: id, displayWidth: width, displayHeight: height) }
+    }
+
+    private func write(_ request: @escaping @Sendable (UInt64) throws -> Data) {
         queue.async { [self] in
-            guard isOpen, let data = try? Self.request(id: nextID, events: events) else { return }
+            guard isOpen, let data = try? request(nextID) else { return }
             nextID += 1
             let ok = data.withUnsafeBytes { raw -> Bool in
                 var offset = 0

@@ -304,6 +304,15 @@ fn handle<W: Write>(
         }
         return Ok(());
     }
+    if matches!(message, Message::SetDisplay { .. }) {
+        // The resolution is set on the user's desktop.
+        if shared.has(feature::DISPLAY)
+            && let Some(relay) = &shared.relay
+        {
+            relay.to_agent(&message, payload);
+        }
+        return Ok(());
+    }
     if matches!(message, Message::SharedFolders { .. }) {
         // Drives belong to the user's logon, so the agent maps them.
         if shared.has(feature::SHARED_FOLDERS)
@@ -759,6 +768,7 @@ mod tests {
                     features: vec![
                         "clipboard".into(),
                         "shared-folders".into(),
+                        "display".into(),
                         "something-else".into(),
                     ],
                 }),
@@ -842,6 +852,31 @@ mod tests {
         agent.send(&mapped, &[]).unwrap();
         loop {
             if recv(&mut host) == mapped {
+                break;
+            }
+        }
+
+        // The window's size goes to the agent, and the mode it set back.
+        let size = Message::SetDisplay {
+            width: 1512,
+            height: 944,
+            scale_percent: 100,
+        };
+        host.send(&size, &[]).unwrap();
+        let got = loop {
+            if let Ok(frame) = agent.recv() {
+                break frame.message;
+            }
+        };
+        assert_eq!(got, Incoming::Known(size));
+        let changed = Message::DisplayChanged {
+            width: 1512,
+            height: 944,
+            scale_percent: 100,
+        };
+        agent.send(&changed, &[]).unwrap();
+        loop {
+            if recv(&mut host) == changed {
                 break;
             }
         }

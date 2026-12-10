@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 mod common;
 use perp_qemu::tools::{Firmware, OWN_FIRMWARE_CODE};
 use perp_qemu::{LaunchOptions, Platform, QemuTools, QemuVm, RunState};
-use perp_vm::config::{DiskInterface, DisplayMode, VmOptions};
+use perp_vm::config::{DiskInterface, DisplayAdapter, DisplayMode, VmOptions};
 use perp_vm::size::GIB;
 use perp_vm::{HostInfo, RuntimePaths, VmBundle, VmConfig};
 
@@ -51,6 +51,8 @@ fn saves_the_vm_and_carries_on_from_the_file() {
     let mut config = VmConfig::new_windows("Suspend Test", &host, &options).unwrap();
     // QEMU's NVMe device cannot be saved.
     config.disk.interface = DiskInterface::VirtioBlk;
+    // The resizable display travels in the file too.
+    config.display.adapter = DisplayAdapter::VirtioGpu;
     // A folder with a comma: QEMU's file: paths cannot hold one.
     let bundle = VmBundle::create(&tmp.path().join("Mine, all mine/VMs"), config).unwrap();
 

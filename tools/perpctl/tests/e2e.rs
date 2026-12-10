@@ -373,6 +373,17 @@ fn create_start_control_stop_delete() {
     );
     assert!(env.ok(&["status", "Test VM"], None).contains("running"));
 
+    // ramfb has a fixed size.
+    let out = env.perpctl(&["resize", "Test VM", "1280x720"], None);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("fixed size"),
+        "{out:?}"
+    );
+    // Windows Setup has no driver for the resizable display.
+    let out = env.perpctl(&["set", "Test VM", "--resizable-display"], None);
+    assert!(!out.status.success());
+
     // USB passthrough. This machine may have no USB devices, but QEMU
     // takes a device that is not plugged in yet and waits for it.
     let out = env.perpctl(&["usb", "list", "Test VM"], None);
@@ -504,6 +515,10 @@ fn create_start_control_stop_delete() {
     assert_eq!(st["disk_interface"], "nvme");
     assert_eq!(st["switching_to_virtio"], true);
     assert_eq!(st["can_suspend"], false);
+    // And the resizable display, in the same start.
+    let text = env.ok(&["set", "Test VM", "--resizable-display"], None);
+    assert!(text.contains("follows the window's size"), "{text}");
+    assert_eq!(status()["display_adapter"], "virtio-gpu");
     env.ok(&["start", "Test VM"], None);
     let st = env.ok(&["status", "Test VM"], None);
     assert!(
@@ -517,15 +532,39 @@ fn create_start_control_stop_delete() {
             && last_start.contains("serial=PERP-VIRTIO-PREP"),
         "{last_start}"
     );
+    assert!(
+        last_start.contains("virtio-gpu-pci,id=gpu0") && !last_start.contains("ramfb"),
+        "{last_start}"
+    );
+    // The window's size goes to QEMU, which passes it to virtio-gpu (the
+    // firmware does not change its mode, Windows' driver would).
+    let text = env.ok(&["resize", "Test VM", "1513x901"], None);
+    assert!(text.contains("1512×900"), "{text}");
+    let out = env.perpctl(&["resize", "Test VM", "big"], None);
+    assert!(!out.status.success());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let logs = env.ok(&["logs", "Test VM", "--lines", "200"], None);
+        if logs.contains("display: QEMU passed the size to Windows' display driver") {
+            assert!(logs.contains("display: asked for 1512×900"), "{logs}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{logs}");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let st = env.ok(&["status", "Test VM"], None);
+    assert!(st.contains("resizable"), "{st}");
     env.ok(&["stop", "Test VM", "--force"], None);
     let logs = env.ok(&["logs", "Test VM"], None);
     assert!(logs.contains("moving to the virtio disk"), "{logs}");
     // No guest tools said viostor was installed: nothing switched.
     assert_eq!(status()["disk_interface"], "nvme");
     assert_eq!(status()["switching_to_virtio"], true);
-    let text = env.ok(&["set", "Test VM", "--nvme"], None);
+    let text = env.ok(&["set", "Test VM", "--nvme", "--fixed-display"], None);
     assert!(text.contains("NVMe again"), "{text}");
+    assert!(text.contains("fixed size again"), "{text}");
     assert_eq!(status()["switching_to_virtio"], false);
+    assert_eq!(status()["display_adapter"], "ramfb");
 
     let host: serde_json::Value = serde_json::from_str(&env.ok(&["info", "--json"], None)).unwrap();
     assert!(host["max_cpus"].as_u64().unwrap() >= 1);

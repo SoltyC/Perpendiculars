@@ -224,6 +224,25 @@ run on real Apple hardware yet. Everything so far is verified on Linux
     GuestInfo), guest tools ↔ engine, e2e (`set` refusals, the start's QEMU
     command line, no switch without the driver, `--nvme`). Not tested with
     Windows: that it boots from virtio afterwards (M4 checklist).
+16. Display resizing (opt-in): `perpctl set --resizable-display` (Resize
+    Windows with the window, in the app's settings; refused before Windows
+    is installed) swaps ramfb for `virtio-gpu-pci` (last on the command
+    line). The app sends its view's size (points, debounced 0.4 s) as Engine
+    API `set_display_size`; `perpctl resize NAME WxH` does the same. The
+    engine (`display.rs`) clamps and rounds it, sends VNC `SetDesktopSize`
+    (our client now speaks ExtendedDesktopSize; QEMU answers 4 "forwarded"
+    for virtio-gpu, 3 for ramfb, and the engine logs which) and sends
+    `SetDisplay` to the guest tools when they offer the display feature
+    (again after they reconnect). The per-user agent applies it on the
+    virtio GPU's display (`display.rs` in the guest tools: latest request
+    wins, waits up to 5 s for viogpudo's mode, otherwise the biggest mode
+    inside) and reports `DisplayChanged`, shown in `perpctl status`. Found
+    while checking: virtio-win's own resize helper only looks at the first
+    display (Basic Display on Windows 11), which is why the agent finds
+    the GPU by PCI id. Tests: args, VNC (fake server), the engine's size
+    rules, the guest's mode choice and worker, service ↔ agent relay, e2e
+    against real QEMU (forwarded), suspend test now on virtio-gpu. Not
+    tested with Windows (M4 checklist).
 
 ## Next steps, in order
 
@@ -233,7 +252,10 @@ run on real Apple hardware yet. Everything so far is verified on Linux
    layouts, the Mac shortcuts, trackpad scroll speed, the hidden Mac
    pointer); zero-copy (IOSurface + Metal) if copying frames costs too
    much.
-3. Display resizing (needs `viogpudo` and virtio-gpu; agent sets the mode).
+3. Display follow-ups after the M4 tests of resizing: Retina (ask for
+   pixel sizes and set Windows' scale, which needs the undocumented
+   `DisplayConfigSetDeviceInfo` DPI call), and making the resizable display
+   the default for installed VMs if viogpudo proves reliable.
 4. Once `--fast-disk` installs and the `set --fast-disk` switch are proven
    on the M4, make the virtio disk the default.
 5. After the M4 tests (including `msinfo32` showing Secure Boot **On**),

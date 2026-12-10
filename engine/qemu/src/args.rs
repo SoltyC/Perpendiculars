@@ -12,7 +12,9 @@
 use std::path::{Path, PathBuf};
 
 use perp_vm::RuntimePaths;
-use perp_vm::config::{DiskInterface, DisplayMode, MediaKind, NetworkMode, Protocol, VmConfig};
+use perp_vm::config::{
+    DiskInterface, DisplayAdapter, DisplayMode, MediaKind, NetworkMode, Protocol, VmConfig,
+};
 
 use crate::platform::Platform;
 
@@ -137,8 +139,11 @@ pub fn build(spec: &LaunchSpec<'_>) -> Vec<String> {
         ]);
     }
 
-    // Display: boot framebuffer (Microsoft Basic Display Adapter in Windows).
-    push(&["-device", "ramfb"]);
+    // Display: boot framebuffer (Microsoft Basic Display Adapter in
+    // Windows), unless the VM uses virtio-gpu (added at the end, below).
+    if cfg.display.adapter == DisplayAdapter::Ramfb {
+        push(&["-device", "ramfb"]);
+    }
     match cfg.display.mode {
         DisplayMode::QemuWindow => push(&["-display", spec.platform.window_display]),
         // The app shows the screen (through VNC below), or nothing does.
@@ -217,6 +222,12 @@ pub fn build(spec: &LaunchSpec<'_>) -> Vec<String> {
         "-qmp",
         &format!("unix:{},server=on,wait=off", p(&spec.runtime.qmp_socket)),
     ]);
+    // A resizable display: QEMU passes the window's size (from the engine's
+    // VNC client) to Windows' viogpudo. Late on the command line, so that it
+    // takes no PCI slot another device had.
+    if cfg.display.adapter == DisplayAdapter::VirtioGpu {
+        push(&["-device", VIRTIO_GPU_DEVICE]);
+    }
     // Moving to the virtio disk: an empty virtio disk, so Windows installs
     // viostor (as a boot driver) for it. Last, so that every other device
     // keeps its PCI slot and Windows sees no new network adapter.
@@ -229,6 +240,10 @@ pub fn build(spec: &LaunchSpec<'_>) -> Vec<String> {
     }
     a
 }
+
+/// The resizable display; the size Windows starts at until the window's
+/// size arrives.
+const VIRTIO_GPU_DEVICE: &str = "virtio-gpu-pci,id=gpu0,xres=1280,yres=800";
 
 /// A 64 MiB disk of zeros that needs no file (QEMU's null driver).
 const VIRTIO_PREP_BLOCKDEV: &str = "null-co,node-name=virtio-prep,size=67108864,read-zeroes=on";
@@ -446,6 +461,34 @@ mod tests {
         cfg.disk.interface = DiskInterface::VirtioBlk;
         let args = build_for(&cfg, vec![]);
         assert!(values(&args, "-blockdev").is_empty());
+    }
+
+    #[test]
+    fn a_resizable_display_replaces_ramfb_without_moving_devices() {
+        let mut cfg = config();
+        let ramfb = build_for(&cfg, vec![]);
+        assert!(values(&ramfb, "-device").contains(&"ramfb"));
+
+        cfg.display.adapter = DisplayAdapter::VirtioGpu;
+        let gpu = build_for(&cfg, vec![]);
+        let devices = values(&gpu, "-device");
+        assert!(!devices.contains(&"ramfb"));
+        assert_eq!(*devices.last().unwrap(), VIRTIO_GPU_DEVICE);
+        // Every PCI device before it is where it was (ramfb is not PCI).
+        let before: Vec<&str> = values(&ramfb, "-device")
+            .into_iter()
+            .filter(|d| *d != "ramfb")
+            .collect();
+        assert_eq!(&devices[..devices.len() - 1], &before[..]);
+        // The VNC screen is the only one either way.
+        assert_eq!(values(&gpu, "-vnc"), values(&ramfb, "-vnc"));
+
+        // With the disk switch as well, the extra disk comes after it.
+        cfg.disk.switch_to_virtio = true;
+        let both = build_for(&cfg, vec![]);
+        let devices = values(&both, "-device");
+        assert_eq!(devices[devices.len() - 2], VIRTIO_GPU_DEVICE);
+        assert_eq!(*devices.last().unwrap(), VIRTIO_PREP_DEVICE);
     }
 
     #[test]

@@ -163,6 +163,39 @@ pub enum DiskInterface {
 pub struct DisplayConfig {
     #[serde(default)]
     pub mode: DisplayMode,
+    /// The graphics device Windows draws on.
+    #[serde(default, skip_serializing_if = "DisplayAdapter::is_default")]
+    pub adapter: DisplayAdapter,
+}
+
+/// The VM's graphics device.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DisplayAdapter {
+    /// A plain framebuffer that Windows drives with its inbox Basic Display
+    /// driver: works from the firmware on, through Windows Setup, but its
+    /// size is fixed.
+    #[default]
+    Ramfb,
+    /// virtio-gpu with virtio-win's `viogpudo`: Windows follows the
+    /// window's size. The firmware shows on it, but Windows shows nothing
+    /// until its driver loads (no boot or recovery screens), and Windows
+    /// Setup has no driver for it.
+    VirtioGpu,
+}
+
+impl DisplayAdapter {
+    fn is_default(&self) -> bool {
+        *self == Self::Ramfb
+    }
+
+    /// As written in config.json and `perpctl --json`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ramfb => "ramfb",
+            Self::VirtioGpu => "virtio-gpu",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -353,6 +386,7 @@ impl VmConfig {
             },
             display: DisplayConfig {
                 mode: options.display.unwrap_or_default(),
+                adapter: DisplayAdapter::Ramfb,
             },
             network: NetworkConfig::default(),
             audio: AudioConfig::default(),
@@ -566,14 +600,23 @@ mod tests {
             DisplayMode::QemuWindow,
             DisplayMode::Headless,
         ] {
-            let text = serde_json::to_string(&DisplayConfig { mode }).unwrap();
+            let text = serde_json::to_string(&DisplayConfig {
+                mode,
+                ..Default::default()
+            })
+            .unwrap();
             assert_eq!(text, format!("{{\"mode\":\"{mode}\"}}"));
             let back: DisplayConfig = serde_json::from_str(&text).unwrap();
             assert_eq!(back.mode, mode);
         }
-        // Older bundles say nothing: the app's window.
+        // Older bundles say nothing: the app's window, on ramfb.
         let none: DisplayConfig = serde_json::from_str("{}").unwrap();
         assert_eq!(none.mode, DisplayMode::Window);
+        assert_eq!(none.adapter, DisplayAdapter::Ramfb);
+        let gpu: DisplayConfig =
+            serde_json::from_str(r#"{"mode":"window","adapter":"virtio-gpu"}"#).unwrap();
+        assert_eq!(gpu.adapter, DisplayAdapter::VirtioGpu);
+        assert_eq!(gpu.adapter.as_str(), "virtio-gpu");
     }
 
     #[test]

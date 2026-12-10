@@ -3,8 +3,8 @@
 
 //! The service's link to `perp-agent`, the per-user half of the guest tools.
 //!
-//! The clipboard belongs to the logged-in user's desktop, which a service
-//! cannot reach, and only one process can hold the agent port. So the agent
+//! The clipboard and the screen's resolution belong to the logged-in user's
+//! desktop, which a service cannot reach, and only one process can hold the agent port. So the agent
 //! runs in the user's session, connects to the service over a local pipe
 //! and speaks the same frames; the service passes messages through.
 //!
@@ -25,7 +25,11 @@ use crate::log;
 pub const AGENT_PIPE: &str = r"\\.\pipe\perpendiculars-agent";
 
 /// Features an agent may add.
-pub const AGENT_FEATURES: &[&str] = &[feature::CLIPBOARD, feature::SHARED_FOLDERS];
+pub const AGENT_FEATURES: &[&str] = &[
+    feature::CLIPBOARD,
+    feature::SHARED_FOLDERS,
+    feature::DISPLAY,
+];
 
 /// The service's connection to the engine, as the relay sees it.
 pub trait HostSink: Send + Sync {

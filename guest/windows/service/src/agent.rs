@@ -5,7 +5,8 @@
 //!
 //! Started at logon for each user (a `Run` registry entry). It connects to
 //! the service's pipe, shares the user's clipboard with the Mac and maps the
-//! Mac's shared folders as drives (see [`crate::shares`]). All
+//! Mac's shared folders as drives (see [`crate::shares`]) and sets the
+//! screen's resolution to the Mac window's size (see [`crate::display`]). All
 //! clipboard work happens on one thread that owns a hidden message-only
 //! window: Windows needs an owner window to put data on the clipboard, and
 //! sends that window messages that must be answered.
@@ -44,6 +45,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     PostMessageW, RegisterClassW, SetTimer, TranslateMessage, WM_APP, WM_TIMER, WNDCLASSW,
 };
 
+use crate::display;
 use crate::formats::{cf_html_from_fragment, dib_to_png, fragment_from_cf_html, png_to_dib};
 use crate::log;
 use crate::relay::AGENT_PIPE;
@@ -249,7 +251,11 @@ fn agent_hello() -> Hello {
         protocol_version: PROTOCOL_VERSION,
         role: Role::Guest,
         software: format!("Perpendiculars Agent {}", env!("CARGO_PKG_VERSION")),
-        features: vec![feature::CLIPBOARD.into(), feature::SHARED_FOLDERS.into()],
+        features: vec![
+            feature::CLIPBOARD.into(),
+            feature::SHARED_FOLDERS.into(),
+            feature::DISPLAY.into(),
+        ],
     }
 }
 
@@ -369,6 +375,7 @@ fn deliver(writer: &Writer, out: Vec<Outgoing>) {
 fn pump(
     events: &Receiver<Event>,
     writer: &Writer,
+    resolution: &display::Resolution,
     sync: &mut ClipSync,
     clip: &mut WinClipboard,
     connected: &mut bool,
@@ -396,6 +403,11 @@ fn pump(
                     let results = map_shared_folders(&server, &user, &password, &folders);
                     send(&writer, &Message::SharedFoldersMapped { results }, &[]);
                 });
+            }
+            Event::FromMac(Message::SetDisplay { width, height, .. }, _) => {
+                // Waiting for the driver's new mode takes a moment: not on
+                // the clipboard's thread.
+                resolution.request(width, height);
             }
             Event::FromMac(message, payload) => {
                 let out = sync.handle(clip, &message, &payload);
@@ -581,13 +593,34 @@ pub fn run() -> i32 {
     }
     unsafe { SetTimer(hwnd, 1, POLL_MS, None) };
 
+    let resolution = {
+        let writer = writer.clone();
+        display::Resolution::start(display::apply, move |width, height| {
+            send(
+                &writer,
+                &Message::DisplayChanged {
+                    width,
+                    height,
+                    scale_percent: 100,
+                },
+                &[],
+            );
+        })
+    };
     let mut clip = WinClipboard::new(hwnd);
     let mut sync = ClipSync::new(Role::Guest);
     let mut connected = false;
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     while unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 {
         if msg.message == WM_TIMER || msg.message == WM_FROM_MAC {
-            pump(&rx, &writer, &mut sync, &mut clip, &mut connected);
+            pump(
+                &rx,
+                &writer,
+                &resolution,
+                &mut sync,
+                &mut clip,
+                &mut connected,
+            );
         }
         unsafe {
             TranslateMessage(&msg);

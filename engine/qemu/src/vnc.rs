@@ -12,12 +12,14 @@
 //! for the VM's USB tablet.
 //!
 //! Only what QEMU needs is implemented (RFB 3.8): no authentication (the
-//! socket is private), raw and copy-rect pixels, desktop resizing.
+//! socket is private), raw and copy-rect pixels, desktop resizing both ways
+//! (the guest's mode changes; the window's size goes to the guest with
+//! `SetDesktopSize`, which QEMU forwards to virtio-gpu).
 
 use std::io::{self, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use perp_engine_api::framebuffer::{FramebufferWriter, Rect};
@@ -26,6 +28,21 @@ const ENC_RAW: i32 = 0;
 const ENC_COPY_RECT: i32 = 1;
 const ENC_DESKTOP_SIZE: i32 = -223;
 const ENC_QEMU_EXT_KEY: i32 = -258;
+const ENC_EXT_DESKTOP_SIZE: i32 = -308;
+
+/// Replies to [`VncInput::request_size`] (RFB `ExtendedDesktopSize`).
+pub mod resize {
+    /// Done (QEMU never says this: the guest decides).
+    pub const OK: u16 = 0;
+    /// QEMU passed the size to the display device (virtio-gpu); the guest
+    /// changes its mode, or not.
+    pub const FORWARDED: u16 = 4;
+    /// The display device has a fixed size (ramfb).
+    pub const INVALID_LAYOUT: u16 = 3;
+}
+
+/// No reply to a size request yet.
+const NO_REPLY: u32 = u32::MAX;
 
 /// Mouse buttons in [`VncInput::pointer`].
 pub const BUTTON_LEFT: u8 = 1;
@@ -41,6 +58,10 @@ const WHEEL_RIGHT: u8 = 64;
 pub struct VncInput {
     stream: Arc<Mutex<UnixStream>>,
     ext_keys: Arc<AtomicBool>,
+    /// The server takes `SetDesktopSize` (it sent `ExtendedDesktopSize`).
+    ext_resize: Arc<AtomicBool>,
+    /// The status of the last reply to a size request, or [`NO_REPLY`].
+    resize_reply: Arc<AtomicU32>,
 }
 
 impl VncInput {
@@ -65,6 +86,38 @@ impl VncInput {
         m.extend_from_slice(&0u32.to_be_bytes()); // keysym: unused with a keycode
         m.extend_from_slice(&u32::from(xt).to_be_bytes());
         self.send(&m)
+    }
+
+    /// Asks for a screen of `width` × `height` pixels. QEMU passes it to the
+    /// display device; see [`Self::resize_reply`] for its answer.
+    pub fn request_size(&self, width: u16, height: u16) -> io::Result<()> {
+        if !self.ext_resize.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the VNC server does not take screen sizes",
+            ));
+        }
+        self.resize_reply.store(NO_REPLY, Ordering::Release);
+        let mut m = vec![251u8, 0];
+        m.extend_from_slice(&width.to_be_bytes());
+        m.extend_from_slice(&height.to_be_bytes());
+        m.extend_from_slice(&[1, 0]); // one screen
+        m.extend_from_slice(&0u32.to_be_bytes()); // its id
+        m.extend_from_slice(&0u16.to_be_bytes()); // x
+        m.extend_from_slice(&0u16.to_be_bytes()); // y
+        m.extend_from_slice(&width.to_be_bytes());
+        m.extend_from_slice(&height.to_be_bytes());
+        m.extend_from_slice(&0u32.to_be_bytes()); // flags
+        self.send(&m)
+    }
+
+    /// The server's answer to the last [`Self::request_size`] (see
+    /// [`resize`]), once it came.
+    pub fn resize_reply(&self) -> Option<u16> {
+        match self.resize_reply.load(Ordering::Acquire) {
+            NO_REPLY => None,
+            status => Some(status as u16),
+        }
     }
 
     /// The pointer at (x, y) in screen pixels with `buttons` held.
@@ -152,7 +205,13 @@ impl VncClient {
         m.extend_from_slice(&255u16.to_be_bytes());
         m.extend_from_slice(&255u16.to_be_bytes());
         m.extend_from_slice(&[16, 8, 0, 0, 0, 0]);
-        let encodings = [ENC_RAW, ENC_COPY_RECT, ENC_DESKTOP_SIZE, ENC_QEMU_EXT_KEY];
+        let encodings = [
+            ENC_RAW,
+            ENC_COPY_RECT,
+            ENC_DESKTOP_SIZE,
+            ENC_QEMU_EXT_KEY,
+            ENC_EXT_DESKTOP_SIZE,
+        ];
         m.extend_from_slice(&[2, 0]);
         m.extend_from_slice(&(encodings.len() as u16).to_be_bytes());
         for e in encodings {
@@ -166,6 +225,8 @@ impl VncClient {
             input: VncInput {
                 stream: Arc::new(Mutex::new(w)),
                 ext_keys: Arc::new(AtomicBool::new(false)),
+                ext_resize: Arc::new(AtomicBool::new(false)),
+                resize_reply: Arc::new(AtomicU32::new(NO_REPLY)),
             },
             width,
             height,
@@ -248,10 +309,19 @@ impl VncClient {
                         let sy = read_u16(&mut self.reader)?;
                         fb.copy_within(sx.into(), sy.into(), rect);
                     }
-                    ENC_DESKTOP_SIZE => {
-                        self.width = w;
-                        self.height = h;
-                        fb.resize(w.into(), h.into());
+                    ENC_DESKTOP_SIZE => self.resized(fb, w, h),
+                    ENC_EXT_DESKTOP_SIZE => {
+                        // x: why (1 = our request), y: the status; then
+                        // the screen layout, which a single screen ignores.
+                        let screens = read_u8(&mut self.reader)?;
+                        skip(&mut self.reader, 3 + 16 * screens as usize)?;
+                        self.input.ext_resize.store(true, Ordering::Release);
+                        if x == 1 {
+                            self.input.resize_reply.store(y.into(), Ordering::Release);
+                        }
+                        if (w, h) != (self.width, self.height) {
+                            self.resized(fb, w, h);
+                        }
                     }
                     ENC_QEMU_EXT_KEY => self.input.ext_keys.store(true, Ordering::Release),
                     other => return Err(bad(&format!("unexpected VNC encoding {other}"))),
@@ -261,6 +331,14 @@ impl VncClient {
         })();
         fb.end();
         result
+    }
+}
+
+impl VncClient {
+    fn resized(&mut self, fb: &mut FramebufferWriter, w: u16, h: u16) {
+        self.width = w;
+        self.height = h;
+        fb.resize(w.into(), h.into());
     }
 }
 
@@ -339,13 +417,14 @@ mod tests {
             init.extend_from_slice(b"QEMU");
             s.write_all(&init).unwrap();
 
-            // SetPixelFormat (20) + SetEncodings (4 + 16) + update request (10).
-            let mut setup = [0u8; 50];
+            // SetPixelFormat (20) + SetEncodings (4 + 20) + update request (10).
+            let mut setup = [0u8; 54];
             s.read_exact(&mut setup).unwrap();
             assert_eq!(setup[0], 0);
             assert_eq!(&setup[4..8], &[32, 24, 0, 1]);
             assert_eq!(setup[20], 2);
-            assert_eq!(setup[40], 3);
+            assert_eq!(&setup[40..44], &ENC_EXT_DESKTOP_SIZE.to_be_bytes());
+            assert_eq!(setup[44], 3);
 
             let mut up = vec![0u8, 0];
             up.extend_from_slice(&3u16.to_be_bytes());
@@ -372,11 +451,49 @@ mod tests {
             up.extend_from_slice(&1u16.to_be_bytes());
             up.extend(rect(0, 0, 8, 6, ENC_DESKTOP_SIZE));
             s.write_all(&up).unwrap();
+            // The extended form, as QEMU sends it after SetEncodings: the
+            // client may ask for sizes now.
+            let ext = |reason: u16, status: u16, w: u16, h: u16| {
+                let mut up = vec![0u8, 0];
+                up.extend_from_slice(&1u16.to_be_bytes());
+                up.extend(rect(reason, status, w, h, ENC_EXT_DESKTOP_SIZE));
+                up.extend_from_slice(&[1, 0, 0, 0]);
+                up.extend_from_slice(&[0u8; 16]);
+                up
+            };
+            s.write_all(&ext(0, 0, 8, 6)).unwrap();
+            // Wait for the size request, then answer it as QEMU does with
+            // virtio-gpu: forwarded, the size unchanged for now; then the
+            // guest's new mode.
+            // Everything the client sends is kept for the test to check.
+            let mut seen = vec![];
+            loop {
+                let Ok(kind) = read_u8(&mut s) else {
+                    return seen; // the client gave up early
+                };
+                let len = match kind {
+                    3 => 9,
+                    5 => 5,
+                    251 => 23,
+                    255 => 11,
+                    other => panic!("unexpected client message {other}"),
+                };
+                let mut body = vec![0u8; len];
+                if s.read_exact(&mut body).is_err() {
+                    return seen;
+                }
+                seen.push(kind);
+                seen.extend(body);
+                if kind == 251 {
+                    break;
+                }
+            }
+            s.write_all(&ext(1, resize::FORWARDED, 8, 6)).unwrap();
+            s.write_all(&ext(0, 0, 10, 4)).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(300));
             s.shutdown(std::net::Shutdown::Write).unwrap();
-            let mut rest = vec![];
-            s.read_to_end(&mut rest).unwrap();
-            rest
+            s.read_to_end(&mut seen).unwrap();
+            seen
         })
     }
 
@@ -405,16 +522,28 @@ mod tests {
             input.key(0x9c, false).unwrap();
             input.pointer(3, 1, BUTTON_LEFT).unwrap();
             input.scroll(3, 1, 0, 0, -1).unwrap();
+            // Once the server has said it takes sizes.
+            for _ in 0..100 {
+                if input.request_size(10, 4).is_ok() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
             drop(input);
         });
+        let watcher = vnc.input();
+        assert_eq!(watcher.resize_reply(), None);
         vnc.run(&mut fb, &stop).unwrap();
         typing.join().unwrap();
         drop(vnc);
+        // QEMU forwarded the size; then the guest changed its mode.
+        assert_eq!(watcher.resize_reply(), Some(resize::FORWARDED));
+        drop(watcher); // the last handle: the server sees the end
         let sent = server.join().unwrap();
 
         let frame = reader.frame().unwrap();
-        assert_eq!((frame.width, frame.height), (8, 6));
-        assert_eq!(vnc_size_after_resize(&frame), 8 * 6 * 4);
+        assert_eq!((frame.width, frame.height), (10, 4));
+        assert_eq!(vnc_size_after_resize(&frame), 10 * 4 * 4);
 
         // Update requests, then: A down, keypad Enter up, a click, a wheel step.
         let mut expected = vec![];
@@ -422,6 +551,9 @@ mod tests {
         expected.extend_from_slice(&[255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x9c]);
         expected.extend_from_slice(&[5, 1, 0, 3, 0, 1]);
         expected.extend_from_slice(&[5, 16, 0, 3, 0, 1, 5, 0, 0, 3, 0, 1]);
+        // SetDesktopSize: 10 × 4, one screen (id 0) at 0,0 of 10 × 4.
+        expected.extend_from_slice(&[251, 0, 0, 10, 0, 4, 1, 0]);
+        expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0, 4, 0, 0, 0, 0]);
         let input_part: Vec<u8> = strip_update_requests(&sent);
         assert_eq!(input_part, expected);
     }
@@ -444,6 +576,10 @@ mod tests {
                 5 => {
                     out.extend_from_slice(&bytes[i..i + 6]);
                     i += 6;
+                }
+                251 => {
+                    out.extend_from_slice(&bytes[i..i + 24]);
+                    i += 24;
                 }
                 other => panic!("unexpected byte {other} at {i}"),
             }

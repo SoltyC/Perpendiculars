@@ -18,7 +18,8 @@ struct ScreenWindow: View {
                 ScreenView(
                     framebuffer: screen.framebuffer,
                     engineSocket: vm.engineSocket,
-                    interactive: vm.isRunning
+                    interactive: vm.isRunning,
+                    resizable: screen.resizable == true
                 )
                 if vm.isPaused {
                     Label("Paused", systemImage: "pause.fill")
@@ -51,19 +52,21 @@ struct ScreenView: NSViewRepresentable {
     let framebuffer: String
     let engineSocket: String?
     var interactive = true
+    /// Windows follows the view's size.
+    var resizable = false
     /// Command-C is Control-C in Windows, and so on (Settings, Keyboard).
     @AppStorage(AppSettings.macShortcuts) private var macShortcuts = true
 
     func makeNSView(context: Context) -> VMScreenView {
         let view = VMScreenView()
         view.configure(framebuffer: framebuffer, engineSocket: engineSocket, interactive: interactive,
-                       macShortcuts: macShortcuts)
+                       resizable: resizable, macShortcuts: macShortcuts)
         return view
     }
 
     func updateNSView(_ view: VMScreenView, context: Context) {
         view.configure(framebuffer: framebuffer, engineSocket: engineSocket, interactive: interactive,
-                       macShortcuts: macShortcuts)
+                       resizable: resizable, macShortcuts: macShortcuts)
     }
 
     static func dismantleNSView(_ view: VMScreenView, coordinator: ()) {
@@ -77,6 +80,10 @@ final class VMScreenView: NSView {
     private var engineSocketPath: String?
     private var engine: EngineConnection?
     private var interactive = false
+    private var resizable = false
+    /// The size last asked of Windows, in points.
+    private var sentSize: CGSize?
+    private var pendingSize: DispatchWorkItem?
     private var timer: Timer?
     private var lastSequence = UInt64.max
     private var lastFileCheck = Date.distantPast
@@ -105,8 +112,10 @@ final class VMScreenView: NSView {
     }
 
     func configure(framebuffer path: String, engineSocket: String?, interactive: Bool,
-                   macShortcuts: Bool = true) {
+                   resizable: Bool = false, macShortcuts: Bool = true) {
         keys.macShortcuts = macShortcuts
+        let wasResizable = self.resizable && self.interactive
+        self.resizable = resizable
         if path != framebufferPath {
             framebufferPath = path
             framebuffer = nil
@@ -115,9 +124,12 @@ final class VMScreenView: NSView {
         if engineSocket != engineSocketPath {
             engineSocketPath = engineSocket
             engine = nil
+            sentSize = nil // a new engine: it has no size yet
         }
         if self.interactive && !interactive { releaseEverything() }
         self.interactive = interactive
+        // Started, or just made resizable: tell Windows the size now.
+        if resizable && interactive && (!wasResizable || sentSize == nil) { sizeChanged() }
         window?.invalidateCursorRects(for: self)
         if timer == nil {
             let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
@@ -172,14 +184,48 @@ final class VMScreenView: NSView {
         )
     }
 
+    // MARK: Size
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        sizeChanged()
+    }
+
+    /// Asks Windows for the view's size once the window has stopped
+    /// changing for a moment. One Windows pixel per point: Windows at 100%
+    /// scale, the text the size it is on the Mac.
+    private func sizeChanged() {
+        guard resizable, interactive else { return }
+        pendingSize?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.sendSize() }
+        }
+        pendingSize = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
+    private func sendSize() {
+        guard resizable, interactive, bounds.width >= 1, bounds.height >= 1 else { return }
+        let size = CGSize(width: bounds.width.rounded(), height: bounds.height.rounded())
+        // Again after the engine restarted (a new connection).
+        if size == sentSize && engine?.isOpen == true { return }
+        guard let engine = connectedEngine() else { return }
+        sentSize = size
+        engine.setDisplaySize(width: Int(size.width), height: Int(size.height))
+    }
+
     // MARK: Input
 
-    private func send(_ events: [InputEvent]) {
-        guard interactive else { return }
+    private func connectedEngine() -> EngineConnection? {
         if engine?.isOpen != true, let path = engineSocketPath {
             engine = try? EngineConnection(socketPath: path)
         }
-        engine?.send(events)
+        return engine
+    }
+
+    private func send(_ events: [InputEvent]) {
+        guard interactive else { return }
+        connectedEngine()?.send(events)
     }
 
     /// Where the guest's screen is drawn inside the view (letterboxed).

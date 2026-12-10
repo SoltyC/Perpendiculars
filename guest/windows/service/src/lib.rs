@@ -8,11 +8,13 @@
 //! with the engine on the Mac: it reports what Windows is running, keeps the
 //! clock right after the Mac sleeps, and shuts Windows down cleanly when
 //! asked. Only one process can hold the port, so the per-user `perp-agent`
-//! (clipboard, display; Stage 2) will reach the Mac through this service.
+//! (clipboard, shared folders, the screen's resolution) reaches the Mac
+//! through this service.
 
 #[cfg(windows)]
 pub mod agent;
 pub mod disk;
+pub mod display;
 pub mod formats;
 pub mod log;
 pub mod relay;

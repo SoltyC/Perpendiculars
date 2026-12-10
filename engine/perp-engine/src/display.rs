@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use perp_engine_api::framebuffer::{FramebufferReader, FramebufferWriter};
 use perp_engine_api::{ApiError, DisplayStatus, InputEvent, keys};
-use perp_qemu::vnc::{VncClient, VncInput};
+use perp_qemu::vnc::{VncClient, VncInput, resize};
 
 /// How often the engine tries to reach QEMU's VNC server while it is not
 /// connected (QEMU creates the socket a moment after it starts).
@@ -23,17 +23,52 @@ pub struct Display {
     reader: FramebufferReader,
     input: Mutex<Option<VncInput>>,
     stop: AtomicBool,
+    /// The display device follows the window's size (virtio-gpu).
+    resizable: bool,
+    size: Mutex<WantedSize>,
+}
+
+/// The size the app's window asked for, and whether QEMU has it yet.
+#[derive(Default)]
+struct WantedSize {
+    wanted: Option<(u32, u32)>,
+    /// Sent to QEMU's VNC server (again after it reconnects).
+    sent: bool,
+    /// Waiting for QEMU's answer, to log it.
+    awaiting_reply: bool,
+}
+
+/// Screen sizes Windows is asked for: not smaller than this…
+pub const MIN_SIZE: (u32, u32) = (800, 600);
+/// …nor bigger than this (virtio-gpu's limit in QEMU's 2D mode is higher).
+pub const MAX_SIZE: (u32, u32) = (7680, 4320);
+
+/// The size to ask Windows for, for a window of `width` × `height`:
+/// within the limits, the width a multiple of 8 and the height even (the
+/// sizes display drivers take).
+pub fn fit_size(width: u32, height: u32) -> (u32, u32) {
+    let w = width.clamp(MIN_SIZE.0, MAX_SIZE.0) & !7;
+    let h = height.clamp(MIN_SIZE.1, MAX_SIZE.1) & !1;
+    (w, h)
 }
 
 impl Display {
     /// Creates the framebuffer file and starts copying the screen into it.
-    pub fn start(socket: &Path, framebuffer: &Path, log: fn(String)) -> std::io::Result<Arc<Self>> {
+    /// With `resizable`, [`Self::want_size`] passes window sizes on.
+    pub fn start(
+        socket: &Path,
+        framebuffer: &Path,
+        resizable: bool,
+        log: fn(String),
+    ) -> std::io::Result<Arc<Self>> {
         let mut writer = FramebufferWriter::create(framebuffer)?;
         let display = Arc::new(Self {
             framebuffer: framebuffer.to_path_buf(),
             reader: FramebufferReader::open(framebuffer)?,
             input: Mutex::new(None),
             stop: AtomicBool::new(false),
+            resizable,
+            size: Mutex::new(WantedSize::default()),
         });
         let d = Arc::clone(&display);
         let socket = socket.to_path_buf();
@@ -56,6 +91,7 @@ impl Display {
                     let (w, h) = client.size();
                     log(format!("display: connected ({w}×{h})"));
                     *d.lock_input() = Some(client.input());
+                    d.lock_size().sent = false;
                     let result = client.run(&mut writer, &d.stop);
                     *d.lock_input() = None;
                     match result {
@@ -72,6 +108,74 @@ impl Display {
         self.input.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn lock_size(&self) -> std::sync::MutexGuard<'_, WantedSize> {
+        self.size.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn resizable(&self) -> bool {
+        self.resizable
+    }
+
+    /// The app's window is `width` × `height` pixels: asks Windows for that
+    /// size (see [`fit_size`]) through QEMU, at the next [`Self::tick`].
+    /// Returns the size asked for.
+    pub fn want_size(&self, width: u32, height: u32) -> Result<(u32, u32), ApiError> {
+        if !self.resizable {
+            return Err(ApiError::new(
+                "fixed_size",
+                "this VM's display has a fixed size; perpctl set --resizable-display changes that",
+            ));
+        }
+        let size = fit_size(width, height);
+        let mut s = self.lock_size();
+        if s.wanted != Some(size) {
+            s.wanted = Some(size);
+            s.sent = false;
+        }
+        Ok(size)
+    }
+
+    /// The size the window last asked for.
+    pub fn wanted_size(&self) -> Option<(u32, u32)> {
+        self.lock_size().wanted
+    }
+
+    /// Sends a wanted size QEMU does not have yet (QEMU's VNC server takes
+    /// sizes only after it has said so, a moment after connecting). Called
+    /// from the engine's loop.
+    pub fn tick(&self, log: fn(String)) {
+        let mut s = self.lock_size();
+        let Some(input) = self.lock_input().clone() else {
+            return;
+        };
+        if s.awaiting_reply
+            && let Some(status) = input.resize_reply()
+        {
+            s.awaiting_reply = false;
+            log(match status {
+                resize::FORWARDED => {
+                    "display: QEMU passed the size to Windows' display driver".into()
+                }
+                other => format!("display: QEMU did not take the size (status {other})"),
+            });
+        }
+        let Some((w, h)) = s.wanted.filter(|_| !s.sent) else {
+            return;
+        };
+        match input.request_size(w as u16, h as u16) {
+            Ok(()) => {
+                s.sent = true;
+                s.awaiting_reply = true;
+                log(format!("display: asked for {w}×{h}"));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {} // not yet
+            Err(e) => {
+                s.sent = true;
+                log(format!("display: could not ask for {w}×{h}: {e}"));
+            }
+        }
+    }
+
     /// Stops reconnecting (the connection itself ends when QEMU does).
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Release);
@@ -84,6 +188,7 @@ impl Display {
             width,
             height,
             connected: self.lock_input().is_some(),
+            resizable: self.resizable,
         }
     }
 
@@ -123,5 +228,39 @@ impl Display {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_windows_can_take() {
+        assert_eq!(fit_size(1512, 945), (1512, 944));
+        assert_eq!(fit_size(1517, 900), (1512, 900));
+        assert_eq!(fit_size(300, 200), MIN_SIZE);
+        assert_eq!(fit_size(20_000, 10_000), MAX_SIZE);
+    }
+
+    #[test]
+    fn a_fixed_display_refuses_sizes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("missing.sock");
+        let fb = tmp.path().join("screen.fb");
+        let fixed = Display::start(&socket, &fb, false, |_| {}).unwrap();
+        let e = fixed.want_size(1280, 720).unwrap_err();
+        assert_eq!(e.code, "fixed_size");
+        assert!(!fixed.status().resizable);
+        fixed.stop();
+
+        let fb = tmp.path().join("screen2.fb");
+        let gpu = Display::start(&socket, &fb, true, |_| {}).unwrap();
+        assert_eq!(gpu.want_size(1513, 901).unwrap(), (1512, 900));
+        assert_eq!(gpu.wanted_size(), Some((1512, 900)));
+        assert!(gpu.status().resizable);
+        // Nothing to send to yet: it waits.
+        gpu.tick(|_| {});
+        gpu.stop();
     }
 }

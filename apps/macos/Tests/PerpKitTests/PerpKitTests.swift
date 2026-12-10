@@ -271,6 +271,44 @@ final class PerpKitTests: XCTestCase {
         """)
     }
 
+    func testEncodesDisplaySizes() throws {
+        let line = try EngineConnection.request(id: 9, displayWidth: 1512, displayHeight: 944)
+        XCTAssertEqual(String(decoding: line, as: UTF8.self), """
+        {"id":9,"method":"set_display_size","params":{"height":944,"width":1512}}
+
+        """)
+    }
+
+    func testResizableDisplays() throws {
+        let json = """
+        [{"name": "R", "state": "running", "display_adapter": "virtio-gpu", "bundle": "/tmp/R.perpvm",
+          "cpus": 2, "memory_mib": 4096, "disk_bytes": 1, "disk_used_bytes": 1, "install_pending": false,
+          "discs": [],
+          "screen": {"framebuffer": "/tmp/r.fb", "width": 1512, "height": 944, "connected": true,
+                     "resizable": true},
+          "guest": {"connected": true, "tools": "t", "features": ["display"], "os_name": null,
+                    "os_version": null, "os_build": null, "hostname": null, "ip_addresses": [],
+                    "display_mode": [1512, 944]}},
+         {"name": "F", "state": "stopped", "bundle": "/tmp/F.perpvm", "cpus": 2, "memory_mib": 4096,
+          "disk_bytes": 1, "disk_used_bytes": 1, "install_pending": false, "discs": []}]
+        """
+        let vms = try PerpJSON.decoder().decode([VMSummary].self, from: Data(json.utf8))
+        XCTAssertTrue(vms[0].resizableDisplay)
+        XCTAssertEqual(vms[0].screen?.resizable, true)
+        XCTAssertEqual(vms[0].guest?.displayMode, [1512, 944])
+        // Older perpctl: ramfb.
+        XCTAssertFalse(vms[1].resizableDisplay)
+
+        let fixed = VMSettings(vms[1])
+        var resizable = fixed
+        resizable.resizableDisplay = true
+        XCTAssertEqual(resizable.arguments(name: "F", from: fixed), ["set", "F", "--resizable-display"])
+        let current = VMSettings(vms[0])
+        var back = current
+        back.resizableDisplay = false
+        XCTAssertEqual(back.arguments(name: "R", from: current), ["set", "R", "--fixed-display"])
+    }
+
     func testDecodesTheScreen() throws {
         let json = """
         [{"name": "W", "state": "running", "bundle": "/tmp/W.perpvm", "cpus": 2, "memory_mib": 4096,

@@ -24,7 +24,7 @@ use perp_unattend::iso::{self, WindowsIsoKind};
 use perp_unattend::media::{self, SetupMediaContents};
 use perp_unattend::timezone;
 use perp_vm::config::{
-    DiskInterface, DisplayMode, Media, MediaKind, PortForward, Protocol, VmOptions,
+    DiskInterface, DisplayAdapter, DisplayMode, Media, MediaKind, PortForward, Protocol, VmOptions,
 };
 use perp_vm::size::{MIB, format_size, parse_size};
 use perp_vm::snapshot::format_utc;
@@ -97,6 +97,9 @@ enum Cmd {
     /// After Windows is installed: detach the installer discs and delete the setup disc.
     FinishSetup { name: String },
     /// Save a picture of a running VM's screen (PNG).
+    /// Ask Windows for a screen size, e.g. 1920x1080 (VMs with a resizable
+    /// display; the app does this when its window changes size).
+    Resize { name: String, size: String },
     Screenshot {
         name: String,
         /// Where to save it (default: "<name> <time>.png" in this folder).
@@ -348,6 +351,15 @@ struct SetArgs {
     /// virtio disk).
     #[arg(long)]
     nvme: bool,
+    /// Give Windows a display that follows the window's size (virtio-gpu,
+    /// with the viogpudo driver Windows got from --drivers at setup).
+    /// Windows' startup and recovery screens are not shown with it.
+    #[arg(long, conflicts_with = "fixed_display")]
+    resizable_display: bool,
+    /// The fixed-size display again (ramfb), which shows everything from
+    /// the firmware on.
+    #[arg(long)]
+    fixed_display: bool,
 }
 
 fn main() {
@@ -409,6 +421,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Set(args) => set(args),
         Cmd::FinishSetup { name } => finish_setup(&name),
         Cmd::Screenshot { name, output } => screenshot(&name, output),
+        Cmd::Resize { name, size } => resize(&name, &size),
         Cmd::Snapshot { command } => snapshot(command),
         Cmd::Clone { name, new_name } => clone_vm(&name, &new_name),
         Cmd::Rename { name, new_name } => rename(&name, &new_name),
@@ -905,6 +918,22 @@ fn simple(name: &str, request: Request, done: &str) -> Result<()> {
     Ok(())
 }
 
+fn resize(name: &str, size: &str) -> Result<()> {
+    let (width, height) = size
+        .split_once(['x', 'X', '×'])
+        .and_then(|(w, h)| Some((w.trim().parse().ok()?, h.trim().parse().ok()?)))
+        .ok_or_else(|| anyhow!("give the size as WIDTHxHEIGHT, e.g. 1920x1080 (got \"{size}\")"))?;
+    let bundle = find(name)?;
+    let mut client = connect(&bundle)?;
+    let reply = client.call(&Request::SetDisplaySize { width, height })?;
+    let size: perp_engine_api::DisplaySize = serde_json::from_value(reply)?;
+    println!(
+        "Asked Windows for {}×{}; it changes once its display driver and the guest tools have it.",
+        size.width, size.height
+    );
+    Ok(())
+}
+
 fn screenshot(name: &str, output: Option<PathBuf>) -> Result<()> {
     let bundle = find(name)?;
     let mut client = connect(&bundle)?;
@@ -1094,7 +1123,20 @@ fn status_one(name: &str) -> Result<()> {
             }
         );
     }
-    println!("  display       {}", cfg.display.mode);
+    let mode = st
+        .as_ref()
+        .and_then(|s| s.guest.as_ref())
+        .and_then(|g| g.display_mode)
+        .map(|[w, h]| format!(", Windows at {w}×{h}"))
+        .unwrap_or_default();
+    println!(
+        "  display       {}, {}{mode}",
+        cfg.display.mode,
+        match cfg.display.adapter {
+            DisplayAdapter::Ramfb => "fixed size",
+            DisplayAdapter::VirtioGpu => "resizable",
+        }
+    );
     for f in &cfg.network.port_forwards {
         println!(
             "  forward       {:?} localhost:{} -> {}",
@@ -1214,6 +1256,8 @@ struct VmSummary {
     shared_folders: Vec<perp_vm::config::SharedFolder>,
     /// window (the app's), qemu-window or headless
     display: String,
+    /// ramfb (fixed size) or virtio-gpu (follows the window)
+    display_adapter: String,
     port_forwards: Vec<PortForward>,
 }
 
@@ -1282,6 +1326,7 @@ fn summary(bundle: &VmBundle) -> VmSummary {
         screen: st.as_ref().and_then(|s| s.display.clone()),
         guest: st.and_then(|s| s.guest),
         display: cfg.display.mode.to_string(),
+        display_adapter: cfg.display.adapter.as_str().into(),
         port_forwards: cfg.network.port_forwards.clone(),
         shared_folders: cfg.sharing.folders.clone(),
         snapshots: bundle
@@ -1498,6 +1543,17 @@ fn set(a: SetArgs) -> Result<()> {
         if a.clear_forwards {
             cfg.network.port_forwards.clear();
         }
+        if a.fixed_display {
+            cfg.display.adapter = DisplayAdapter::Ramfb;
+        }
+        if a.resizable_display {
+            if cfg.setup.install_pending {
+                bail!(
+                    "Windows is not installed yet: Windows Setup has no driver for the resizable display, so it would show nothing"
+                );
+            }
+            cfg.display.adapter = DisplayAdapter::VirtioGpu;
+        }
         if a.nvme {
             cfg.disk.interface = DiskInterface::Nvme;
             cfg.disk.switch_to_virtio = false;
@@ -1570,6 +1626,17 @@ fn set(a: SetArgs) -> Result<()> {
         );
     } else if a.nvme {
         println!("The disk is NVMe again (the VM cannot be suspended).");
+    }
+    if a.resizable_display {
+        println!(
+            "Windows follows the window's size from the next start (the app does this; or \
+             `perpctl resize`). Windows shows nothing between the firmware and its sign-in \
+             screen. If the screen stays black after that, Windows has no viogpudo driver: \
+             `perpctl set \"{}\" --fixed-display` goes back.",
+            a.name
+        );
+    } else if a.fixed_display {
+        println!("The display has a fixed size again.");
     }
     Ok(())
 }

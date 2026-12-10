@@ -147,8 +147,15 @@ Windows Settings.
   `CAMetalLayer` as a texture, with only dirty regions uploaded.
 - Retina: the guest renders at the window's backing pixel size; the agent sets
   Windows DPI scaling to match (100% / 150% / 200%).
-- Live resize: the window size is sent to the guest agent, which changes the
-  Windows resolution (needs the display driver from §6).
+- Live resize (built, opt-in: `set --resizable-display`): the app sends its
+  view's size in points (debounced) as `set_display_size`; the engine asks
+  QEMU for it with VNC `SetDesktopSize` (QEMU passes it to virtio-gpu, so
+  `viogpudo` offers that size as a mode) and sends `SetDisplay` to the guest
+  tools, whose per-user agent switches the virtio GPU's display (found by
+  its PCI id, not the first display) to it with `ChangeDisplaySettingsEx`,
+  waiting up to 5 s for the mode, and reports `DisplayChanged`. Sizes are
+  clamped to 800×600–7680×4320, width a multiple of 8, height even. Windows
+  runs at 100% scale (one Windows pixel per Mac point) for now.
 - Full screen per display, and multi-display (one guest monitor per Mac
   display) later.
 - Input: keyboard events translated from macOS key codes to USB HID usages;
@@ -232,7 +239,7 @@ alone**, and our drivers add speed and integration afterwards.
 | Fast disk | virtio-blk | virtio-win `viostor` | At create (`--fast-disk`) or switched after install (`set --fast-disk`); needed for suspend |
 | Network | virtio-net | virtio-win `NetKVM` (ARM64) | Installed from the guest tools ISO during setup |
 | USB | xHCI controller + HID keyboard + HID tablet; Mac devices passed through on request (QEMU `usb-host`, libusb) | inbox | Absolute pointer, no capture. macOS keeps devices it has a driver for |
-| Display | ramfb at boot, then virtio-gpu | inbox Basic Display, then `viogpudo` / our driver | See §6 |
+| Display | ramfb (default), or virtio-gpu once Windows is installed (`set --resizable-display`) | inbox Basic Display, or `viogpudo` / later our driver | See §6 |
 | Audio | Intel HDA (initial), virtio-sound (later) | inbox HD Audio, later ours | Validate HDA on ARM64 in Stage 0 |
 | Agent channel | virtio-serial port `org.perpendiculars.agent.0` | virtio-win `vioser` | Later virtio-vsock |
 | Memory | virtio-balloon + free page reporting | virtio-win `Balloon` | Return unused RAM to macOS |
@@ -298,6 +305,14 @@ Graphics is the hardest part to make feel native, so it is layered:
 2. **Display driver (Stage 2)**: virtio-gpu with a WDDM **display-only
    driver** (start from virtio-win's `viogpudo`, ARM64 build). Gives arbitrary
    resolutions, live resize, Retina sizes, multiple monitors, hardware cursor.
+   Built so far: live resize, as a per-VM choice made after install. The VM
+   has either ramfb or virtio-gpu, not both: with both, Windows would see two
+   monitors. With virtio-gpu the firmware still shows (its virtio-gpu
+   driver), but Windows shows nothing between leaving the firmware and
+   loading `viogpudo` (no boot, crash or recovery screens), and Windows Setup
+   has no driver for it; so new VMs use ramfb. virtio-gpu goes last on the
+   command line so no other device changes PCI slot. Upstream QEMU has no
+   device that is ramfb until the driver takes over (UTM's fork has one).
    3D in Windows still renders on the CPU through Microsoft's WARP, which is
    good enough for desktop apps, Office and browsers.
 3. **3D acceleration (Stage 6)**: a paravirtual GPU. The guest needs a full

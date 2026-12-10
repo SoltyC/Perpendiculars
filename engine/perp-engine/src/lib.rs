@@ -377,7 +377,13 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
         log("resumed where it left off");
     }
 
-    let display = match Display::start(&runtime.display_socket, &runtime.framebuffer, log_string) {
+    let resizable = bundle.config().display.adapter == perp_vm::config::DisplayAdapter::VirtioGpu;
+    let display = match Display::start(
+        &runtime.display_socket,
+        &runtime.framebuffer,
+        resizable,
+        log_string,
+    ) {
         Ok(d) => Some(d),
         Err(e) => {
             log(format!("the app will not show the screen: {e}"));
@@ -449,6 +455,9 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
     let mut viostor_seen = switching_to_virtio.then_some(false);
     let mut viostor_hint_at = Instant::now() + VIOSTOR_HINT_AFTER;
     let mut guest_powered_off = false;
+    // The window size the guest tools were last told (none since they
+    // last connected).
+    let mut guest_display_size: Option<(u32, u32)> = None;
 
     loop {
         match listener.accept() {
@@ -524,6 +533,24 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
                 "guest tools connected: Windows is installed; the setup discs go when the VM stops",
             );
             lock(&shared).watching_installer_prompt = false;
+        }
+
+        if let Some(d) = display.as_ref().filter(|d| d.resizable()) {
+            d.tick(log_string);
+            // viogpudo offers the window's size as a mode; the guest tools
+            // switch Windows to it (they run once someone is logged in).
+            if !agent.has(feature::DISPLAY) {
+                guest_display_size = None;
+            } else if let Some((width, height)) = d.wanted_size()
+                && guest_display_size != Some((width, height))
+            {
+                guest_display_size = Some((width, height));
+                let _ = agent.send(&Message::SetDisplay {
+                    width,
+                    height,
+                    scale_percent: 100,
+                });
+            }
         }
 
         if viostor_seen == Some(false) {
@@ -654,6 +681,7 @@ fn guest_status(agent: &AgentLink) -> Option<GuestStatus> {
         hostname: a.hostname,
         ip_addresses: a.ip_addresses,
         boot_drivers: a.boot_drivers,
+        display_mode: a.display_mode.map(|(w, h)| [w, h]),
         shared_folders: a
             .shared_folders
             .into_iter()
@@ -664,6 +692,17 @@ fn guest_status(agent: &AgentLink) -> Option<GuestStatus> {
             })
             .collect(),
     })
+}
+
+fn set_display_size(sh: &Shared, width: u32, height: u32) -> Result<Value, ApiError> {
+    let Some(display) = &sh.display else {
+        return Err(ApiError::new(
+            "no_display",
+            "the engine is not showing this VM's screen",
+        ));
+    };
+    let (width, height) = display.want_size(width, height)?;
+    to_value(perp_engine_api::DisplaySize { width, height })
 }
 
 fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
@@ -850,6 +889,7 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
             ));
             Ok(Value::Null)
         }
+        Request::SetDisplaySize { width, height } => set_display_size(&sh, width, height),
     }
 }
 

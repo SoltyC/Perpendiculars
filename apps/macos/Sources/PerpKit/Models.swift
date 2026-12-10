@@ -15,6 +15,9 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
     public let canSuspend: Bool?
     /// "nvme" or "virtio" (missing from older perpctl versions).
     public let diskInterface: String?
+    /// "ramfb" (fixed size) or "virtio-gpu" (follows the window; missing
+    /// from older perpctl versions).
+    public let displayAdapter: String?
     /// Moving from NVMe to the virtio disk: Windows installs the driver,
     /// then the disk switches when Windows shuts down.
     public let switchingToVirtio: Bool?
@@ -50,6 +53,8 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
     /// cannot change until then.
     public var isSuspended: Bool { state == "suspended" }
     public var suspendable: Bool { canSuspend == true }
+    /// Windows follows the window's size.
+    public var resizableDisplay: Bool { displayAdapter == "virtio-gpu" }
     /// Boots from the virtio disk, or is moving to it.
     public var wantsFastDisk: Bool { diskInterface == "virtio" || switchingToVirtio == true }
     /// While moving to the virtio disk, where it is up to.
@@ -98,6 +103,8 @@ public struct ScreenStatus: Codable, Hashable, Sendable {
     public let height: Int
     /// False while the engine reconnects to the screen.
     public let connected: Bool
+    /// Windows follows the window's size (missing from older engines).
+    public let resizable: Bool?
 }
 
 /// What the guest tools in Windows report.
@@ -115,6 +122,9 @@ public struct GuestStatus: Codable, Hashable, Sendable {
     /// virtio drivers Windows loads at boot ("viostor": it can boot from
     /// a virtio disk).
     public let bootDrivers: [String]?
+    /// The resolution Windows reported last (resizable displays):
+    /// [width, height].
+    public let displayMode: [Int]?
 
     public var sharesClipboard: Bool { connected && features.contains("clipboard") }
 }
@@ -318,6 +328,8 @@ public struct VMSettings: Equatable, Sendable {
     public var sharedFolders: [SharedFolderSetting]
     /// The virtio disk, which lets the VM be suspended.
     public var fastDisk: Bool
+    /// virtio-gpu: Windows follows the window's size.
+    public var resizableDisplay: Bool
 
     public init(_ vm: VMSummary) {
         cpus = vm.cpus
@@ -327,6 +339,7 @@ public struct VMSettings: Equatable, Sendable {
         forwards = vm.portForwards ?? []
         sharedFolders = vm.sharedFolders ?? []
         fastDisk = vm.wantsFastDisk
+        resizableDisplay = vm.resizableDisplay
     }
 
     /// Arguments for `perpctl` that change `original` into these settings,
@@ -348,6 +361,9 @@ public struct VMSettings: Equatable, Sendable {
             }
         }
         if fastDisk != original.fastDisk { args.append(fastDisk ? "--fast-disk" : "--nvme") }
+        if resizableDisplay != original.resizableDisplay {
+            args.append(resizableDisplay ? "--resizable-display" : "--fixed-display")
+        }
         return args.isEmpty ? nil : ["set", name] + args
     }
 }

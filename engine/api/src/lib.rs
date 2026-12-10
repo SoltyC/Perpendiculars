@@ -88,6 +88,24 @@ pub enum Request {
     UsbDetach {
         id: String,
     },
+    /// The app's window shows the screen at `width` × `height` pixels: asks
+    /// Windows to change its resolution to fit (resizable displays only,
+    /// see [`DisplayStatus::resizable`]; "fixed_size" otherwise). Returns
+    /// [`DisplaySize`] at once; Windows changes its mode a moment later,
+    /// once its driver and the guest tools have it.
+    SetDisplaySize {
+        width: u32,
+        height: u32,
+    },
+}
+
+/// Result of [`Request::SetDisplaySize`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplaySize {
+    /// The size asked of Windows: within limits, and rounded to sizes
+    /// display drivers take.
+    pub width: u32,
+    pub height: u32,
 }
 
 /// Result of [`Request::UsbDevices`].
@@ -156,6 +174,10 @@ pub struct DisplayStatus {
     pub height: u32,
     /// The engine is receiving the screen (false while it reconnects).
     pub connected: bool,
+    /// Windows follows the window's size ([`Request::SetDisplaySize`]):
+    /// the VM has a virtio-gpu display.
+    #[serde(default)]
+    pub resizable: bool,
 }
 
 /// Result of [`Request::Screenshot`].
@@ -229,6 +251,10 @@ pub struct GuestStatus {
     /// virtio disk).
     #[serde(default)]
     pub boot_drivers: Vec<String>,
+    /// The resolution Windows reported last (resizable displays), [width,
+    /// height].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_mode: Option<[u32; 2]>,
     /// Mac folders and the drives Windows mapped them to.
     #[serde(default)]
     pub shared_folders: Vec<SharedFolderStatus>,

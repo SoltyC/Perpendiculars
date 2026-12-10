@@ -155,8 +155,9 @@ Exit criteria:
 Work:
 - Guest tools ISO and signed MSI, installed silently by the unattended setup;
   pinned virtio-win drivers (NetKVM, vioser, balloon, viorng, viostor).
-- Display driver: virtio-gpu + `viogpudo` (ARM64). Live resize, any
-  resolution, Retina (DPI set by the agent), hardware cursor.
+- Display driver: virtio-gpu + `viogpudo` (ARM64). Live resize (built,
+  opt-in after install), any resolution, Retina (DPI set by the agent),
+  hardware cursor.
 - Agent channel over virtio-serial; agent protocol v1 with feature
   negotiation.
 - `perp-service`: time sync after sleep, graceful shutdown/restart on request.

@@ -143,6 +143,9 @@ From the `perpendiculars-preview` CI download (`Perpendiculars.zip`), after
 | A VM set to "In QEMU's own window" opens QEMU's window and no Perpendiculars window; "No window" opens none | | |
 | After Cmd-Tab away and back, no key is stuck down in Windows | | |
 | The Mac pointer hides over the screen; Windows' pointer follows exactly, also after resizing the window | | |
+| Resizable display: with the VM shut down, Settings › Resize Windows with the window, then start: the firmware logo shows, then black until the sign-in screen (expected); after signing in, Windows' resolution matches the window (`perpctl status`: "Windows at W×H"), and follows when the window is resized or made full screen | | |
+| Resizable display: the pointer still lands exactly after a resize; note whether viogpudo's picture is ever corrupted after a mode change (a known viogpudo issue on other hosts) | | |
+| Resizable display off again: the VM starts on the fixed-size display as before | | |
 | Trackpad and mouse-wheel scrolling feel right in Edge and Explorer | | |
 | Shut Down, Start, Restart and Pause/Resume work from the window and from the menu-bar menu | | |
 | New Windows VM: a second VM can be created and starts installing | | |

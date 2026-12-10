@@ -105,7 +105,7 @@ With the guest tools installed, the setup discs are removed by themselves
 the first time you stop the VM after Windows is installed.
 
 `perpctl --help` lists the other commands (`status`, `list`, `pause`,
-`resume`, `restart`, `suspend`, `screenshot`, `set`, `share`, `usb`, `snapshot`, `clone`,
+`resume`, `restart`, `suspend`, `resize`, `screenshot`, `set`, `share`, `usb`, `snapshot`, `clone`,
 `rename`, `logs`, `delete`, ...). When something goes wrong, `perpctl logs "Windows 11"`
 (or **Logs…** on the VM in the app) shows the engine, QEMU, TPM and firmware
 logs.
@@ -131,6 +131,12 @@ its memory goes to disk and the next start carries on where it left off:
 ```bash
 ./target/release/perpctl suspend "Windows 11"
 ```
+
+Windows can follow the window's size once it is installed:
+`perpctl set "Windows 11" --resizable-display` (Resize Windows with the
+window, in its settings in the app). It uses virtio-gpu and the viogpudo
+driver from the drivers ISO; Windows' startup screens are not shown with
+it. `--fixed-display` goes back.
 
 An installed VM on the default NVMe disk can move to the virtio disk:
 `perpctl set "Windows 11" --fast-disk` (Allow Suspend in its settings).

@@ -169,7 +169,7 @@ From the `perpendiculars-preview` CI download (`Perpendiculars.zip`), after
 | TPM 2.0 present | Win+R → `tpm.msc` | |
 | Secure Boot state: **On** with the app or preview download (they bring their own firmware); `perpctl doctor` says "Secure Boot with Microsoft's keys" | Win+R → `msinfo32` → "Secure Boot State" | |
 | Sound plays (HD Audio inbox driver) | play a video / test sound | |
-| Microphone (HD Audio input) | Sound settings → Input | |
+| Microphone (HD Audio input): not expected yet, QEMU's CoreAudio driver only plays sound; Sound settings shows no input and `qemu.log` says "no microphone" | Sound settings → Input | |
 | Network after installing NetKVM from the virtio-win disc | Device Manager → update driver | |
 | Device Manager: devices with no driver | list each one | |
 | x64 app runs under Prism | install e.g. 7-Zip x64 or Notepad++ x64 | |

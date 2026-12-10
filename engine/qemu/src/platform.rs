@@ -60,6 +60,10 @@ pub struct Platform {
     pub window_display: &'static str,
     /// QEMU `-audiodev` driver.
     pub audio_driver: &'static str,
+    /// Whether that driver records. QEMU's CoreAudio driver only plays
+    /// (it has no input voices: "Can not open 'adc'"), so on the Mac the VM
+    /// gets no microphone until it does.
+    pub audio_input: bool,
 }
 
 impl Platform {
@@ -74,12 +78,14 @@ impl Platform {
                 accelerator,
                 window_display: "cocoa",
                 audio_driver: "coreaudio",
+                audio_input: false,
             }
         } else {
             Self {
                 accelerator,
                 window_display: "gtk",
                 audio_driver: "none",
+                audio_input: false,
             }
         }
     }

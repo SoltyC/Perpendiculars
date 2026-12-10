@@ -165,13 +165,15 @@ pub fn build(spec: &LaunchSpec<'_>) -> Vec<String> {
     push(&["-vnc", &format!("unix:{}", p(&spec.runtime.display_socket))]);
 
     // Audio through Intel HD Audio (inbox driver).
-    if cfg.audio.output || cfg.audio.input {
+    let microphone = cfg.audio.input && spec.platform.audio_input;
+    if cfg.audio.output || microphone {
         push(&[
             "-audiodev",
             &format!("{},id=snd0", spec.platform.audio_driver),
         ]);
         push(&["-device", "intel-hda,id=hda"]);
-        let codec = if cfg.audio.input {
+        // A microphone only where the driver records (see Platform).
+        let codec = if microphone {
             "hda-duplex"
         } else {
             "hda-output"
@@ -293,6 +295,7 @@ mod tests {
             accelerator: Accelerator::Hvf,
             window_display: "cocoa",
             audio_driver: "coreaudio",
+            audio_input: true,
         }
     }
 
@@ -440,6 +443,43 @@ mod tests {
             values(&args, "-netdev"),
             ["user,id=net0,hostfwd=tcp:127.0.0.1:3389-:3389"]
         );
+    }
+
+    #[test]
+    fn a_microphone_only_where_the_audio_driver_records() {
+        let cfg = config();
+        let devices = |audio_input: bool, cfg: &VmConfig| {
+            let runtime = RuntimePaths::under("/tmp/perp/abc".into());
+            let platform = Platform {
+                audio_input,
+                ..platform()
+            };
+            let args = build(&LaunchSpec {
+                config: cfg,
+                disk: "/vm/disk.img".into(),
+                nvram: "/vm/nvram.fd".into(),
+                firmware_code: "/fw/code.fd".into(),
+                media: vec![],
+                runtime: &runtime,
+                serial_log: "/vm/logs/serial.log".into(),
+                platform: &platform,
+                guestfwd: vec![],
+                incoming: false,
+                qemu_version: Some((11, 1)),
+            });
+            values(&args, "-device")
+                .into_iter()
+                .filter(|d| d.starts_with("hda-"))
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(devices(true, &cfg), ["hda-duplex,bus=hda.0,audiodev=snd0"]);
+        // QEMU's CoreAudio: sound plays, no microphone.
+        assert_eq!(devices(false, &cfg), ["hda-output,bus=hda.0,audiodev=snd0"]);
+        // Sound off and no microphone to give: no sound device at all.
+        let mut quiet = config();
+        quiet.audio.output = false;
+        assert!(devices(false, &quiet).is_empty());
     }
 
     #[test]

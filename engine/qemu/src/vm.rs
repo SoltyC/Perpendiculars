@@ -159,6 +159,13 @@ impl QemuVm {
             tools.qemu.display(),
             shell_words(&qemu_args)
         );
+        if spec.config.audio.input && !spec.platform.audio_input {
+            let _ = writeln!(
+                log,
+                "no microphone: QEMU's {} audio driver only plays sound",
+                spec.platform.audio_driver
+            );
+        }
         let mut qemu = Command::new(&tools.qemu)
             .args(&qemu_args)
             .stdin(Stdio::null())

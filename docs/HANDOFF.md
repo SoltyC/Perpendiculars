@@ -367,8 +367,15 @@ run on real Apple hardware yet. Everything so far is verified on Linux
      first night swap filled the disk with Xcode open.
    - `perpctl screenshot` writes PPM (our QEMU has no PNG support):
      convert in perpctl.
-   - Microphone: "Can not open 'adc'", probably macOS's permission for
-     QEMU started from Terminal; check from the app.
+   - Microphone: not a permission. QEMU's CoreAudio driver has no input
+     at all (`max_voices_in = 0` in `audio/coreaudio.m`), hence "Can not
+     open 'adc'". The engine now gives Windows a playback-only sound device
+     (`hda-output`) on the Mac and notes "no microphone" in `qemu.log`. A
+     microphone needs CoreAudio input in QEMU: a patch of ours in
+     `tools/bundle/patches/qemu/` (and TCC's `NSMicrophoneUsageDescription`
+     in the app's Info.plist), or upstream work. A VM suspended by an older
+     build had `hda-duplex` and will not resume into `hda-output`: start it
+     fresh.
 3. Bundling follow-up: QEMU, Samba and swtpm are pinned (items 17, 19,
    20); the libraries they use (glib, gnutls, krb5, openssl, ...) still
    come from whatever Homebrew has that day. Pinning those means building

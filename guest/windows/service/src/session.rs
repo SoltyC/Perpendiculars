@@ -22,6 +22,7 @@ use perp_proto::{
 };
 
 use crate::log;
+use crate::relay::{HostSink, Relay};
 
 /// What the guest tools report about Windows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -58,11 +59,20 @@ pub trait Guest: Send + Sync + 'static {
 pub const GUEST_FEATURES: &[&str] = &[feature::GUEST_INFO, feature::TIME_SYNC, feature::SHUTDOWN];
 
 pub fn guest_hello() -> Hello {
+    guest_hello_with(None)
+}
+
+/// Our Hello, including what a connected agent adds.
+pub fn guest_hello_with(relay: Option<&Relay>) -> Hello {
+    let mut features: Vec<String> = GUEST_FEATURES.iter().map(|s| s.to_string()).collect();
+    if let Some(relay) = relay {
+        features.extend(relay.agent_features());
+    }
     Hello {
         protocol_version: PROTOCOL_VERSION,
         role: Role::Guest,
         software: format!("Perpendiculars Guest Tools {}", env!("CARGO_PKG_VERSION")),
-        features: GUEST_FEATURES.iter().map(|s| s.to_string()).collect(),
+        features,
     }
 }
 
@@ -96,14 +106,23 @@ struct Shared<W> {
     writer: Mutex<W>,
     state: Mutex<State>,
     wake: Condvar,
+    relay: Option<Arc<Relay>>,
 }
 
 impl<W: Write> Shared<W> {
     fn send(&self, message: &Message) -> io::Result<()> {
-        let bytes = encode(message, &[]).map_err(io::Error::other)?;
+        self.send_with(message, &[])
+    }
+
+    fn send_with(&self, message: &Message, payload: &[u8]) -> io::Result<()> {
+        let bytes = encode(message, payload).map_err(io::Error::other)?;
         let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         w.write_all(&bytes)?;
         w.flush()
+    }
+
+    fn hello(&self) -> Hello {
+        guest_hello_with(self.relay.as_deref())
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -118,15 +137,30 @@ impl<W: Write> Shared<W> {
     }
 }
 
+impl<W: Write + Send> HostSink for Shared<W> {
+    fn send(&self, message: &Message, payload: &[u8]) -> io::Result<()> {
+        if self.state().features.is_none() {
+            return Ok(()); // not until the handshake
+        }
+        self.send_with(message, payload)
+    }
+
+    fn features_changed(&self) {
+        let _ = self.send_with(&Message::Hello(self.hello()), &[]);
+    }
+}
+
 /// Talks to the engine until the port closes or an error occurs.
 ///
 /// `reader` and `writer` are the two directions of the same port; reads and
-/// writes happen on different threads.
+/// writes happen on different threads. With a `relay`, messages for the
+/// per-user agent are passed to it.
 pub fn run<R, W>(
     mut reader: R,
     writer: W,
     guest: Arc<dyn Guest>,
     timing: &Timing,
+    relay: Option<Arc<Relay>>,
 ) -> Result<(), ProtoError>
 where
     R: Read,
@@ -136,8 +170,12 @@ where
         writer: Mutex::new(writer),
         state: Mutex::default(),
         wake: Condvar::new(),
+        relay: relay.clone(),
     });
-    shared.send(&Message::Hello(guest_hello()))?;
+    shared.send(&Message::Hello(shared.hello()))?;
+    if let Some(relay) = &relay {
+        relay.set_host(Some(shared.clone()));
+    }
 
     let helper = {
         let (shared, guest, timing) = (shared.clone(), guest.clone(), timing.clone());
@@ -145,6 +183,9 @@ where
     };
 
     let result = read_loop(&mut reader, &shared, guest.as_ref());
+    if let Some(relay) = &relay {
+        relay.set_host(None);
+    }
 
     shared.state().done = true;
     shared.wake.notify_all();
@@ -168,7 +209,7 @@ fn background<W: Write>(shared: &Shared<W>, guest: &dyn Guest, timing: &Timing) 
             state = s;
             if timeout.timed_out() && state.features.is_none() && !state.done {
                 drop(state);
-                if shared.send(&Message::Hello(guest_hello())).is_err() {
+                if shared.send(&Message::Hello(shared.hello())).is_err() {
                     return;
                 }
                 state = shared.state();
@@ -212,7 +253,7 @@ fn read_loop<R: Read, W: Write>(
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
         while let Some(frame) = decoder.next_frame()? {
-            handle(shared, guest, frame.message)?;
+            handle(shared, guest, frame.message, &frame.payload)?;
         }
         let n = reader.read(&mut chunk)?;
         if n == 0 {
@@ -226,13 +267,22 @@ fn handle<W: Write>(
     shared: &Shared<W>,
     guest: &dyn Guest,
     message: Incoming,
+    payload: &[u8],
 ) -> Result<(), ProtoError> {
     let Incoming::Known(message) = message else {
         return Ok(());
     };
+    if perp_clipboard::is_clipboard_message(&message) {
+        if shared.has(feature::CLIPBOARD)
+            && let Some(relay) = &shared.relay
+        {
+            relay.to_agent(&message, payload);
+        }
+        return Ok(());
+    }
     match message {
         Message::Hello(theirs) => {
-            let agreed = negotiate(&guest_hello(), &theirs)?;
+            let agreed = negotiate(&shared.hello(), &theirs)?;
             log::info(&format!(
                 "connected to {} (features: {})",
                 agreed.peer.software,
@@ -299,6 +349,7 @@ pub fn serve<P, R, W>(
     timing: &Timing,
     mut open: impl FnMut() -> io::Result<P>,
     split: impl Fn(P) -> io::Result<(R, W)>,
+    relay: Option<Arc<Relay>>,
 ) where
     R: Read,
     W: Write + Send + 'static,
@@ -309,7 +360,7 @@ pub fn serve<P, R, W>(
         match halves {
             Ok((reader, writer)) => {
                 last_error.clear();
-                match run(reader, writer, guest.clone(), timing) {
+                match run(reader, writer, guest.clone(), timing, relay.clone()) {
                     Ok(()) => log::info("the port closed"),
                     Err(e) => log::info(&format!("connection ended: {e}")),
                 }
@@ -401,7 +452,7 @@ mod tests {
         host.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let session = std::thread::spawn(move || {
             let reader = guest_end.try_clone().unwrap();
-            run(reader, guest_end, guest, &fast())
+            run(reader, guest_end, guest, &fast(), None)
         });
         (Channel::new(host), session)
     }
@@ -565,6 +616,7 @@ mod tests {
                         Ok(guest)
                     },
                     |s: UnixStream| Ok((s.try_clone()?, s)),
+                    None,
                 )
             })
         };
@@ -578,5 +630,121 @@ mod tests {
         drop(host);
         worker.join().unwrap();
         assert!(opened.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[test]
+    fn relays_between_the_engine_and_the_user_agent() {
+        use perp_proto::ClipFormat;
+        let relay = Arc::new(Relay::new());
+        let (host_end, guest_end) = UnixStream::pair().unwrap();
+        host_end
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let session = {
+            let relay = relay.clone();
+            std::thread::spawn(move || {
+                let reader = guest_end.try_clone().unwrap();
+                run(reader, guest_end, fake(), &fast(), Some(relay))
+            })
+        };
+        let mut host = Channel::new(host_end);
+        let has_clipboard = |h: &Hello| {
+            h.features
+                .iter()
+                .any(|f| f == perp_proto::feature::CLIPBOARD)
+        };
+
+        let Message::Hello(first) = recv(&mut host) else {
+            panic!()
+        };
+        assert!(!has_clipboard(&first), "no agent yet");
+        host.send(&Message::Hello(host_hello(perp_proto::feature::ALL)), &[])
+            .unwrap();
+
+        // The user's agent connects and offers the clipboard.
+        let (agent_end, service_end) = UnixStream::pair().unwrap();
+        agent_end
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let agent_thread = {
+            let relay = relay.clone();
+            std::thread::spawn(move || {
+                let reader = service_end.try_clone().unwrap();
+                relay.serve_agent(reader, Box::new(service_end));
+            })
+        };
+        let mut agent = Channel::new(agent_end);
+        agent
+            .send(
+                &Message::Hello(Hello {
+                    protocol_version: PROTOCOL_VERSION,
+                    role: Role::Guest,
+                    software: "test agent".into(),
+                    features: vec!["clipboard".into(), "something-else".into()],
+                }),
+                &[],
+            )
+            .unwrap();
+        let again = loop {
+            match recv(&mut host) {
+                Message::Hello(h) if has_clipboard(&h) => break h,
+                _ => continue,
+            }
+        };
+        assert!(!again.features.contains(&"something-else".to_string()));
+        host.send(&Message::Hello(host_hello(perp_proto::feature::ALL)), &[])
+            .unwrap();
+
+        // Engine -> agent.
+        let grab = Message::ClipboardGrab {
+            serial: 4,
+            formats: vec![ClipFormat::Text],
+        };
+        // The service may still be taking in the engine's Hello: retry until
+        // the clipboard is agreed and the grab comes through.
+        agent
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let mut got = None;
+        for _ in 0..25 {
+            host.send(&grab, &[]).unwrap();
+            if let Ok(frame) = agent.recv() {
+                got = Some(frame.message);
+                break;
+            }
+        }
+        assert_eq!(got, Some(Incoming::Known(grab)));
+
+        // Agent -> engine, payload included.
+        agent
+            .send(
+                &Message::ClipboardData {
+                    serial: 1,
+                    format: ClipFormat::Text,
+                },
+                b"from Windows",
+            )
+            .unwrap();
+        let frame = loop {
+            let f = host.recv().unwrap();
+            if matches!(f.message, Incoming::Known(Message::ClipboardData { .. })) {
+                break f;
+            }
+        };
+        assert_eq!(frame.payload, b"from Windows");
+
+        // The agent leaves: the clipboard is no longer offered.
+        drop(agent);
+        agent_thread.join().unwrap();
+        loop {
+            if let Message::Hello(h) = recv(&mut host)
+                && !has_clipboard(&h)
+            {
+                break;
+            }
+        }
+        drop(host);
+        session.join().unwrap().unwrap();
     }
 }

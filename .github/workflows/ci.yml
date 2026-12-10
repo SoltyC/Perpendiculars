@@ -71,14 +71,22 @@ jobs:
           targets: aarch64-pc-windows-msvc
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy -p perp-service -p perp-proto --all-targets -- -D warnings
-      - run: cargo test -p perp-service -p perp-proto
+      - run: cargo clippy -p perp-service -p perp-proto -p perp-clipboard --all-targets -- -D warnings
+      - run: cargo test -p perp-service -p perp-proto -p perp-clipboard
+      # The real clipboard; hosted runners may not allow it, so this only informs.
+      - name: Clipboard round trip
+        continue-on-error: true
+        env:
+          PERP_TEST_CLIPBOARD: "1"
+        run: cargo test -p perp-service clipboard -- --nocapture
       # The guest tools ship for Windows on ARM, cross-built on x64.
       - run: cargo build --release -p perp-service --target aarch64-pc-windows-msvc
       - uses: actions/upload-artifact@v4
         with:
           name: perp-service-windows-arm64
-          path: target/aarch64-pc-windows-msvc/release/perp-service.exe
+          path: |
+            target/aarch64-pc-windows-msvc/release/perp-service.exe
+            target/aarch64-pc-windows-msvc/release/perp-agent.exe
 
   preview:
     name: Developer preview bundle
@@ -90,7 +98,7 @@ jobs:
         run: |
           mkdir perpendiculars-preview
           tar -xzf perpctl-macos-arm64/perpctl-macos-arm64.tar.gz -C perpendiculars-preview
-          cp perp-service-windows-arm64/perp-service.exe perpendiculars-preview/
+          cp perp-service-windows-arm64/perp-service.exe perp-service-windows-arm64/perp-agent.exe perpendiculars-preview/
           tar -czf perpendiculars-preview.tar.gz perpendiculars-preview
       - uses: actions/upload-artifact@v4
         with:

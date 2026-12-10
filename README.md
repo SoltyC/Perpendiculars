@@ -48,21 +48,24 @@ Arm-based PCs") and, for network and other drivers, `virtio-win.iso` from the
 Fedora virtio-win project (stable release). Then:
 
 ```bash
-./target/release/perpctl create "Windows 11" --iso ~/Downloads/Win11_ARM64.iso --drivers ~/Downloads/virtio-win.iso --guest-tools ~/Downloads/perp-service.exe
+./target/release/perpctl create "Windows 11" --iso ~/Downloads/Win11_ARM64.iso --drivers ~/Downloads/virtio-win.iso --guest-tools ~/Downloads/perpendiculars-preview
 ```
 
 ```bash
 ./target/release/perpctl start "Windows 11"
 ```
 
-`--guest-tools` is optional. `perp-service.exe` is the Windows half of
-Perpendiculars: it gives clean shutdown and restart, keeps the clock right
-after the Mac sleeps, and reports the Windows version. CI builds it; see
-[guest/windows/service](guest/windows/service/README.md) to get it.
+`--guest-tools` is optional: it takes the folder holding `perp-service.exe`
+and `perp-agent.exe`, the Windows half of Perpendiculars. They give a shared
+clipboard (text, formatted text and images), clean shutdown and restart,
+and keep the clock right after the Mac sleeps. CI builds them; see
+[guest/windows/service](guest/windows/service/README.md) to get them. If
+`perpctl` sits in the same folder (the CI preview download), they are found
+without the option.
 
-Windows installs without questions and logs in once by itself. Without
-`--guest-tools`, detach the installer discs afterwards (this also deletes the setup disc, which holds
-your password in reversible form):
+Windows installs without questions and logs in once by itself. Without the
+guest tools, detach the installer discs afterwards (this also deletes the
+setup disc, which holds your password in reversible form):
 
 ```bash
 ./target/release/perpctl stop "Windows 11" && ./target/release/perpctl finish-setup "Windows 11"

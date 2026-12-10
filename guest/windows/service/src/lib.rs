@@ -10,7 +10,11 @@
 //! asked. Only one process can hold the port, so the per-user `perp-agent`
 //! (clipboard, display; Stage 2) will reach the Mac through this service.
 
+#[cfg(windows)]
+pub mod agent;
+pub mod formats;
 pub mod log;
+pub mod relay;
 pub mod session;
 #[cfg(windows)]
 pub mod win;

@@ -101,6 +101,11 @@ Progress (December 2026):
   shutdown and restart, clock sync after the Mac sleeps), put on the setup
   disc and installed at first logon (`guest/windows/service`); the engine
   side of the channel, with `perpctl stop`/`restart` using it.
+- [x] Clipboard sharing both ways (text, HTML, RTF, images): the Mac's
+  pasteboard in the engine, `perp-agent` in each Windows session, relayed
+  by `perp-service` (`core/clipboard`, `guest/windows/service`).
+- [x] Setup discs removed automatically once the guest tools connect;
+  `perpctl screenshot`.
 - [x] CI: Linux tests boot real UEFI firmware with a TPM under QEMU; macOS
   build and probe; Windows build and tests of the guest tools, with a
   downloadable preview bundle.

@@ -101,8 +101,9 @@ struct CreateArgs {
     /// virtio-win ISO; its ARM64 drivers are installed automatically.
     #[arg(long)]
     drivers: Option<PathBuf>,
-    /// Guest tools (perp-service.exe built for Windows on ARM), installed at first logon.
-    /// Default: $PERP_GUEST_TOOLS, or perp-service.exe next to perpctl.
+    /// Guest tools for Windows on ARM: a folder with perp-service.exe and perp-agent.exe,
+    /// or perp-service.exe itself. Installed at first logon.
+    /// Default: $PERP_GUEST_TOOLS, or the tools beside perpctl.
     #[arg(long)]
     guest_tools: Option<PathBuf>,
     /// Number of virtual CPUs (default: chosen for this Mac).
@@ -379,7 +380,8 @@ fn create(a: CreateArgs) -> Result<()> {
             &SetupMediaContents {
                 answer_xml: answer_xml.as_deref(),
                 virtio_win_iso: drivers_path.as_deref(),
-                guest_tools_exe: guest_tools.as_deref(),
+                guest_tools_exe: guest_tools.as_ref().map(|t| t.service.as_path()),
+                guest_agent_exe: guest_tools.as_ref().and_then(|t| t.agent.as_deref()),
             },
         )?;
         media::build_iso(&staging, &bundle.setup_iso_path())?;
@@ -422,7 +424,15 @@ fn create(a: CreateArgs) -> Result<()> {
         None => println!("  setup: manual (answer Windows Setup yourself)"),
     }
     match &guest_tools {
-        Some(p) => println!("  guest tools: {}", p.display()),
+        Some(t) => println!(
+            "  guest tools: {}{}",
+            t.service.display(),
+            if t.agent.is_some() {
+                " (with perp-agent: clipboard sharing)"
+            } else {
+                " (no perp-agent.exe beside it: no clipboard sharing)"
+            }
+        ),
         None => println!(
             "  guest tools: not included (clean shutdown and clock sync need them; see guest/windows/service/README.md)"
         ),
@@ -896,39 +906,74 @@ fn delete(name: &str, yes: bool) -> Result<()> {
     Ok(())
 }
 
-/// The guest tools to put on the setup disc: the one named, else
-/// `$PERP_GUEST_TOOLS`, else `perp-service.exe` beside this program.
-fn find_guest_tools(named: Option<&Path>) -> Result<Option<PathBuf>> {
+/// The guest tools to put on the setup disc.
+struct GuestTools {
+    service: PathBuf,
+    /// `perp-agent.exe` from the same folder, when it is there.
+    agent: Option<PathBuf>,
+}
+
+/// Finds the guest tools: the folder or `perp-service.exe` named, else
+/// `$PERP_GUEST_TOOLS`, else the folder this program is in.
+fn find_guest_tools(named: Option<&Path>) -> Result<Option<GuestTools>> {
     let (path, explicit) = match named {
         Some(p) => (p.to_path_buf(), true),
         None => match std::env::var_os("PERP_GUEST_TOOLS") {
             Some(p) => (PathBuf::from(p), true),
-            None => {
-                let beside = std::env::current_exe()
-                    .ok()
-                    .and_then(|exe| exe.parent().map(|d| d.join(media::GUEST_TOOLS_FILE)));
-                match beside {
-                    Some(p) if p.is_file() => (p, false),
-                    _ => return Ok(None),
-                }
-            }
+            None => match std::env::current_exe()?.parent() {
+                Some(dir) => (dir.to_path_buf(), false),
+                None => return Ok(None),
+            },
         },
     };
-    let machine =
-        media::pe_machine(&path).with_context(|| format!("reading {}", path.display()))?;
-    match machine {
-        Some(media::PeMachine::Arm64) => Ok(Some(std::fs::canonicalize(&path)?)),
+    let service = if path.is_dir() {
+        path.join(media::GUEST_TOOLS_FILE)
+    } else {
+        path
+    };
+    if !service.is_file() {
+        if explicit {
+            bail!("{} not found", service.display());
+        }
+        return Ok(None);
+    }
+    let arm64 = |p: &Path| -> Result<Option<media::PeMachine>> {
+        media::pe_machine(p).with_context(|| format!("reading {}", p.display()))
+    };
+    match arm64(&service)? {
+        Some(media::PeMachine::Arm64) => {}
         found if explicit => bail!(
             "{} is not a Windows on ARM program ({}); build it with \
              cargo build --release -p perp-service --target aarch64-pc-windows-msvc",
-            path.display(),
+            service.display(),
             match found {
                 Some(m) => format!("built for {m:?}"),
                 None => "not a Windows executable".into(),
             }
         ),
-        _ => Ok(None),
+        _ => return Ok(None),
     }
+    let agent = service.with_file_name(media::GUEST_AGENT_FILE);
+    let agent = match agent
+        .is_file()
+        .then(|| arm64(&agent))
+        .transpose()?
+        .flatten()
+    {
+        Some(media::PeMachine::Arm64) => Some(std::fs::canonicalize(&agent)?),
+        Some(_) => {
+            eprintln!(
+                "warning: {} is not built for Windows on ARM; leaving it out",
+                agent.display()
+            );
+            None
+        }
+        None => None,
+    };
+    Ok(Some(GuestTools {
+        service: std::fs::canonicalize(&service)?,
+        agent,
+    }))
 }
 
 #[cfg(test)]

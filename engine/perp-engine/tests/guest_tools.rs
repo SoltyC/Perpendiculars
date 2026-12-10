@@ -64,7 +64,7 @@ fn engine_and_guest_tools_agree() {
     std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         let reader = stream.try_clone().unwrap();
-        let _ = session::run(reader, stream, guest, &timing);
+        let _ = session::run(reader, stream, guest, &timing, None);
     });
 
     wait_for("the handshake and guest info", || {

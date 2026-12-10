@@ -293,11 +293,11 @@ setup disc and is installed by the first-logon script
   guest tools self-update, shared-folder drive mounting, memory balloon
   coordination. It owns the agent port (only one process can open it) and
   relays for perp-agent. *Built: guest info, time sync, clean shutdown and
-  restart.*
+  restart, the relay.*
 - **perp-agent** (runs in each user session): clipboard, resolution and DPI
   changes, window tracking for Intersect mode, Start-menu app list and icons,
   launching apps on request, file associations, drag and drop, notification
-  forwarding, cursor shape.
+  forwarding, cursor shape. *Built: clipboard (text, HTML, RTF, images).*
 - **Protocol**: length-prefixed frames over the agent channel, each a JSON
   header plus an optional binary payload (clipboard data, cursor pixels),
   with a handshake that negotiates features so host and guest tools versions

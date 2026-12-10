@@ -9,7 +9,8 @@
 //! ├─ $WinPeDriver$/<Driver>/ loaded by Windows Setup from any drive
 //! ├─ perp/setup.cmd          run once at first logon
 //! ├─ perp/README.txt
-//! └─ perp/perp-service.exe     guest tools (when available)
+//! ├─ perp/perp-service.exe  guest tools service (when available)
+//! └─ perp/perp-agent.exe    guest tools, per user (when available)
 //! ```
 
 use std::io;
@@ -21,6 +22,7 @@ use crate::drivers::{self, DriverError};
 pub const VOLUME_NAME: &str = "PERPSETUP";
 pub const DRIVER_FOLDER: &str = "$WinPeDriver$";
 pub const GUEST_TOOLS_FILE: &str = "perp-service.exe";
+pub const GUEST_AGENT_FILE: &str = "perp-agent.exe";
 
 /// What a Windows executable was built for, from its PE header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +94,10 @@ rem disc (it is removed after setup) and register the PerpService service.
 set "TOOLS=%ProgramFiles%\Perpendiculars"
 if exist "%DISC%\perp\perp-service.exe" mkdir "%TOOLS%" >> "%LOG%" 2>&1
 if exist "%DISC%\perp\perp-service.exe" copy /y "%DISC%\perp\perp-service.exe" "%TOOLS%\perp-service.exe" >> "%LOG%" 2>&1
+if exist "%DISC%\perp\perp-agent.exe" copy /y "%DISC%\perp\perp-agent.exe" "%TOOLS%\perp-agent.exe" >> "%LOG%" 2>&1
 if exist "%TOOLS%\perp-service.exe" "%TOOLS%\perp-service.exe" install >> "%LOG%" 2>&1
+rem The agent starts at each logon from now on; start it for this one too.
+if exist "%TOOLS%\perp-agent.exe" start "" "%TOOLS%\perp-agent.exe"
 
 echo [%date% %time%] Perpendiculars setup finished >> "%LOG%"
 endlocal
@@ -112,8 +117,10 @@ pub struct SetupMediaContents<'a> {
     pub answer_xml: Option<&'a str>,
     /// A virtio-win ISO to take drivers from.
     pub virtio_win_iso: Option<&'a Path>,
-    /// The guest tools (`perp-service.exe`, Windows on ARM).
+    /// The guest tools service (`perp-service.exe`, Windows on ARM).
     pub guest_tools_exe: Option<&'a Path>,
+    /// The per-user guest tools (`perp-agent.exe`), for clipboard sharing.
+    pub guest_agent_exe: Option<&'a Path>,
 }
 
 /// Lays out the setup disc in `staging` (which must be empty or not exist).
@@ -132,9 +139,14 @@ pub fn stage(
         Some(iso) => drivers::extract_from_iso(iso, &staging.join(DRIVER_FOLDER))?,
         None => drivers::DriverReport::default(),
     };
-    if let Some(exe) = contents.guest_tools_exe {
-        let to = perp.join(GUEST_TOOLS_FILE);
-        std::fs::copy(exe, &to).map_err(io_ctx(format!("copying {}", exe.display())))?;
+    for (exe, name) in [
+        (contents.guest_tools_exe, GUEST_TOOLS_FILE),
+        (contents.guest_agent_exe, GUEST_AGENT_FILE),
+    ] {
+        if let Some(exe) = exe {
+            std::fs::copy(exe, perp.join(name))
+                .map_err(io_ctx(format!("copying {}", exe.display())))?;
+        }
     }
     Ok(report)
 }
@@ -237,14 +249,20 @@ mod tests {
             &staging,
             &SetupMediaContents {
                 guest_tools_exe: Some(&exe),
+                guest_agent_exe: Some(&exe),
                 ..Default::default()
             },
         )
         .unwrap();
         assert!(staging.join("perp").join(GUEST_TOOLS_FILE).is_file());
+        assert!(staging.join("perp").join(GUEST_AGENT_FILE).is_file());
         let cmd = std::fs::read_to_string(staging.join("perp/setup.cmd")).unwrap();
         assert!(
             cmd.contains(r#""%TOOLS%\perp-service.exe" install"#),
+            "{cmd}"
+        );
+        assert!(
+            cmd.contains(r#"start "" "%TOOLS%\perp-agent.exe""#),
             "{cmd}"
         );
     }

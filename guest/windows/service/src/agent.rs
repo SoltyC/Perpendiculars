@@ -1,0 +1,472 @@
+// Copyright 2026 The Perpendiculars Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `perp-agent`: the per-user half of the guest tools.
+//!
+//! Started at logon for each user (a `Run` registry entry). It connects to
+//! the service's pipe and shares the user's clipboard with the Mac. All
+//! clipboard work happens on one thread that owns a hidden message-only
+//! window: Windows needs an owner window to put data on the clipboard, and
+//! sends that window messages that must be answered.
+
+use std::ptr::{null, null_mut};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use perp_clipboard::{ClipData, ClipSync, LocalClipboard, Outgoing, html_fragment, to_crlf, to_lf};
+use perp_proto::{
+    ClipFormat, Decoder, Hello, Incoming, Message, PROTOCOL_VERSION, Role, encode, feature,
+};
+use windows_sys::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, GetLastError, GlobalFree, HWND, LPARAM, LRESULT, WPARAM,
+};
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
+use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG,
+    PostMessageW, RegisterClassW, SetTimer, TranslateMessage, WM_APP, WM_TIMER, WNDCLASSW,
+};
+
+use crate::formats::{cf_html_from_fragment, dib_to_png, fragment_from_cf_html, png_to_dib};
+use crate::log;
+use crate::relay::AGENT_PIPE;
+use crate::win::{Port, PortHalf};
+
+const CF_DIB: u32 = 8;
+const CF_UNICODETEXT: u32 = 13;
+/// How often the clipboard is checked for changes.
+const POLL_MS: u32 = 250;
+/// Posted to the window when a message from the Mac is waiting.
+const WM_FROM_MAC: u32 = WM_APP + 1;
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+// ---------------------------------------------------------------------------
+// The Windows clipboard
+// ---------------------------------------------------------------------------
+
+pub struct WinClipboard {
+    hwnd: HWND,
+    html: u32,
+    rtf: u32,
+    png: u32,
+}
+
+/// The clipboard, open; closed on drop.
+struct OpenClipboardGuard;
+
+impl OpenClipboardGuard {
+    fn open(hwnd: HWND) -> Result<Self, String> {
+        // Another program may hold it for a moment.
+        for _ in 0..10 {
+            if unsafe { OpenClipboard(hwnd) } != 0 {
+                return Ok(Self);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Err("the clipboard is busy".into())
+    }
+}
+
+impl Drop for OpenClipboardGuard {
+    fn drop(&mut self) {
+        unsafe { CloseClipboard() };
+    }
+}
+
+fn get(format: u32) -> Option<Vec<u8>> {
+    if unsafe { IsClipboardFormatAvailable(format) } == 0 {
+        return None;
+    }
+    let h = unsafe { GetClipboardData(format) };
+    if h.is_null() {
+        return None;
+    }
+    let p = unsafe { GlobalLock(h) } as *const u8;
+    if p.is_null() {
+        return None;
+    }
+    let size = unsafe { GlobalSize(h) };
+    let bytes = unsafe { std::slice::from_raw_parts(p, size) }.to_vec();
+    unsafe { GlobalUnlock(h) };
+    Some(bytes)
+}
+
+fn set(format: u32, bytes: &[u8]) -> bool {
+    let h = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1)) };
+    if h.is_null() {
+        return false;
+    }
+    let p = unsafe { GlobalLock(h) } as *mut u8;
+    if p.is_null() {
+        unsafe { GlobalFree(h) };
+        return false;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+        GlobalUnlock(h);
+    }
+    // On success the clipboard owns the memory.
+    if unsafe { SetClipboardData(format, h) }.is_null() {
+        unsafe { GlobalFree(h) };
+        return false;
+    }
+    true
+}
+
+fn until_nul(bytes: &[u8]) -> &[u8] {
+    bytes.split(|&b| b == 0).next().unwrap_or(bytes)
+}
+
+impl WinClipboard {
+    pub fn new(hwnd: HWND) -> Self {
+        let register = |name: &str| unsafe { RegisterClipboardFormatW(wide(name).as_ptr()) };
+        Self {
+            hwnd,
+            html: register("HTML Format"),
+            rtf: register("Rich Text Format"),
+            png: register("PNG"),
+        }
+    }
+}
+
+impl LocalClipboard for WinClipboard {
+    fn change_count(&mut self) -> Option<u64> {
+        match unsafe { GetClipboardSequenceNumber() } {
+            0 => None, // no access (e.g. the secure desktop)
+            n => Some(u64::from(n)),
+        }
+    }
+
+    fn read(&mut self) -> Result<ClipData, String> {
+        let _open = OpenClipboardGuard::open(self.hwnd)?;
+        let mut out = ClipData::new();
+        if let Some(raw) = get(CF_UNICODETEXT) {
+            let units: Vec<u16> = raw
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .take_while(|&u| u != 0)
+                .collect();
+            out.insert(
+                ClipFormat::Text,
+                to_lf(&String::from_utf16_lossy(&units)).into_bytes(),
+            );
+        }
+        if let Some(fragment) = get(self.html).and_then(|d| fragment_from_cf_html(&d)) {
+            out.insert(
+                ClipFormat::Html,
+                html_fragment(&fragment).as_bytes().to_vec(),
+            );
+        }
+        if let Some(rtf) = get(self.rtf) {
+            out.insert(ClipFormat::Rtf, until_nul(&rtf).to_vec());
+        }
+        let png = get(self.png).or_else(|| get(CF_DIB).and_then(|d| dib_to_png(&d)));
+        if let Some(png) = png {
+            out.insert(ClipFormat::Png, png);
+        }
+        Ok(out)
+    }
+
+    fn write(&mut self, data: &ClipData) -> Result<(), String> {
+        let _open = OpenClipboardGuard::open(self.hwnd)?;
+        if unsafe { EmptyClipboard() } == 0 {
+            return Err("could not empty the clipboard".into());
+        }
+        let mut ok = true;
+        for (format, bytes) in data {
+            ok &= match format {
+                ClipFormat::Text => {
+                    let text = to_crlf(&String::from_utf8_lossy(bytes));
+                    let units: Vec<u8> = text
+                        .encode_utf16()
+                        .chain(std::iter::once(0))
+                        .flat_map(u16::to_le_bytes)
+                        .collect();
+                    set(CF_UNICODETEXT, &units)
+                }
+                ClipFormat::Html => {
+                    let mut cf = cf_html_from_fragment(&String::from_utf8_lossy(bytes));
+                    cf.push(0);
+                    set(self.html, &cf)
+                }
+                ClipFormat::Rtf => {
+                    let mut rtf = bytes.clone();
+                    rtf.push(0);
+                    set(self.rtf, &rtf)
+                }
+                ClipFormat::Png => {
+                    // PNG for programs that read it; a DIB for the rest (Paint).
+                    let dib_ok = png_to_dib(bytes).is_some_and(|dib| set(CF_DIB, &dib));
+                    set(self.png, bytes) || dib_ok
+                }
+            };
+        }
+        if ok {
+            Ok(())
+        } else {
+            Err("some formats could not be put on the clipboard".into())
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The connection to the service
+// ---------------------------------------------------------------------------
+
+enum Event {
+    Connected,
+    FromMac(Message, Vec<u8>),
+    Disconnected,
+}
+
+type Writer = Arc<Mutex<Option<PortHalf>>>;
+
+fn agent_hello() -> Hello {
+    Hello {
+        protocol_version: PROTOCOL_VERSION,
+        role: Role::Guest,
+        software: format!("Perpendiculars Agent {}", env!("CARGO_PKG_VERSION")),
+        features: vec![feature::CLIPBOARD.into()],
+    }
+}
+
+fn send(writer: &Writer, message: &Message, payload: &[u8]) -> bool {
+    use std::io::Write;
+    let Ok(bytes) = encode(message, payload) else {
+        return false;
+    };
+    let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
+    match guard.as_mut() {
+        Some(w) => w.write_all(&bytes).is_ok(),
+        None => false,
+    }
+}
+
+/// Keeps a connection to the service, passing what arrives to the window
+/// thread.
+fn pipe_loop(events: Sender<Event>, writer: Writer, hwnd: usize) {
+    use std::io::Read;
+    let wake = || unsafe { PostMessageW(hwnd as HWND, WM_FROM_MAC, 0, 0) };
+    let mut waiting_logged = false;
+    loop {
+        let port = match Port::open_path(AGENT_PIPE) {
+            Ok(p) => p,
+            Err(e) => {
+                if !waiting_logged {
+                    log::info(&format!("waiting for the PerpService pipe: {e}"));
+                    waiting_logged = true;
+                }
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+        };
+        waiting_logged = false;
+        let Ok((mut reader, w)) = port.split() else {
+            continue;
+        };
+        *writer.lock().unwrap_or_else(|e| e.into_inner()) = Some(w);
+        if !send(&writer, &Message::Hello(agent_hello()), &[]) {
+            continue;
+        }
+        log::info("connected to PerpService");
+        let _ = events.send(Event::Connected);
+        wake();
+
+        let mut decoder = Decoder::new();
+        let mut chunk = vec![0u8; 64 * 1024];
+        'read: loop {
+            loop {
+                match decoder.next_frame() {
+                    Ok(Some(frame)) => {
+                        if let Incoming::Known(m) = frame.message {
+                            let _ = events.send(Event::FromMac(m, frame.payload));
+                            wake();
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(_) => break 'read,
+                }
+            }
+            match reader.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => decoder.push(&chunk[..n]),
+            }
+        }
+        *writer.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        log::info("disconnected from PerpService");
+        let _ = events.send(Event::Disconnected);
+        wake();
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe { DefWindowProcW(hwnd, msg, w, l) }
+}
+
+fn message_window() -> Result<HWND, String> {
+    let class = wide("PerpendicularsAgent");
+    let instance = unsafe { GetModuleHandleW(null()) };
+    let mut wc: WNDCLASSW = unsafe { std::mem::zeroed() };
+    wc.lpfnWndProc = Some(window_proc);
+    wc.hInstance = instance;
+    wc.lpszClassName = class.as_ptr();
+    unsafe { RegisterClassW(&wc) };
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            class.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            null_mut(),
+            instance,
+            null(),
+        )
+    };
+    if hwnd.is_null() {
+        return Err(format!(
+            "CreateWindowEx: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(hwnd)
+}
+
+fn deliver(writer: &Writer, out: Vec<Outgoing>) {
+    for o in out {
+        send(writer, &o.message, &o.payload);
+    }
+}
+
+fn pump(
+    events: &Receiver<Event>,
+    writer: &Writer,
+    sync: &mut ClipSync,
+    clip: &mut WinClipboard,
+    connected: &mut bool,
+) {
+    while let Ok(event) = events.try_recv() {
+        match event {
+            Event::Connected => {
+                sync.reset();
+                *connected = true;
+            }
+            Event::Disconnected => *connected = false,
+            Event::FromMac(message, payload) => {
+                let out = sync.handle(clip, &message, &payload);
+                deliver(writer, out);
+            }
+        }
+    }
+    if *connected {
+        let out = sync.poll(clip);
+        deliver(writer, out);
+    }
+}
+
+/// Runs the agent; returns the process exit code.
+pub fn run() -> i32 {
+    // One agent per logon session.
+    let name = wide(r"Local\PerpendicularsAgent");
+    let mutex = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
+    if mutex.is_null() || unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        return 0;
+    }
+    if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
+        let _ = log::to_file(
+            std::path::PathBuf::from(dir)
+                .join("Perpendiculars")
+                .join("perp-agent.log"),
+        );
+    }
+    log::info(&agent_hello().software);
+
+    let hwnd = match message_window() {
+        Ok(h) => h,
+        Err(e) => {
+            log::info(&e);
+            return 1;
+        }
+    };
+    let (tx, rx) = channel();
+    let writer: Writer = Arc::default();
+    {
+        let (writer, hwnd) = (writer.clone(), hwnd as usize);
+        std::thread::spawn(move || pipe_loop(tx, writer, hwnd));
+    }
+    unsafe { SetTimer(hwnd, 1, POLL_MS, None) };
+
+    let mut clip = WinClipboard::new(hwnd);
+    let mut sync = ClipSync::new(Role::Guest);
+    let mut connected = false;
+    let mut msg: MSG = unsafe { std::mem::zeroed() };
+    while unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 {
+        if msg.message == WM_TIMER || msg.message == WM_FROM_MAC {
+            pump(&rx, &writer, &mut sync, &mut clip, &mut connected);
+        }
+        unsafe {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tiny_png() -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut w = encoder.write_header().unwrap();
+        w.write_image_data(&[255, 0, 0, 255]).unwrap();
+        w.finish().unwrap();
+        out
+    }
+
+    /// Uses the real clipboard; set PERP_TEST_CLIPBOARD=1 to run.
+    #[test]
+    fn round_trips_through_the_windows_clipboard() {
+        if std::env::var_os("PERP_TEST_CLIPBOARD").is_none() {
+            eprintln!("skipped: set PERP_TEST_CLIPBOARD=1 to use the real clipboard");
+            return;
+        }
+        let hwnd = message_window().unwrap();
+        let mut clip = WinClipboard::new(hwnd);
+        let before = clip.change_count();
+        let data = ClipData::from([
+            (ClipFormat::Text, b"line one\nline two".to_vec()),
+            (ClipFormat::Html, "<b>Grüße</b>".as_bytes().to_vec()),
+            (ClipFormat::Rtf, br"{\rtf1 hi}".to_vec()),
+            (ClipFormat::Png, tiny_png()),
+        ]);
+        clip.write(&data).unwrap();
+        assert_ne!(clip.change_count(), before);
+        let back = clip.read().unwrap();
+        assert_eq!(back[&ClipFormat::Text], data[&ClipFormat::Text]);
+        assert_eq!(back[&ClipFormat::Html], data[&ClipFormat::Html]);
+        assert_eq!(back[&ClipFormat::Rtf], data[&ClipFormat::Rtf]);
+        assert!(back[&ClipFormat::Png].starts_with(b"\x89PNG"));
+        // Paint and friends read the DIB that goes with it.
+        let _open = OpenClipboardGuard::open(hwnd).unwrap();
+        assert_ne!(unsafe { IsClipboardFormatAvailable(CF_DIB) }, 0);
+    }
+}

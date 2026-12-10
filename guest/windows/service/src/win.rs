@@ -7,24 +7,35 @@
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::ptr::{null, null_mut};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use perp_proto::ShutdownMode;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_IO_PENDING, ERROR_NOT_ALL_ASSIGNED, FILETIME, GENERIC_READ, GENERIC_WRITE,
-    GetLastError, HANDLE, INVALID_HANDLE_VALUE, LUID, SYSTEMTIME,
+    CloseHandle, ERROR_IO_PENDING, ERROR_NOT_ALL_ASSIGNED, ERROR_PIPE_CONNECTED, FILETIME,
+    GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LUID, LocalFree,
+    SYSTEMTIME,
+};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
     TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
 };
+use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, ReadFile, WriteFile,
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
+    OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows_sys::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+    PIPE_TYPE_BYTE, PIPE_WAIT,
+};
 use windows_sys::Win32::System::Registry::{
-    HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
+    HKEY_LOCAL_MACHINE, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
+    RegSetKeyValueW,
 };
 use windows_sys::Win32::System::Shutdown::{
     InitiateShutdownW, SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_OTHER,
@@ -37,6 +48,7 @@ use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentProcess, Ope
 use windows_sys::Win32::System::Time::FileTimeToSystemTime;
 
 use crate::log;
+use crate::relay::Relay;
 use crate::session::{self, Guest, GuestInfo, StopSignal, Timing};
 
 pub const SERVICE_NAME: &str = "PerpService";
@@ -76,8 +88,14 @@ pub struct Port {
 }
 
 impl Port {
+    /// Opens the agent port.
     pub fn open() -> io::Result<Self> {
-        let path = wide(&port_path());
+        Self::open_path(&port_path())
+    }
+
+    /// Opens a device or pipe for overlapped reading and writing.
+    pub fn open_path(path: &str) -> io::Result<Self> {
+        let path = wide(path);
         let h = unsafe {
             CreateFileW(
                 path.as_ptr(),
@@ -117,6 +135,102 @@ impl Port {
     /// Ends any read or write in progress (used when the service stops).
     pub fn cancel(&self) {
         unsafe { CancelIoEx(self.handle.0, null()) };
+    }
+
+    /// Creates the pipe the per-user agent connects to. Only SYSTEM,
+    /// administrators and interactive users may open it, and only one
+    /// instance exists, so no other program can take the name first.
+    fn agent_pipe() -> io::Result<Self> {
+        // SYSTEM and Administrators: all access; interactive users: read and write.
+        let sddl = wide("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)");
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd,
+            bInheritHandle: 0,
+        };
+        let name = wide(crate::relay::AGENT_PIPE);
+        let h = unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                64 * 1024,
+                64 * 1024,
+                0,
+                &sa,
+            )
+        };
+        let err = io::Error::last_os_error();
+        unsafe { LocalFree(sd as _) };
+        if h == INVALID_HANDLE_VALUE {
+            return Err(err);
+        }
+        Ok(Self {
+            handle: Arc::new(Handle(h)),
+        })
+    }
+
+    /// Waits for a client to open the pipe.
+    fn wait_for_client(&self) -> io::Result<()> {
+        let half = self.half()?;
+        let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+        ov.hEvent = half.event.0;
+        if unsafe { ConnectNamedPipe(self.handle.0, &mut ov) } == 0 {
+            match unsafe { GetLastError() } {
+                ERROR_PIPE_CONNECTED => return Ok(()),
+                ERROR_IO_PENDING => {}
+                e => return Err(io::Error::from_raw_os_error(e as i32)),
+            }
+            let mut n = 0u32;
+            if unsafe { GetOverlappedResult(self.handle.0, &ov, &mut n, 1) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Accepts the per-user agent, one connection at a time, until `stop`.
+fn serve_agent_pipe(relay: &Relay, stop: &StopSignal, current: &Mutex<Option<Port>>) {
+    let mut last_error = String::new();
+    while !stop.is_stopped() {
+        let pipe = match Port::agent_pipe() {
+            Ok(p) => p,
+            Err(e) => {
+                let text = e.to_string();
+                if text != last_error {
+                    log::info(&format!("cannot create the agent pipe: {text}"));
+                    last_error = text;
+                }
+                if stop.sleep(Duration::from_secs(5)) {
+                    break;
+                }
+                continue;
+            }
+        };
+        *current.lock().unwrap_or_else(|e| e.into_inner()) = Some(pipe.clone());
+        if stop.is_stopped() {
+            break;
+        }
+        if pipe.wait_for_client().is_ok()
+            && let Ok((reader, writer)) = pipe.clone().split()
+        {
+            relay.serve_agent(reader, Box::new(writer));
+        }
+        *current.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
@@ -365,25 +479,33 @@ impl Guest for WindowsGuest {
 // Running
 // ---------------------------------------------------------------------------
 
-/// Runs the agent until `stop` is signalled.
+/// Runs the service until `stop` is signalled.
 pub fn run_agent(stop: Arc<StopSignal>) {
-    // The port open right now, so a stop request can interrupt its I/O.
-    static CURRENT: OnceLock<Mutex<Option<Port>>> = OnceLock::new();
-    let current = CURRENT.get_or_init(Mutex::default);
+    // The port and pipe open right now, so a stop request can interrupt
+    // their I/O.
+    static PORT: Mutex<Option<Port>> = Mutex::new(None);
+    static PIPE: Mutex<Option<Port>> = Mutex::new(None);
 
     log::info(&format!(
         "{} started; port {}",
         session::guest_hello().software,
         port_path()
     ));
+    let relay = Arc::new(Relay::new());
     let watcher = {
         let stop = stop.clone();
         std::thread::spawn(move || {
             while !stop.sleep(Duration::from_secs(3600)) {}
-            if let Some(port) = current.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                port.cancel();
+            for slot in [&PORT, &PIPE] {
+                if let Some(port) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                    port.cancel();
+                }
             }
         })
+    };
+    let pipe_server = {
+        let (relay, stop) = (relay.clone(), stop.clone());
+        std::thread::spawn(move || serve_agent_pipe(&relay, &stop, &PIPE))
     };
     session::serve(
         &stop,
@@ -391,16 +513,18 @@ pub fn run_agent(stop: Arc<StopSignal>) {
         &Timing::default(),
         || {
             let port = Port::open()?;
-            *current.lock().unwrap_or_else(|e| e.into_inner()) = Some(port.clone());
+            *PORT.lock().unwrap_or_else(|e| e.into_inner()) = Some(port.clone());
             if stop.is_stopped() {
                 port.cancel();
             }
             Ok(port)
         },
         Port::split,
+        Some(relay),
     );
-    *current.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *PORT.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let _ = watcher.join();
+    let _ = pipe_server.join();
     log::info("stopped");
 }
 
@@ -472,9 +596,60 @@ pub mod service {
         Ok(())
     }
 
-    /// Registers the service to start at boot (or updates it) and starts it.
+    const RUN_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
+    const RUN_VALUE: &str = "PerpendicularsAgent";
+    pub const AGENT_EXE: &str = "perp-agent.exe";
+
+    /// Starts `perp-agent.exe` (beside this program) at every user's logon.
+    /// Returns false when there is no agent to register.
+    fn register_agent(service_exe: &std::path::Path) -> Result<bool, String> {
+        let Some(agent) = service_exe.parent().map(|d| d.join(AGENT_EXE)) else {
+            return Ok(false);
+        };
+        if !agent.is_file() {
+            return Ok(false);
+        }
+        let command = wide(&format!("\"{}\"", agent.display()));
+        let rc = unsafe {
+            RegSetKeyValueW(
+                HKEY_LOCAL_MACHINE,
+                wide(RUN_KEY).as_ptr(),
+                wide(RUN_VALUE).as_ptr(),
+                REG_SZ,
+                command.as_ptr().cast(),
+                (command.len() * 2) as u32,
+            )
+        };
+        if rc != 0 {
+            return Err(format!(
+                "registering the agent: {}",
+                io::Error::from_raw_os_error(rc as i32)
+            ));
+        }
+        Ok(true)
+    }
+
+    fn unregister_agent() {
+        unsafe {
+            RegDeleteKeyValueW(
+                HKEY_LOCAL_MACHINE,
+                wide(RUN_KEY).as_ptr(),
+                wide(RUN_VALUE).as_ptr(),
+            )
+        };
+        // Running agents would keep waiting for the service.
+        let _ = std::process::Command::new("taskkill")
+            .args(["/f", "/im", AGENT_EXE])
+            .output();
+    }
+
+    /// Registers the service to start at boot (or updates it) and starts it,
+    /// and has the agent start at each logon.
     pub fn install() -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        if register_agent(&exe)? {
+            println!("perp-agent will start when a user logs on");
+        }
         let manager = ServiceManager::local_computer(
             None::<&str>,
             ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
@@ -529,8 +704,9 @@ pub mod service {
         Ok(())
     }
 
-    /// Stops and removes the service.
+    /// Stops and removes the service and the agent's logon entry.
     pub fn uninstall() -> Result<(), String> {
+        unregister_agent();
         let manager =
             ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
                 .map_err(|e| format!("opening the service manager (run as administrator): {e}"))?;

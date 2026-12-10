@@ -60,12 +60,12 @@ cargo build --release
 ```
 
 ```bash
-./target/release/perpctl create "Windows 11" --iso ~/Downloads/Win11_ARM64.iso --drivers ~/Downloads/virtio-win.iso --guest-tools ~/Downloads/perp-service.exe
+./target/release/perpctl create "Windows 11" --iso ~/Downloads/Win11_ARM64.iso --drivers ~/Downloads/virtio-win.iso --guest-tools ~/Downloads/perpendiculars-preview
 ```
 
-(`perp-service.exe` comes from the `perpendiculars-preview` CI artifact, see
+(The guest tools come from the `perpendiculars-preview` CI download, see
 `guest/windows/service/README.md`. Leave `--guest-tools` out if you don't
-have it; the rows marked *tools* then don't apply.)
+have them; the rows marked *tools* then don't apply.)
 
 ```bash
 ./target/release/perpctl start "Windows 11"
@@ -82,6 +82,10 @@ have it; the rows marked *tools* then don't apply.)
 | Computer name, language, keyboard and time zone are right | | |
 | *tools*: `perpctl status` shows "guest tools connected" with the Windows version and build | | |
 | *tools*: `perpctl restart` restarts Windows cleanly | | |
+| *tools*: text copied on the Mac pastes in Notepad, and back | | |
+| *tools*: formatted text (a web page) and an image (Cmd-Ctrl-Shift-4) paste in WordPad/Paint, and a Snipping Tool capture pastes on the Mac | | |
+| *tools*: after the first stop, `perpctl status` lists no installer discs (removed by themselves) | | |
+| `perpctl screenshot` saves a PNG of the screen | | |
 | *tools*: after the Mac sleeps for a few minutes, the Windows clock is right within seconds of waking | | |
 | `perpctl stop` shuts Windows down cleanly | | |
 | `perpctl finish-setup`, then `start` boots straight into Windows | | |

@@ -21,7 +21,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             qemu-system-arm qemu-efi-aarch64 qemu-utils swtpm swtpm-tools \
-            xorriso mtools dosfstools
+            xorriso mtools dosfstools samba smbclient
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -49,6 +49,13 @@ jobs:
         env:
           PERP_TEST_PASTEBOARD: "1"
         run: cargo test -p perp-engine pasteboard -- --nocapture
+      - name: Shared folders with Homebrew's Samba
+        continue-on-error: true
+        run: |
+          brew install samba
+          cargo test -p perp-qemu --lib smb -- --nocapture 2>&1 | tee smb-test.log
+          grep -q "serves_a_folder_like_windows_expects ... ok" smb-test.log
+          ! grep -q "skipping" smb-test.log
       - name: Build and run perp-probe
         run: |
           ./tools/perp-probe/build.sh

@@ -133,6 +133,8 @@ public struct CreateRequest: Equatable, Sendable {
     public var cpus: Int?
     public var memoryGiB: Int?
     public var diskGiB: Int?
+    /// Share the Mac home folder with Windows as a drive.
+    public var shareHome = true
 
     public init() {}
 
@@ -154,6 +156,7 @@ public struct CreateRequest: Equatable, Sendable {
         if let cpus { args += ["--cpus", String(cpus)] }
         if let memoryGiB { args += ["--memory", "\(memoryGiB)G"] }
         if let diskGiB { args += ["--disk", "\(diskGiB)G"] }
+        if shareHome { args.append("--share-home") }
         return args
     }
 

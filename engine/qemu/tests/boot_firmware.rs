@@ -47,7 +47,8 @@ fn boots_uefi_with_tpm_and_obeys_qmp() {
     let runtime = RuntimePaths::under(tmp.path().join("run"));
     let platform = Platform::detect();
 
-    let mut vm = QemuVm::launch(&bundle, &tools, &platform, &runtime).expect("launch");
+    let mut vm =
+        QemuVm::launch(&bundle, &tools, &platform, &runtime, &Default::default()).expect("launch");
     assert!(
         bundle.nvram_path().is_file(),
         "per-VM UEFI variables created"

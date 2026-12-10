@@ -104,6 +104,11 @@ enum Cmd {
     },
     /// Rename a stopped VM.
     Rename { name: String, new_name: String },
+    /// Mac folders Windows sees as drives (needs Samba: brew install samba).
+    Share {
+        #[command(subcommand)]
+        command: ShareCmd,
+    },
     /// Show the end of a VM's logs.
     Logs {
         name: String,
@@ -117,6 +122,30 @@ enum Cmd {
         #[arg(long)]
         yes: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum ShareCmd {
+    /// List a VM's shared folders and the drives Windows gave them.
+    List {
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Share a Mac folder with Windows. Applies the next time the VM starts.
+    Add {
+        name: String,
+        /// The Mac folder.
+        path: PathBuf,
+        /// Name Windows shows (default: the folder's name; "Home" for your home folder).
+        #[arg(long = "as")]
+        share: Option<String>,
+        /// Windows can read but not change the files.
+        #[arg(long)]
+        read_only: bool,
+    },
+    /// Stop sharing a folder. Applies the next time the VM starts.
+    Remove { name: String, share: String },
 }
 
 #[derive(Subcommand)]
@@ -209,6 +238,10 @@ struct CreateArgs {
     /// Run without a window (automation, tests).
     #[arg(long)]
     headless: bool,
+    /// Share your Mac home folder with Windows as a drive (needs Samba:
+    /// brew install samba).
+    #[arg(long)]
+    share_home: bool,
     /// Don't answer Windows Setup's questions; install by hand.
     #[arg(long)]
     manual: bool,
@@ -238,6 +271,15 @@ struct SetArgs {
     /// Remove all port forwards (applied before --forward).
     #[arg(long)]
     clear_forwards: bool,
+    /// Share a Mac folder with Windows (repeatable).
+    #[arg(long = "share")]
+    shares: Vec<PathBuf>,
+    /// Share a Mac folder read-only (repeatable).
+    #[arg(long = "share-read-only")]
+    read_only_shares: Vec<PathBuf>,
+    /// Stop sharing all folders (applied before --share).
+    #[arg(long)]
+    clear_shares: bool,
 }
 
 fn main() {
@@ -290,6 +332,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Snapshot { command } => snapshot(command),
         Cmd::Clone { name, new_name } => clone_vm(&name, &new_name),
         Cmd::Rename { name, new_name } => rename(&name, &new_name),
+        Cmd::Share { command } => share(command),
         Cmd::Logs { name, lines } => logs(&name, lines),
         Cmd::Delete { name, yes } => delete(&name, yes),
     }
@@ -345,6 +388,12 @@ fn info() -> Result<()> {
         }
         Err(e) => println!("  {e}"),
     }
+    println!(
+        "  samba          {}",
+        perp_qemu::smb::SmbTools::discover()
+            .map(|t| t.smbd.display().to_string())
+            .unwrap_or_else(|| "not found (brew install samba, for shared folders)".into())
+    );
     println!("Locations");
     println!("  VMs            {}", paths::library_dir().display());
     println!("  runtime        {}", paths::runtime_dir()?.display());
@@ -367,6 +416,8 @@ struct HostSummary {
     default_cpus: u32,
     default_memory_mib: u64,
     default_disk_bytes: u64,
+    /// Samba is installed, so folders can be shared.
+    samba: bool,
 }
 
 fn info_json() -> Result<()> {
@@ -385,6 +436,7 @@ fn info_json() -> Result<()> {
         default_cpus: c::default_cpus(&host),
         default_memory_mib: c::default_memory_mib(&host),
         default_disk_bytes: c::DEFAULT_DISK_BYTES,
+        samba: perp_qemu::smb::SmbTools::discover().is_some(),
     })
 }
 
@@ -501,6 +553,12 @@ fn create(a: CreateArgs) -> Result<()> {
             path: d.to_string_lossy().into(),
         });
     }
+
+    if a.share_home {
+        let home = std::env::var_os("HOME").ok_or_else(|| anyhow!("$HOME is not set"))?;
+        add_share(&mut config, Path::new(&home), None, false)?;
+    }
+    config.validate(&host)?;
 
     let bundle = VmBundle::create(&library, config)?;
     let made = (|| -> Result<perp_unattend::drivers::DriverReport> {
@@ -867,6 +925,21 @@ fn status_one(name: &str) -> Result<()> {
             f.protocol, f.host_port, f.guest_port
         );
     }
+    let mapped = st
+        .as_ref()
+        .and_then(|s| s.guest.as_ref())
+        .map(|g| g.shared_folders.clone())
+        .unwrap_or_default();
+    for f in &cfg.sharing.folders {
+        let drive = mapped
+            .iter()
+            .find(|m| m.share == f.name)
+            .and_then(|m| m.drive.as_deref())
+            .map(|d| format!(" as {d}"))
+            .unwrap_or_default();
+        let ro = if f.read_only { ", read-only" } else { "" };
+        println!("  shared        {} ({}{ro}){drive}", f.name, f.path);
+    }
     for m in &cfg.media {
         println!(
             "  disc          {:?}: {}",
@@ -952,6 +1025,7 @@ struct VmSummary {
     accelerator: Option<String>,
     guest: Option<perp_engine_api::GuestStatus>,
     snapshots: Vec<SnapshotSummary>,
+    shared_folders: Vec<perp_vm::config::SharedFolder>,
     /// window or headless
     display: String,
     port_forwards: Vec<PortForward>,
@@ -1007,6 +1081,7 @@ fn summary(bundle: &VmBundle) -> VmSummary {
             DisplayMode::Headless => "headless".into(),
         },
         port_forwards: cfg.network.port_forwards.clone(),
+        shared_folders: cfg.sharing.folders.clone(),
         snapshots: bundle
             .snapshots()
             .unwrap_or_default()
@@ -1069,6 +1144,32 @@ fn set(a: SetArgs) -> Result<()> {
         }
         for f in &a.forwards {
             cfg.network.port_forwards.push(parse_forward(f)?);
+        }
+        // Folders shared again keep the names they had.
+        let old_names: Vec<(PathBuf, String)> = cfg
+            .sharing
+            .folders
+            .iter()
+            .map(|f| (PathBuf::from(&f.path), f.name.clone()))
+            .collect();
+        if a.clear_shares {
+            cfg.sharing.folders.clear();
+        }
+        let name_for = |p: &Path| {
+            let p = std::fs::canonicalize(p).ok()?;
+            old_names
+                .iter()
+                .find(|(path, _)| *path == p)
+                .map(|(_, n)| n.clone())
+        };
+        for (p, read_only) in a
+            .shares
+            .iter()
+            .map(|p| (p, false))
+            .chain(a.read_only_shares.iter().map(|p| (p, true)))
+        {
+            let name = name_for(p);
+            add_share(cfg, p, name.as_deref(), read_only)?;
         }
         cfg.validate(&host)?;
     }
@@ -1253,6 +1354,143 @@ fn clone_vm(name: &str, new_name: &str) -> Result<()> {
     );
     println!("Start it with: perpctl start \"{}\"", copy.config().name);
     Ok(())
+}
+
+// ---------------------------------------------------------------- shared folders
+
+/// Adds `path` to the VM's shared folders under `name` (or a name made from
+/// the folder's: "Home" for the home folder, numbered if taken).
+fn add_share(
+    config: &mut VmConfig,
+    path: &Path,
+    name: Option<&str>,
+    read_only: bool,
+) -> Result<String> {
+    use perp_vm::config::{SharedFolder, share_name_for, validate_share_name};
+    let path =
+        std::fs::canonicalize(path).with_context(|| format!("reading {}", path.display()))?;
+    if !path.is_dir() {
+        bail!("{} is not a folder", path.display());
+    }
+    let folders = &mut config.sharing.folders;
+    if let Some(existing) = folders.iter().find(|f| Path::new(&f.path) == path) {
+        bail!(
+            "{} is already shared as \"{}\"",
+            path.display(),
+            existing.name
+        );
+    }
+    let taken = |n: &str| folders.iter().any(|f| f.name.eq_ignore_ascii_case(n));
+    let name = match name {
+        Some(n) => {
+            validate_share_name(n)?;
+            if taken(n) {
+                bail!("a shared folder is already called \"{n}\"");
+            }
+            n.to_string()
+        }
+        None => {
+            let home = std::env::var_os("HOME")
+                .and_then(|h| std::fs::canonicalize(h).ok())
+                .is_some_and(|h| h == path);
+            let base = if home {
+                "Home".to_string()
+            } else {
+                share_name_for(&path)
+            };
+            let mut candidate = base.clone();
+            let mut n = 2;
+            while taken(&candidate) {
+                let suffix = format!(" {n}");
+                let keep = 32 - suffix.len();
+                candidate = format!("{}{suffix}", base[..base.len().min(keep)].trim_end());
+                n += 1;
+            }
+            candidate
+        }
+    };
+    folders.push(SharedFolder {
+        name: name.clone(),
+        path: path.to_string_lossy().into_owned(),
+        read_only,
+    });
+    Ok(name)
+}
+
+fn share(cmd: ShareCmd) -> Result<()> {
+    match cmd {
+        ShareCmd::List { name, json } => {
+            let bundle = find(&name)?;
+            let folders = &bundle.config().sharing.folders;
+            if json {
+                return print_json(folders);
+            }
+            if folders.is_empty() {
+                println!(
+                    "\"{name}\" shares no folders. Share your home folder with: perpctl share add \"{name}\" ~"
+                );
+                return Ok(());
+            }
+            let (_, st) = state_of(&bundle);
+            let mapped = st
+                .and_then(|s| s.guest)
+                .map(|g| g.shared_folders)
+                .unwrap_or_default();
+            for f in folders {
+                let drive = mapped
+                    .iter()
+                    .find(|m| m.share == f.name)
+                    .map(|m| match (&m.drive, &m.error) {
+                        (Some(d), _) => format!("  drive {d}"),
+                        (None, Some(e)) => format!("  not mapped: {e}"),
+                        _ => String::new(),
+                    })
+                    .unwrap_or_default();
+                let ro = if f.read_only { " (read-only)" } else { "" };
+                println!("{:<20} {}{ro}{drive}", f.name, f.path);
+            }
+            samba_hint();
+        }
+        ShareCmd::Add {
+            name,
+            path,
+            share,
+            read_only,
+        } => {
+            let mut bundle = find(&name)?;
+            let host = HostInfo::detect();
+            let added = add_share(bundle.config_mut(), &path, share.as_deref(), read_only)?;
+            bundle.config().validate(&host)?;
+            bundle.save()?;
+            println!(
+                "Sharing {} as \"{added}\"{}. Windows sees it as a drive the next time \"{name}\" starts.",
+                path.display(),
+                if read_only { " (read-only)" } else { "" }
+            );
+            samba_hint();
+        }
+        ShareCmd::Remove { name, share } => {
+            let mut bundle = find(&name)?;
+            let folders = &mut bundle.config_mut().sharing.folders;
+            let before = folders.len();
+            folders.retain(|f| !f.name.eq_ignore_ascii_case(&share));
+            if folders.len() == before {
+                bail!("\"{name}\" shares no folder called \"{share}\"");
+            }
+            bundle.save()?;
+            println!("Stopped sharing \"{share}\" (from the next start).");
+        }
+    }
+    Ok(())
+}
+
+/// Says how to get Samba when it is missing.
+fn samba_hint() {
+    if perp_qemu::smb::SmbTools::discover().is_none() {
+        println!(
+            "Note: shared folders need Samba, which was not found. Install it with: brew install samba"
+        );
+    }
 }
 
 fn rename(name: &str, new_name: &str) -> Result<()> {

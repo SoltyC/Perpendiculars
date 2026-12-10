@@ -401,6 +401,7 @@ dependencies = [
 name = "perp-qemu"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "perp-vm",
  "serde",
  "serde_json",

@@ -280,6 +280,15 @@ fn handle<W: Write>(
         }
         return Ok(());
     }
+    if matches!(message, Message::SharedFolders { .. }) {
+        // Drives belong to the user's logon, so the agent maps them.
+        if shared.has(feature::SHARED_FOLDERS)
+            && let Some(relay) = &shared.relay
+        {
+            relay.to_agent(&message, payload);
+        }
+        return Ok(());
+    }
     match message {
         Message::Hello(theirs) => {
             let agreed = negotiate(&shared.hello(), &theirs)?;
@@ -680,7 +689,11 @@ mod tests {
                     protocol_version: PROTOCOL_VERSION,
                     role: Role::Guest,
                     software: "test agent".into(),
-                    features: vec!["clipboard".into(), "something-else".into()],
+                    features: vec![
+                        "clipboard".into(),
+                        "shared-folders".into(),
+                        "something-else".into(),
+                    ],
                 }),
                 &[],
             )
@@ -733,6 +746,38 @@ mod tests {
             }
         };
         assert_eq!(frame.payload, b"from Windows");
+
+        // Shared folders go to the agent, and its answer back.
+        let offer = Message::SharedFolders {
+            server: "10.0.2.4".into(),
+            user: "ada".into(),
+            password: "pw".into(),
+            folders: vec![perp_proto::SharedFolder {
+                share: "Home".into(),
+                label: "Mac Home".into(),
+                read_only: false,
+            }],
+        };
+        host.send(&offer, &[]).unwrap();
+        let got = loop {
+            if let Ok(frame) = agent.recv() {
+                break frame.message;
+            }
+        };
+        assert_eq!(got, Incoming::Known(offer));
+        let mapped = Message::SharedFoldersMapped {
+            results: vec![perp_proto::MappedFolder {
+                share: "Home".into(),
+                drive: Some("Z:".into()),
+                error: None,
+            }],
+        };
+        agent.send(&mapped, &[]).unwrap();
+        loop {
+            if recv(&mut host) == mapped {
+                break;
+            }
+        }
 
         // The agent leaves: the clipboard is no longer offered.
         drop(agent);

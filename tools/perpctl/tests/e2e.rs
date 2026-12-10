@@ -197,10 +197,48 @@ fn create_start_control_stop_delete() {
         xml.contains("<TimeZone>GMT Standard Time</TimeZone>") && !xml.contains("correct horse")
     );
 
+    // Shared folders: configured before the start.
+    let docs = base.join("Mac Docs");
+    let music = base.join("Music");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::create_dir_all(&music).unwrap();
+    let text = env.ok(&["share", "add", "Test VM", docs.to_str().unwrap()], None);
+    assert!(text.contains("as \"Mac Docs\""), "{text}");
+    env.ok(
+        &[
+            "share",
+            "add",
+            "Test VM",
+            music.to_str().unwrap(),
+            "--as",
+            "Tunes",
+            "--read-only",
+        ],
+        None,
+    );
+    assert!(
+        !env.perpctl(&["share", "add", "Test VM", docs.to_str().unwrap()], None)
+            .status
+            .success(),
+        "a folder can be shared once"
+    );
+    let list = env.ok(&["share", "list", "Test VM"], None);
+    assert!(
+        list.contains("Mac Docs") && list.contains("Tunes") && list.contains("(read-only)"),
+        "{list}"
+    );
+
     // Start, control, stop.
     let text = env.ok(&["start", "Test VM"], None);
     assert!(text.contains("is running"), "{text}");
     assert!(text.contains("First boot"), "{text}");
+    let logs = env.ok(&["logs", "Test VM", "--lines", "200"], None);
+    if perp_qemu::smb::SmbTools::discover().is_some() {
+        assert!(logs.contains("sharing Mac Docs"), "{logs}");
+        assert!(logs.contains("guestfwd=tcp:10.0.2.4:445-cmd:"), "{logs}");
+    } else {
+        assert!(logs.contains("brew install samba"), "{logs}");
+    }
     assert!(
         env.ok(&["status", "Test VM"], None)
             .contains("Test VM: running")
@@ -349,6 +387,29 @@ fn create_start_control_stop_delete() {
     let status: serde_json::Value =
         serde_json::from_str(&env.ok(&["status", "Test VM", "--json"], None)).unwrap();
     assert_eq!(status["snapshots"].as_array().unwrap().len(), 1);
+
+    // Changing shared folders the way the app does.
+    env.ok(
+        &[
+            "set",
+            "Test VM",
+            "--clear-shares",
+            "--share-read-only",
+            docs.to_str().unwrap(),
+        ],
+        None,
+    );
+    let status: serde_json::Value =
+        serde_json::from_str(&env.ok(&["status", "Test VM", "--json"], None)).unwrap();
+    let shares = status["shared_folders"].as_array().unwrap();
+    assert_eq!(shares.len(), 1, "{status}");
+    assert_eq!(shares[0]["name"], "Mac Docs");
+    assert_eq!(shares[0]["read_only"], true);
+    env.ok(&["share", "remove", "Test VM", "mac docs"], None);
+    assert!(
+        env.ok(&["share", "list", "Test VM"], None)
+            .contains("shares no folders")
+    );
 
     // Clone and rename.
     let text = env.ok(&["clone", "Test VM", "Copy"], None);

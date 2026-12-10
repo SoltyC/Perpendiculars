@@ -11,7 +11,9 @@
 //! means nothing stale sits in the channel while Windows is not listening.
 //!
 //! With a clipboard (the Mac's pasteboard), a second thread shares it with
-//! Windows through [`perp_clipboard::ClipSync`].
+//! Windows through [`perp_clipboard::ClipSync`]. With shared folders, the
+//! engine tells the guest tools after each handshake where the file server
+//! is and how to log on, and they map the drives.
 
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -21,7 +23,8 @@ use std::time::Duration;
 
 use perp_clipboard::{ClipSync, LocalClipboard, is_clipboard_message};
 use perp_proto::{
-    Channel, Hello, Incoming, Message, PROTOCOL_VERSION, Role, encode, feature, negotiate,
+    Channel, Hello, Incoming, MappedFolder, Message, PROTOCOL_VERSION, Role, SharedFolder, encode,
+    feature, negotiate,
 };
 
 /// How often the Mac's clipboard is checked for changes.
@@ -38,6 +41,35 @@ pub struct AgentState {
     pub os_build: Option<String>,
     pub hostname: Option<String>,
     pub ip_addresses: Vec<String>,
+    /// What Windows made of the shared folders.
+    pub shared_folders: Vec<MappedFolder>,
+}
+
+/// Where the Mac's shared folders are served and how to log on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedFolders {
+    pub server: String,
+    pub user: String,
+    pub password: String,
+    pub folders: Vec<SharedFolder>,
+}
+
+impl SharedFolders {
+    fn message(&self) -> Message {
+        Message::SharedFolders {
+            server: self.server.clone(),
+            user: self.user.clone(),
+            password: self.password.clone(),
+            folders: self.folders.clone(),
+        }
+    }
+}
+
+/// What the engine shares with Windows besides the basics.
+#[derive(Default)]
+pub struct AgentOptions {
+    pub clipboard: Option<Box<dyn LocalClipboard + Send>>,
+    pub shared_folders: Option<SharedFolders>,
 }
 
 /// The clipboard being shared and its sync state.
@@ -50,6 +82,7 @@ struct Inner {
     state: Mutex<AgentState>,
     writer: Mutex<Option<UnixStream>>,
     clip: Option<Mutex<Clip>>,
+    shares: Option<SharedFolders>,
     stop: AtomicBool,
     log: fn(String),
 }
@@ -62,21 +95,25 @@ pub struct AgentLink {
     inner: Arc<Inner>,
 }
 
-/// Features the engine implements, without and with a clipboard.
-fn host_features(clipboard: bool) -> Vec<String> {
+/// Features the engine implements, with or without a clipboard and shared
+/// folders.
+fn host_features(clipboard: bool, shared_folders: bool) -> Vec<String> {
     let mut f = vec![feature::GUEST_INFO, feature::TIME_SYNC, feature::SHUTDOWN];
     if clipboard {
         f.push(feature::CLIPBOARD);
     }
+    if shared_folders {
+        f.push(feature::SHARED_FOLDERS);
+    }
     f.into_iter().map(String::from).collect()
 }
 
-pub fn host_hello(clipboard: bool) -> Hello {
+pub fn host_hello(clipboard: bool, shared_folders: bool) -> Hello {
     Hello {
         protocol_version: PROTOCOL_VERSION,
         role: Role::Host,
         software: format!("Perpendiculars engine {}", env!("CARGO_PKG_VERSION")),
-        features: host_features(clipboard),
+        features: host_features(clipboard, shared_folders),
     }
 }
 
@@ -92,15 +129,28 @@ impl AgentLink {
         log: fn(String),
         clipboard: Option<Box<dyn LocalClipboard + Send>>,
     ) -> Self {
+        Self::start_with(
+            socket,
+            log,
+            AgentOptions {
+                clipboard,
+                shared_folders: None,
+            },
+        )
+    }
+
+    /// Like [`AgentLink::start`], with a clipboard and shared folders.
+    pub fn start_with(socket: PathBuf, log: fn(String), options: AgentOptions) -> Self {
         let inner = Arc::new(Inner {
             state: Mutex::default(),
             writer: Mutex::default(),
-            clip: clipboard.map(|local| {
+            clip: options.clipboard.map(|local| {
                 Mutex::new(Clip {
                     sync: ClipSync::new(Role::Host),
                     local,
                 })
             }),
+            shares: options.shared_folders,
             stop: AtomicBool::new(false),
             log,
         });
@@ -212,7 +262,7 @@ impl Inner {
         }
         match message {
             Message::Hello(theirs) => {
-                let ours = host_hello(self.clip.is_some());
+                let ours = host_hello(self.clip.is_some(), self.shares.is_some());
                 match negotiate(&ours, &theirs) {
                     Ok(n) => {
                         if self.send(&Message::Hello(ours), &[]).is_ok() {
@@ -224,6 +274,7 @@ impl Inner {
                             if let Some(clip) = &self.clip {
                                 lock(clip).sync.reset();
                             }
+                            let sharing = n.features.iter().any(|f| f == feature::SHARED_FOLDERS);
                             let mut s = lock(&self.state);
                             // A repeated Hello (the tools' features changed)
                             // keeps what they reported before.
@@ -234,6 +285,13 @@ impl Inner {
                                 features: n.features,
                                 ..previous
                             };
+                            if !sharing {
+                                s.shared_folders.clear();
+                            }
+                            drop(s);
+                            if sharing && let Some(shares) = &self.shares {
+                                let _ = self.send(&shares.message(), &[]);
+                            }
                         }
                     }
                     Err(e) => log(format!("guest tools refused: {e}")),
@@ -257,6 +315,18 @@ impl Inner {
                 let _ = self.send(&Message::Pong { seq }, &[]);
             }
             Message::ShutdownStarted => log("guest tools: Windows is shutting down".into()),
+            Message::SharedFoldersMapped { results } => {
+                for r in &results {
+                    match (&r.drive, &r.error) {
+                        (Some(d), _) => log(format!("shared folder {} is drive {d}", r.share)),
+                        (None, Some(e)) => {
+                            log(format!("shared folder {} was not mapped: {e}", r.share))
+                        }
+                        (None, None) => {}
+                    }
+                }
+                lock(&self.state).shared_folders = results;
+            }
             _ => {}
         }
     }
@@ -374,6 +444,85 @@ mod tests {
         wait_for(&link, "reconnection", |s| {
             s.connected && s.software.as_deref() == Some("again")
         });
+        link.stop();
+    }
+
+    #[test]
+    fn hands_shared_folders_to_the_guest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = tmp.path().join("agent.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let offer = SharedFolders {
+            server: "10.0.2.4".into(),
+            user: "ada".into(),
+            password: "pw".into(),
+            folders: vec![SharedFolder {
+                share: "Home".into(),
+                label: "Mac Home".into(),
+                read_only: false,
+            }],
+        };
+        let link = AgentLink::start_with(
+            sock,
+            quiet,
+            AgentOptions {
+                clipboard: None,
+                shared_folders: Some(offer.clone()),
+            },
+        );
+        let (stream, _) = listener.accept().unwrap();
+        let mut guest = Channel::new(stream);
+        let hello = |features: &[&str]| Hello {
+            protocol_version: PROTOCOL_VERSION,
+            role: Role::Guest,
+            software: "tools".into(),
+            features: features.iter().map(|f| f.to_string()).collect(),
+        };
+
+        // Without a user agent (no shared-folders feature) nothing is sent.
+        guest.handshake(hello(&[feature::GUEST_INFO])).unwrap();
+        guest.send(&Message::Ping { seq: 1 }, &[]).unwrap();
+        assert_eq!(
+            guest.recv().unwrap().message,
+            Incoming::Known(Message::Pong { seq: 1 })
+        );
+
+        // The agent logs on: the service says hello again with the feature.
+        guest
+            .send(
+                &Message::Hello(hello(&[feature::GUEST_INFO, feature::SHARED_FOLDERS])),
+                &[],
+            )
+            .unwrap();
+        assert!(matches!(
+            guest.recv().unwrap().message,
+            Incoming::Known(Message::Hello(_))
+        ));
+        assert_eq!(
+            guest.recv().unwrap().message,
+            Incoming::Known(offer.message())
+        );
+        guest
+            .send(
+                &Message::SharedFoldersMapped {
+                    results: vec![MappedFolder {
+                        share: "Home".into(),
+                        drive: Some("Z:".into()),
+                        error: None,
+                    }],
+                },
+                &[],
+            )
+            .unwrap();
+        wait_for(&link, "mapped drives", |s| {
+            s.shared_folders.first().and_then(|m| m.drive.as_deref()) == Some("Z:")
+        });
+
+        // The agent logs off: the drives are gone from the status.
+        guest
+            .send(&Message::Hello(hello(&[feature::GUEST_INFO])), &[])
+            .unwrap();
+        wait_for(&link, "drives cleared", |s| s.shared_folders.is_empty());
         link.stop();
     }
 

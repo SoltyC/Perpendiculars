@@ -4,11 +4,13 @@
 //! `perp-agent`: the per-user half of the guest tools.
 //!
 //! Started at logon for each user (a `Run` registry entry). It connects to
-//! the service's pipe and shares the user's clipboard with the Mac. All
+//! the service's pipe, shares the user's clipboard with the Mac and maps the
+//! Mac's shared folders as drives (see [`crate::shares`]). All
 //! clipboard work happens on one thread that owns a hidden message-only
 //! window: Windows needs an owner window to put data on the clipboard, and
 //! sends that window messages that must be answered.
 
+use std::collections::BTreeMap;
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -16,11 +18,17 @@ use std::time::Duration;
 
 use perp_clipboard::{ClipData, ClipSync, LocalClipboard, Outgoing, html_fragment, to_crlf, to_lf};
 use perp_proto::{
-    ClipFormat, Decoder, Hello, Incoming, Message, PROTOCOL_VERSION, Role, encode, feature,
+    ClipFormat, Decoder, Hello, Incoming, MappedFolder, Message, PROTOCOL_VERSION, Role,
+    SharedFolder, encode, feature,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, GlobalFree, HWND, LPARAM, LRESULT, WPARAM,
+    ERROR_ALREADY_EXISTS, GetLastError, GlobalFree, HWND, LPARAM, LRESULT, NO_ERROR, WPARAM,
 };
+use windows_sys::Win32::NetworkManagement::WNet::{
+    CONNECT_TEMPORARY, NETRESOURCEW, RESOURCETYPE_DISK, WNetAddConnection2W,
+    WNetCancelConnection2W, WNetGetConnectionW,
+};
+use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
     IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
@@ -29,6 +37,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG,
@@ -38,6 +47,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::formats::{cf_html_from_fragment, dib_to_png, fragment_from_cf_html, png_to_dib};
 use crate::log;
 use crate::relay::AGENT_PIPE;
+use crate::shares::{self, letters_in_mask};
 use crate::win::{Port, PortHalf};
 
 const CF_DIB: u32 = 8;
@@ -239,7 +249,7 @@ fn agent_hello() -> Hello {
         protocol_version: PROTOCOL_VERSION,
         role: Role::Guest,
         software: format!("Perpendiculars Agent {}", env!("CARGO_PKG_VERSION")),
-        features: vec![feature::CLIPBOARD.into()],
+        features: vec![feature::CLIPBOARD.into(), feature::SHARED_FOLDERS.into()],
     }
 }
 
@@ -370,6 +380,23 @@ fn pump(
                 *connected = true;
             }
             Event::Disconnected => *connected = false,
+            Event::FromMac(
+                Message::SharedFolders {
+                    server,
+                    user,
+                    password,
+                    folders,
+                },
+                _,
+            ) => {
+                // Logging on to the share can take seconds: not on the
+                // clipboard's thread.
+                let writer = writer.clone();
+                std::thread::spawn(move || {
+                    let results = map_shared_folders(&server, &user, &password, &folders);
+                    send(&writer, &Message::SharedFoldersMapped { results }, &[]);
+                });
+            }
             Event::FromMac(message, payload) => {
                 let out = sync.handle(clip, &message, &payload);
                 deliver(writer, out);
@@ -380,6 +407,127 @@ fn pump(
         let out = sync.poll(clip);
         deliver(writer, out);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Shared folders
+// ---------------------------------------------------------------------------
+
+/// Drives currently mapped to shares on `server`: share name → letter.
+fn mapped_drives(server: &str) -> BTreeMap<String, char> {
+    let mut out = BTreeMap::new();
+    for letter in letters_in_mask(unsafe { GetLogicalDrives() }) {
+        let local = wide(&format!("{letter}:"));
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let r = unsafe { WNetGetConnectionW(local.as_ptr(), buf.as_mut_ptr(), &mut len) };
+        if r != NO_ERROR {
+            continue;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let remote = String::from_utf16_lossy(&buf[..end]);
+        if let Some(share) = shares::share_of(server, &remote) {
+            out.insert(share, letter);
+        }
+    }
+    out
+}
+
+fn win_error(code: u32) -> String {
+    std::io::Error::from_raw_os_error(code as i32).to_string()
+}
+
+/// Maps `folders` as drives, replacing earlier mappings to `server` (their
+/// logon is stale once the VM restarts), and labels them in File Explorer.
+fn map_shared_folders(
+    server: &str,
+    user: &str,
+    password: &str,
+    folders: &[SharedFolder],
+) -> Vec<MappedFolder> {
+    static BUSY: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+
+    let previous = mapped_drives(server);
+    for letter in previous.values() {
+        let local = wide(&format!("{letter}:"));
+        unsafe { WNetCancelConnection2W(local.as_ptr(), 0, 1) };
+    }
+    for f in folders {
+        // Connections without a drive letter (File Explorer browsing the
+        // share) would clash with the new logon.
+        let remote = wide(&shares::unc(server, &f.share));
+        unsafe { WNetCancelConnection2W(remote.as_ptr(), 0, 1) };
+    }
+
+    let used = letters_in_mask(unsafe { GetLogicalDrives() });
+    let names: Vec<String> = folders.iter().map(|f| f.share.clone()).collect();
+    let letters = shares::assign_letters(&names, &previous, &used);
+    let user_w = wide(user);
+    let password_w = wide(password);
+    let mut results = Vec::new();
+    for (folder, (_, letter)) in folders.iter().zip(letters) {
+        let Some(letter) = letter else {
+            results.push(MappedFolder {
+                share: folder.share.clone(),
+                drive: None,
+                error: Some("no free drive letter".into()),
+            });
+            continue;
+        };
+        let mut local = wide(&format!("{letter}:"));
+        let mut remote = wide(&shares::unc(server, &folder.share));
+        let resource = NETRESOURCEW {
+            dwType: RESOURCETYPE_DISK,
+            lpLocalName: local.as_mut_ptr(),
+            lpRemoteName: remote.as_mut_ptr(),
+            ..Default::default()
+        };
+        let r = unsafe {
+            WNetAddConnection2W(
+                &resource,
+                password_w.as_ptr(),
+                user_w.as_ptr(),
+                CONNECT_TEMPORARY,
+            )
+        };
+        if r == NO_ERROR {
+            label_drive(server, &folder.share, &folder.label);
+            log::info(&format!("mapped {} as {letter}:", folder.share));
+            results.push(MappedFolder {
+                share: folder.share.clone(),
+                drive: Some(format!("{letter}:")),
+                error: None,
+            });
+        } else {
+            let error = win_error(r);
+            log::info(&format!("could not map {}: {error}", folder.share));
+            results.push(MappedFolder {
+                share: folder.share.clone(),
+                drive: None,
+                error: Some(error),
+            });
+        }
+    }
+    results
+}
+
+/// Names the drive in File Explorer ("Mac Home" rather than "Home
+/// (\\10.0.2.4)").
+fn label_drive(server: &str, share: &str, label: &str) {
+    let key = wide(&shares::label_key(server, share));
+    let name = wide("_LabelFromReg");
+    let value = wide(label);
+    unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            REG_SZ,
+            value.as_ptr().cast(),
+            (value.len() * 2) as u32,
+        )
+    };
 }
 
 /// Runs the agent; returns the process exit code.

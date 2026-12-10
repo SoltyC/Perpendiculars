@@ -3,6 +3,7 @@
 
 import PerpKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Processors, memory, disk, window and port forwards of a stopped VM.
 struct SettingsSheet: View {
@@ -13,6 +14,7 @@ struct SettingsSheet: View {
     @State private var settings: VMSettings
     @State private var saving = false
     @State private var failure: String?
+    @State private var pickingFolder = false
 
     init(vm: VMSummary) {
         self.vm = vm
@@ -91,6 +93,55 @@ struct SettingsSheet: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                Section {
+                    ForEach($settings.sharedFolders) { $folder in
+                        HStack {
+                            Image(systemName: "folder")
+                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(folder.name)
+                                Text(folder.path)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer()
+                            Toggle("Read-only", isOn: $folder.readOnly)
+                                .toggleStyle(.checkbox)
+                            Button {
+                                settings.sharedFolders.removeAll { $0.id == folder.id }
+                            } label: {
+                                Image(systemName: "minus.circle")
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                    HStack {
+                        Button {
+                            pickingFolder = true
+                        } label: {
+                            Label("Add Folder…", systemImage: "plus")
+                        }
+                        if !settings.sharedFolders.contains(where: { $0.path == homePath }) {
+                            Button("Share Home Folder") {
+                                addFolder(URL(fileURLWithPath: homePath))
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Shared folders")
+                } footer: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Each folder is a drive in Windows, called \u{201C}Mac\u{201D} and the folder\u{2019}s name. Windows can change what is in them unless they are read-only.")
+                        if library.host?.samba == false {
+                            Text("Shared folders need Samba: install it with \u{201C}brew install samba\u{201D} in Terminal.")
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
                 if let failure {
                     Text(failure)
                         .foregroundStyle(.red)
@@ -114,7 +165,19 @@ struct SettingsSheet: View {
             }
             .padding()
         }
-        .frame(width: 480, height: 560)
+        .frame(width: 520, height: 640)
+        .fileImporter(isPresented: $pickingFolder, allowedContentTypes: [.folder]) { result in
+            if case .success(let url) = result { addFolder(url) }
+        }
+    }
+
+    private var homePath: String { FileManager.default.homeDirectoryForCurrentUser.path }
+
+    private func addFolder(_ url: URL) {
+        let path = url.standardizedFileURL.path
+        guard !settings.sharedFolders.contains(where: { $0.path == path }) else { return }
+        let name = path == homePath ? "Home" : url.lastPathComponent
+        settings.sharedFolders.append(SharedFolderSetting(name: name, path: path))
     }
 
     private func save() {

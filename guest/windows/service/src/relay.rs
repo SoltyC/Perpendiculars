@@ -25,7 +25,7 @@ use crate::log;
 pub const AGENT_PIPE: &str = r"\\.\pipe\perpendiculars-agent";
 
 /// Features an agent may add.
-pub const AGENT_FEATURES: &[&str] = &[feature::CLIPBOARD];
+pub const AGENT_FEATURES: &[&str] = &[feature::CLIPBOARD, feature::SHARED_FOLDERS];
 
 /// The service's connection to the engine, as the relay sees it.
 pub trait HostSink: Send + Sync {
@@ -61,6 +61,7 @@ fn agent_may_send(message: &Message) -> bool {
             | Message::ClipboardRelease { .. }
             | Message::DisplayChanged { .. }
             | Message::CursorShape { .. }
+            | Message::SharedFoldersMapped { .. }
     )
 }
 

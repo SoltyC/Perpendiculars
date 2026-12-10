@@ -64,6 +64,8 @@ struct NewVMSheet: View {
                         Text("128 GB").tag(Int?.none)
                         ForEach([64, 256, 512], id: \.self) { Text("\($0) GB").tag(Int?.some($0)) }
                     }
+                    Toggle("Share my Home folder with Windows", isOn: $request.shareHome)
+                        .help("Your Mac home folder appears in Windows as the drive \u{201C}Mac Home\u{201D}. Needs Samba (brew install samba).")
                 }
                 if let failure {
                     Text(failure)

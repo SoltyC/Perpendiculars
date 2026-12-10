@@ -122,6 +122,17 @@ pub struct GuestStatus {
     pub os_build: Option<String>,
     pub hostname: Option<String>,
     pub ip_addresses: Vec<String>,
+    /// Mac folders and the drives Windows mapped them to.
+    #[serde(default)]
+    pub shared_folders: Vec<SharedFolderStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedFolderStatus {
+    pub share: String,
+    /// e.g. "Z:"
+    pub drive: Option<String>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]

@@ -92,6 +92,8 @@ have them; the rows marked *tools* then don't apply.)
 | Snapshots: with the VM stopped, `perpctl snapshot take "Windows 11" "Clean install"` is instant and `du -sh` of the bundle barely grows | | |
 | Make a change in Windows (a file on the desktop), stop, `perpctl snapshot restore "Windows 11" "Clean install"`: the change is gone and Windows boots without a BitLocker recovery prompt | | |
 | `perpctl clone "Windows 11" "Copy"` is instant; the copy boots (Windows may ask to be activated again) | | |
+| *tools*: `brew install samba`, stopped, `perpctl share add "Windows 11" ~`, start: File Explorer shows "Mac Home" as a drive; a file saved there appears in Finder, and back | | |
+| *tools*: `perpctl status` lists the shared folder with its drive letter | | |
 | *tools*: stopped, `perpctl set "Windows 11" --disk 160G`, start: File Explorer shows C: about 32 GB bigger (log: "extended C:") | | |
 
 If something fails, `perpctl logs "Windows 11" --lines 100` shows the
@@ -120,6 +122,7 @@ From the `perpendiculars-preview` CI download (`Perpendiculars.zip`), after
 | Snapshots section: Take Snapshot, Restore… and Delete… work on a stopped VM | | |
 | Clone… and Rename… work on a stopped VM | | |
 | Settings…: processors, memory, disk size, window and a port forward save and apply on the next start | | |
+| Settings…: Add Folder… and Read-only for a shared folder; it shows in Windows after a restart | | |
 
 ## 4. In Windows
 

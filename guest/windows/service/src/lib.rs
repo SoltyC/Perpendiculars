@@ -17,6 +17,7 @@ pub mod formats;
 pub mod log;
 pub mod relay;
 pub mod session;
+pub mod shares;
 #[cfg(windows)]
 pub mod win;
 

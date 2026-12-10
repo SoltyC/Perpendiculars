@@ -1,0 +1,399 @@
+// Copyright 2026 The Perpendiculars Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Shared folders: Mac folders served to Windows over SMB.
+//!
+//! Windows' own SMB client needs no driver, so the folders are served by
+//! Samba's `smbd` (a separate program: `brew install samba`). It never
+//! listens on the Mac's network. QEMU's user-mode network answers
+//! connections to [`SERVER_ADDR`]:445 *inside the VM* by starting `smbd` for
+//! each one with the connection as its stdin and stdout (`guestfwd=...-cmd:`,
+//! the way QEMU's own `smb=` option works). `smbd` runs as the Mac user, so
+//! Windows can reach only what the user can.
+//!
+//! Windows 11 refuses unsigned guest logons, so each start makes a Samba
+//! account for the Mac user with a new random password, which the engine
+//! hands to the guest tools over the agent channel; they map the drives.
+//! Everything lives in a private folder under the VM's runtime directory.
+//!
+//! libslirp starts each `smbd` in a session of its own (`setsid`), which
+//! matters: `smbd` signals its whole process group when it finishes.
+
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// The file server's address inside the VM's network (QEMU's usual SMB
+/// address; 10.0.2.2 is the Mac, 10.0.2.3 DNS).
+pub const SERVER_ADDR: &str = "10.0.2.4";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmbTools {
+    pub smbd: PathBuf,
+    pub pdbedit: PathBuf,
+}
+
+impl SmbTools {
+    /// Finds Samba: `$PERP_SMBD` (with `pdbedit` beside it or in the
+    /// matching `bin`), then Homebrew and system locations.
+    pub fn discover() -> Option<Self> {
+        let smbd = match std::env::var_os("PERP_SMBD") {
+            Some(p) => Some(PathBuf::from(p)).filter(|p| p.is_file())?,
+            None => [
+                "/opt/homebrew/sbin/smbd",
+                "/usr/local/sbin/smbd",
+                "/usr/sbin/smbd",
+            ]
+            .iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_file())?,
+        };
+        let dir = smbd.parent()?;
+        let pdbedit = [
+            dir.join("pdbedit"),
+            dir.parent()?.join("bin/pdbedit"),
+            PathBuf::from("/usr/bin/pdbedit"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file())?;
+        Some(Self { smbd, pdbedit })
+    }
+}
+
+/// One folder to serve.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Share {
+    pub name: String,
+    pub path: PathBuf,
+    pub read_only: bool,
+}
+
+/// A prepared file server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmbServer {
+    pub user: String,
+    pub password: String,
+    pub dir: PathBuf,
+    /// Run this with a connection on stdin/stdout to serve it.
+    pub launcher: PathBuf,
+}
+
+impl SmbServer {
+    /// The `guestfwd` value for QEMU's `-netdev user`.
+    pub fn guestfwd(&self) -> String {
+        format!(
+            "tcp:{SERVER_ADDR}:445-cmd:{}",
+            crate::args::esc(&self.launcher.to_string_lossy())
+        )
+    }
+
+    /// `\\10.0.2.4\<share>`.
+    pub fn unc(share: &str) -> String {
+        format!(r"\\{SERVER_ADDR}\{share}")
+    }
+}
+
+/// The Mac user this process runs as.
+pub fn current_user() -> io::Result<String> {
+    // SAFETY: getpwuid returns a pointer into static storage or null; the
+    // name is copied out at once.
+    unsafe {
+        let pw = libc::getpwuid(libc::geteuid());
+        if pw.is_null() || (*pw).pw_name.is_null() {
+            return Err(io::Error::other("cannot find the current user's name"));
+        }
+        Ok(std::ffi::CStr::from_ptr((*pw).pw_name)
+            .to_string_lossy()
+            .into_owned())
+    }
+}
+
+/// Samba configuration for `shares`, keeping all state in `dir`.
+pub fn smb_conf(dir: &Path, user: &str, shares: &[Share]) -> String {
+    let d = dir.display();
+    let mut conf = format!(
+        "# Written by Perpendiculars for one VM; rewritten at every start.
+[global]
+  workgroup = WORKGROUP
+  netbios name = MAC
+  server string = Perpendiculars
+  server role = standalone server
+  security = user
+  map to guest = Never
+  passdb backend = tdbsam:{d}/passdb.tdb
+  private dir = {d}
+  lock directory = {d}
+  state directory = {d}
+  cache directory = {d}
+  pid directory = {d}
+  ncalrpc dir = {d}/ncalrpc
+  log file = {d}/smbd.log
+  max log size = 1000
+  log level = 1
+  load printers = no
+  printing = bsd
+  printcap name = /dev/null
+  disable spoolss = yes
+  disable netbios = yes
+  usershare max shares = 0
+  registry shares = no
+  include system krb5 conf = no
+  server min protocol = SMB2_10
+  server signing = mandatory
+  unix extensions = no
+  # Finder's metadata files stay out of Windows' way and vice versa.
+  veto files = /.DS_Store/._*/.Trashes/.Spotlight-V100/.fseventsd/
+  delete veto files = yes
+"
+    );
+    for s in shares {
+        conf.push_str(&format!(
+            "[{}]\n  path = {}\n  read only = {}\n  force user = {user}\n  valid users = {user}\n  browseable = yes\n",
+            s.name,
+            s.path.display(),
+            if s.read_only { "yes" } else { "no" },
+        ));
+    }
+    conf
+}
+
+/// Writes the configuration, the account with a fresh password and the
+/// launcher into `dir` (made empty, private to the user).
+pub fn prepare(tools: &SmbTools, dir: &Path, shares: &[Share]) -> io::Result<SmbServer> {
+    let user = current_user()?;
+    for s in shares {
+        if !s.path.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("shared folder {} is not a folder", s.path.display()),
+            ));
+        }
+    }
+    let _ = fs::remove_dir_all(dir);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+
+    let conf_path = dir.join("smb.conf");
+    fs::write(&conf_path, smb_conf(dir, &user, shares))?;
+
+    let password = random_password();
+    let mut child = Command::new(&tools.pdbedit)
+        .arg("-s")
+        .arg(&conf_path)
+        .args(["-a", "-u", &user, "-t"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .expect("piped")
+        .write_all(format!("{password}\n{password}\n").as_bytes())?;
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        return Err(io::Error::other(format!(
+            "pdbedit could not create the file-sharing account: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+
+    let launcher = dir.join("smbd.sh");
+    fs::write(
+        &launcher,
+        format!(
+            "#!/bin/sh\n# One SMB connection from the VM on stdin/stdout.\nexec {} -s {} 2>>{}\n",
+            sh_quote(&tools.smbd.to_string_lossy()),
+            sh_quote(&conf_path.to_string_lossy()),
+            sh_quote(&dir.join("smbd.stderr").to_string_lossy()),
+        ),
+    )?;
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700))?;
+
+    Ok(SmbServer {
+        user,
+        password,
+        dir: dir.to_path_buf(),
+        launcher,
+    })
+}
+
+/// 32 random letters and digits (about 190 bits).
+fn random_password() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    let mut bytes = [0u8; 32];
+    let mut f = fs::File::open("/dev/urandom").expect("/dev/urandom exists");
+    io::Read::read_exact(&mut f, &mut bytes).expect("/dev/urandom reads");
+    bytes
+        .iter()
+        .map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char)
+        .collect()
+}
+
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shares(dir: &Path) -> Vec<Share> {
+        vec![
+            Share {
+                name: "Home".into(),
+                path: dir.join("home"),
+                read_only: false,
+            },
+            Share {
+                name: "Old Stuff".into(),
+                path: dir.join("old"),
+                read_only: true,
+            },
+        ]
+    }
+
+    #[test]
+    fn writes_a_private_config() {
+        let conf = smb_conf(
+            Path::new("/run/perp/abc/smb"),
+            "ada",
+            &shares(Path::new("/Users/ada")),
+        );
+        assert!(conf.contains("passdb backend = tdbsam:/run/perp/abc/smb/passdb.tdb"));
+        assert!(conf.contains("server signing = mandatory"));
+        assert!(conf.contains("map to guest = Never"));
+        assert!(conf.contains("[Home]\n  path = /Users/ada/home\n  read only = no\n"));
+        assert!(conf.contains("[Old Stuff]\n  path = /Users/ada/old\n  read only = yes\n"));
+        assert!(conf.contains("force user = ada"));
+        // No listening socket, printers or NetBIOS.
+        assert!(!conf.contains("smb ports"));
+        assert!(conf.contains("disable netbios = yes"));
+    }
+
+    #[test]
+    fn passwords_and_quoting() {
+        let a = random_password();
+        let b = random_password();
+        assert_eq!(a.len(), 32);
+        assert_ne!(a, b);
+        assert!(a.chars().all(|c| c.is_ascii_alphanumeric()));
+        assert_eq!(sh_quote("it's"), r"'it'\''s'");
+        let server = SmbServer {
+            user: "ada".into(),
+            password: a,
+            dir: "/tmp/x".into(),
+            launcher: "/tmp/a,b/smbd.sh".into(),
+        };
+        assert_eq!(server.guestfwd(), "tcp:10.0.2.4:445-cmd:/tmp/a,,b/smbd.sh");
+        assert_eq!(SmbServer::unc("Home"), r"\\10.0.2.4\Home");
+        assert!(!current_user().unwrap().is_empty());
+    }
+
+    /// A real smbd, started for one connection the way QEMU does it, with a
+    /// client that insists on SMB 3 and signing as Windows 11 does.
+    /// Skipped without Samba and smbclient.
+    #[test]
+    fn serves_a_folder_like_windows_expects() {
+        let Some(tools) = SmbTools::discover() else {
+            eprintln!("skipping: Samba (smbd, pdbedit) not found");
+            return;
+        };
+        let smbclient = ["/usr/bin/smbclient", "/opt/homebrew/bin/smbclient"]
+            .into_iter()
+            .find(|p| Path::new(p).is_file());
+        let Some(smbclient) = smbclient else {
+            eprintln!("skipping: smbclient not found");
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let shares = shares(tmp.path());
+        for s in &shares {
+            fs::create_dir(&s.path).unwrap();
+        }
+        fs::write(shares[0].path.join("hello.txt"), "from the Mac").unwrap();
+        let server = prepare(&tools, &tmp.path().join("smb"), &shares).unwrap();
+        let mode = fs::metadata(&server.dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+
+        // Stand in for QEMU: each connection gets its own smbd.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let launcher = server.launcher.clone();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(conn) = conn else { return };
+                let out = conn.try_clone().unwrap();
+                let mut cmd = Command::new(&launcher);
+                // libslirp starts the command in its own session; smbd
+                // signals its whole process group when it finishes.
+                // SAFETY: setsid is async-signal-safe.
+                unsafe {
+                    std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
+                        libc::setsid();
+                        Ok(())
+                    });
+                }
+                let _ = cmd
+                    .stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(conn)))
+                    .stdout(std::process::Stdio::from(std::os::fd::OwnedFd::from(out)))
+                    .spawn();
+            }
+        });
+
+        let client = |share: &str, password: &str, command: &str| {
+            let out = Command::new(smbclient)
+                .arg(format!("//127.0.0.1/{share}"))
+                .args(["-p", &port.to_string()])
+                .arg("-U")
+                .arg(format!("{}%{password}", server.user))
+                .args(["-m", "SMB3", "--client-protection=sign", "-c", command])
+                .current_dir(tmp.path())
+                .output()
+                .unwrap();
+            (
+                out.status.success(),
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                ),
+            )
+        };
+
+        let (ok, text) = client(
+            "Home",
+            &server.password,
+            "get hello.txt got.txt; put got.txt back.txt",
+        );
+        assert!(
+            ok,
+            "{text}\n{}",
+            fs::read_to_string(server.dir.join("smbd.log")).unwrap_or_default()
+        );
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("got.txt")).unwrap(),
+            "from the Mac"
+        );
+        assert_eq!(
+            fs::read_to_string(shares[0].path.join("back.txt")).unwrap(),
+            "from the Mac"
+        );
+
+        // Read-only shares refuse writes; wrong passwords are refused.
+        let (ok, text) = client("Old Stuff", &server.password, "put got.txt nope.txt");
+        assert!(
+            !ok || text.contains("NT_STATUS_ACCESS_DENIED")
+                || text.contains("NT_STATUS_MEDIA_WRITE_PROTECTED"),
+            "{text}"
+        );
+        assert!(!shares[1].path.join("nope.txt").exists());
+        let (ok, _) = client("Home", "wrong-password", "ls");
+        assert!(!ok);
+    }
+}

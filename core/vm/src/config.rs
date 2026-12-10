@@ -46,6 +46,74 @@ pub struct VmConfig {
     pub media: Vec<Media>,
     #[serde(default)]
     pub setup: SetupState,
+    /// Mac folders Windows sees as drives.
+    #[serde(default, skip_serializing_if = "SharingConfig::is_empty")]
+    pub sharing: SharingConfig,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharingConfig {
+    #[serde(default)]
+    pub folders: Vec<SharedFolder>,
+}
+
+impl SharingConfig {
+    pub fn is_empty(&self) -> bool {
+        self.folders.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedFolder {
+    /// The share name Windows sees (`\\server\Home`), also the drive's
+    /// label ("Mac Home").
+    pub name: String,
+    /// Absolute path of the Mac folder.
+    pub path: String,
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+/// Names Samba gives a meaning of its own, or Windows reserves.
+const RESERVED_SHARE_NAMES: &[&str] = &["global", "homes", "printers", "print$", "ipc$"];
+
+/// A share name: 1–32 letters, digits, spaces, '-' or '_', not starting or
+/// ending with a space, and not one Samba or Windows reserves.
+pub fn validate_share_name(name: &str) -> Result<(), ConfigError> {
+    let ok = !name.is_empty()
+        && name.len() <= 32
+        && name.trim() == name
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+        && !RESERVED_SHARE_NAMES.contains(&name.to_ascii_lowercase().as_str());
+    if ok {
+        Ok(())
+    } else {
+        Err(ConfigError::InvalidShareName(name.to_string()))
+    }
+}
+
+/// A share name for a folder: its own name, made valid ("My Files" stays,
+/// "~stuff!" becomes "stuff"), or "Folder".
+pub fn share_name_for(path: &std::path::Path) -> String {
+    let base = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let cleaned: String = base
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+        .take(32)
+        .collect();
+    let cleaned = cleaned.trim().to_string();
+    if validate_share_name(&cleaned).is_ok() {
+        cleaned
+    } else {
+        "Folder".to_string()
+    }
 }
 
 fn default_true() -> bool {
@@ -217,6 +285,14 @@ pub enum ConfigError {
     #[error("disk file name must be a plain file name inside the bundle")]
     InvalidDiskFile,
     #[error(
+        "\"{0}\" can't be a share name: use 1-32 letters, digits, spaces, '-' or '_' (and not global, homes or printers)"
+    )]
+    InvalidShareName(String),
+    #[error("two shared folders are called \"{0}\"")]
+    DuplicateShare(String),
+    #[error("shared folder paths must be absolute (got \"{0}\")")]
+    RelativeSharePath(String),
+    #[error(
         "config.json schema version {0} is newer than this version of Perpendiculars understands"
     )]
     UnsupportedSchema(u32),
@@ -257,6 +333,7 @@ impl VmConfig {
             setup: SetupState {
                 install_pending: true,
             },
+            sharing: SharingConfig::default(),
         };
         config.validate(host)?;
         Ok(config)
@@ -291,6 +368,16 @@ impl VmConfig {
         }
         if !is_plain_file_name(&self.disk.file) {
             return Err(ConfigError::InvalidDiskFile);
+        }
+        let mut seen = std::collections::HashSet::new();
+        for f in &self.sharing.folders {
+            validate_share_name(&f.name)?;
+            if !seen.insert(f.name.to_ascii_lowercase()) {
+                return Err(ConfigError::DuplicateShare(f.name.clone()));
+            }
+            if !std::path::Path::new(&f.path).is_absolute() {
+                return Err(ConfigError::RelativeSharePath(f.path.clone()));
+            }
         }
         Ok(())
     }
@@ -485,5 +572,59 @@ mod tests {
         assert_eq!(cfg.mac_address(), cfg.mac_address());
         assert!(cfg.mac_address().starts_with("52:54:00:"));
         assert_eq!(cfg.short_id().len(), 12);
+    }
+
+    #[test]
+    fn shared_folders() {
+        let h = host(4, 4, 16);
+        let mut cfg = VmConfig::new_windows("Win", &h, &VmOptions::default()).unwrap();
+        // Old configs without "sharing" still load, and empty sharing is not written.
+        assert!(!cfg.to_json().contains("sharing"));
+        cfg.sharing.folders.push(SharedFolder {
+            name: "Home".into(),
+            path: "/Users/ada".into(),
+            read_only: false,
+        });
+        cfg.validate(&h).unwrap();
+        let back = VmConfig::from_json(&cfg.to_json()).unwrap();
+        assert_eq!(back, cfg);
+
+        cfg.sharing.folders.push(SharedFolder {
+            name: "home".into(),
+            path: "/tmp".into(),
+            read_only: true,
+        });
+        assert!(matches!(
+            cfg.validate(&h),
+            Err(ConfigError::DuplicateShare(_))
+        ));
+        cfg.sharing.folders[1].name = "Temp".into();
+        cfg.sharing.folders[1].path = "tmp".into();
+        assert!(matches!(
+            cfg.validate(&h),
+            Err(ConfigError::RelativeSharePath(_))
+        ));
+
+        for bad in [
+            "",
+            " Home",
+            "Home ",
+            "a/b",
+            "homes",
+            "IPC$",
+            "Ünï",
+            &"x".repeat(33),
+        ] {
+            assert!(validate_share_name(bad).is_err(), "{bad:?}");
+        }
+        for good in ["Home", "My Files", "work_2026", "Downloads-old"] {
+            validate_share_name(good).unwrap();
+        }
+        use std::path::Path;
+        assert_eq!(share_name_for(Path::new("/Users/ada")), "ada");
+        assert_eq!(share_name_for(Path::new("/Users/ada/My Files")), "My Files");
+        assert_eq!(share_name_for(Path::new("/x/~stuff!")), "stuff");
+        assert_eq!(share_name_for(Path::new("/")), "Folder");
+        assert_eq!(share_name_for(Path::new("/x/homes")), "Folder");
     }
 }

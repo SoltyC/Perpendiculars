@@ -236,6 +236,9 @@ struct VMDetail: View {
             if let ips = vm.guest?.ipAddresses, !ips.isEmpty {
                 row("IP address", ips.joined(separator: ", "))
             }
+            if let folders = vm.sharedFolders, !folders.isEmpty {
+                row("Shared folders", sharedFoldersText(folders))
+            }
             row("Processors", "\(vm.cpus)")
             row("Memory", formatBytes(vm.memoryMib * 1024 * 1024))
             row("Disk", "\(formatBytes(vm.diskUsedBytes)) used of \(formatBytes(vm.diskBytes))")
@@ -250,6 +253,19 @@ struct VMDetail: View {
                 .buttonStyle(.link)
             }
         }
+    }
+
+    private func sharedFoldersText(_ folders: [SharedFolderSetting]) -> String {
+        let mapped = vm.guest?.sharedFolders ?? []
+        return folders.map { folder in
+            var text = folder.name
+            if let drive = mapped.first(where: { $0.share == folder.name })?.drive {
+                text += " (\(drive))"
+            }
+            if folder.readOnly { text += ", read-only" }
+            return text
+        }
+        .joined(separator: "; ")
     }
 
     private var guestToolsText: String {

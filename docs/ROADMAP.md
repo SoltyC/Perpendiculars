@@ -117,6 +117,9 @@ Progress (December 2026):
 - [x] Snapshots (disk, UEFI variables and TPM together), clones with a new
   identity, and rename, using APFS `clonefile()`; in `perpctl` and the app.
   Snapshots of a running VM (with memory) come with suspend/resume.
+- [x] Shared folders: Mac folders as Windows drives over SMB (Samba inside
+  the VM's private network, a new logon each start), in `perpctl share` and
+  the app ([ADR 0004](decisions/0004-shared-folders-over-smb.md)).
 - [x] Settings in the app (processors, memory, window, port forwards) and
   growing the disk; the guest tools extend C: into the new space.
 - [ ] IOSurface display backend (the VM's screen inside the app; QEMU's own

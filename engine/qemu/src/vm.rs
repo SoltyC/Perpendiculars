@@ -58,6 +58,13 @@ impl RunState {
     }
 }
 
+/// Extras the engine adds to a launch.
+#[derive(Debug, Clone, Default)]
+pub struct LaunchOptions {
+    /// `guestfwd=` rules for the user-mode network (see [`crate::smb`]).
+    pub guestfwd: Vec<String>,
+}
+
 pub struct QemuVm {
     qemu: Child,
     swtpm: Option<Child>,
@@ -72,6 +79,7 @@ impl QemuVm {
         tools: &QemuTools,
         platform: &Platform,
         runtime: &RuntimePaths,
+        options: &LaunchOptions,
     ) -> Result<Self, VmError> {
         let cfg = bundle.config();
         perp_vm::paths::ensure_private_dir(&runtime.dir)
@@ -134,6 +142,7 @@ impl QemuVm {
             runtime,
             serial_log: logs.join("serial.log"),
             platform,
+            guestfwd: options.guestfwd.clone(),
         };
         let qemu_args = args::build(&spec);
         let qemu_log = logs.join("qemu.log");

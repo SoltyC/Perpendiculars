@@ -231,7 +231,7 @@ alone**, and our drivers add speed and integration afterwards.
 | Agent channel | virtio-serial port `org.perpendiculars.agent.0` | virtio-win `vioser` | Later virtio-vsock |
 | Memory | virtio-balloon + free page reporting | virtio-win `Balloon` | Return unused RAM to macOS |
 | Entropy | virtio-rng | virtio-win `viorng` | |
-| Shared folders | over the agent channel (v1), virtio-fs (v2) | WinFsp-based | See §7 |
+| Shared folders | SMB inside the user-mode network (v1), virtio-fs (v2) | inbox SMB client | See §7, ADR 0004 |
 | Power, battery | ACPI GED, battery device | inbox | Shutdown button, battery level |
 
 The exact ARM64 coverage of the virtio-win driver set is audited in Stage 0;
@@ -310,9 +310,11 @@ setup disc and is installed by the first-logon script
   header plus an optional binary payload (clipboard data, cursor pixels),
   with a handshake that negotiates features so host and guest tools versions
   can differ; unknown messages are skipped (`core/proto`).
-- **Shared folders**:
-  - v1: a WinFsp-based file system in the guest that talks to a file server in
-    the host app over the agent channel. Works on both engines.
+- **Shared folders** ([ADR 0004](decisions/0004-shared-folders-over-smb.md)):
+  - v1 (built): Samba's `smbd`, started by QEMU's user-mode network for each
+    connection to `10.0.2.4:445` inside the VM, serves the folders. It runs as
+    the Mac user with a per-start account and mandatory signing. `perp-agent`
+    maps the folders as drives ("Mac Home") with the logon the engine sends.
   - v2: virtio-fs in the native engine (a macOS FUSE-protocol server in Rust),
     using the upstream virtio-fs Windows driver with WinFsp. Much faster.
   - WinFsp is GPLv3 with an exception for open-source software, which a

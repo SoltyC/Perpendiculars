@@ -49,9 +49,18 @@ pub mod feature {
     pub const DISPLAY: &str = "display";
     pub const CLIPBOARD: &str = "clipboard";
     pub const CURSOR: &str = "cursor";
+    pub const SHARED_FOLDERS: &str = "shared-folders";
 
     /// Everything this version of the protocol knows.
-    pub const ALL: &[&str] = &[GUEST_INFO, TIME_SYNC, SHUTDOWN, DISPLAY, CLIPBOARD, CURSOR];
+    pub const ALL: &[&str] = &[
+        GUEST_INFO,
+        TIME_SYNC,
+        SHUTDOWN,
+        DISPLAY,
+        CLIPBOARD,
+        CURSOR,
+        SHARED_FOLDERS,
+    ];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +99,27 @@ pub enum ClipFormat {
     Rtf,
     /// PNG image.
     Png,
+}
+
+/// A Mac folder offered to Windows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedFolder {
+    /// SMB share name: `\\<server>\<share>`.
+    pub share: String,
+    /// What File Explorer calls the drive, e.g. "Mac Home".
+    pub label: String,
+    pub read_only: bool,
+}
+
+/// What became of one [`SharedFolder`] in Windows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MappedFolder {
+    pub share: String,
+    /// The drive letter it got, e.g. "Z:".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +188,20 @@ pub enum Message {
     /// Either side: the clipboard was emptied.
     ClipboardRelease {
         serial: u64,
+    },
+
+    /// Host → guest: the Mac folders to map as drives, served over SMB at
+    /// `server` inside the VM's private network. Sent after each handshake;
+    /// an empty list removes the drives.
+    SharedFolders {
+        server: String,
+        user: String,
+        password: String,
+        folders: Vec<SharedFolder>,
+    },
+    /// Guest → host: the result of [`Message::SharedFolders`].
+    SharedFoldersMapped {
+        results: Vec<MappedFolder>,
     },
 
     /// Guest → host: pointer shape, RGBA8 pixels as payload.
@@ -300,6 +344,8 @@ fn is_known_type(name: &str) -> bool {
         "clipboard_data",
         "clipboard_release",
         "cursor_shape",
+        "shared_folders",
+        "shared_folders_mapped",
     ];
     KNOWN.contains(&name)
 }
@@ -452,6 +498,30 @@ mod tests {
                 height: 32,
                 hot_x: 1,
                 hot_y: 2,
+            },
+            Message::SharedFolders {
+                server: "10.0.2.4".into(),
+                user: "ada".into(),
+                password: "secret".into(),
+                folders: vec![SharedFolder {
+                    share: "Home".into(),
+                    label: "Mac Home".into(),
+                    read_only: false,
+                }],
+            },
+            Message::SharedFoldersMapped {
+                results: vec![
+                    MappedFolder {
+                        share: "Home".into(),
+                        drive: Some("Z:".into()),
+                        error: None,
+                    },
+                    MappedFolder {
+                        share: "Music".into(),
+                        drive: None,
+                        error: Some("access denied".into()),
+                    },
+                ],
             },
         ];
         for m in messages {

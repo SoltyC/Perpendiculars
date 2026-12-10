@@ -27,6 +27,8 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
     /// "window" or "headless" (missing from older perpctl versions).
     public let display: String?
     public let portForwards: [PortForward]?
+    /// Mac folders Windows sees as drives.
+    public let sharedFolders: [SharedFolderSetting]?
 
     public var snapshotList: [SnapshotSummary] { snapshots ?? [] }
     public var isStopped: Bool { state == "stopped" }
@@ -66,6 +68,8 @@ public struct GuestStatus: Codable, Hashable, Sendable {
     public let osBuild: String?
     public let hostname: String?
     public let ipAddresses: [String]
+    /// The drives Windows gave the shared folders.
+    public let sharedFolders: [MappedFolder]?
 
     public var sharesClipboard: Bool { connected && features.contains("clipboard") }
 }
@@ -81,6 +85,28 @@ public struct SnapshotSummary: Codable, Identifiable, Hashable, Sendable {
     public let installPending: Bool
 
     public var date: Date { Date(timeIntervalSince1970: TimeInterval(created)) }
+}
+
+/// A Mac folder shared with Windows, as configured.
+public struct SharedFolderSetting: Codable, Hashable, Identifiable, Sendable {
+    public var id: String { path }
+    public var name: String
+    public var path: String
+    public var readOnly: Bool
+
+    public init(name: String, path: String, readOnly: Bool = false) {
+        self.name = name
+        self.path = path
+        self.readOnly = readOnly
+    }
+}
+
+/// What Windows made of a shared folder.
+public struct MappedFolder: Codable, Hashable, Sendable {
+    public let share: String
+    /// e.g. "Z:"
+    public let drive: String?
+    public let error: String?
 }
 
 /// A Mac port that leads to a port in Windows.
@@ -135,6 +161,8 @@ public struct HostSummary: Codable, Hashable, Sendable {
     public let defaultCpus: Int
     public let defaultMemoryMib: UInt64
     public let defaultDiskBytes: UInt64
+    /// Samba is installed (needed for shared folders). Missing from older perpctl.
+    public let samba: Bool?
 }
 
 /// The settings a stopped VM can change, turned into `perpctl set`.
@@ -146,6 +174,7 @@ public struct VMSettings: Equatable, Sendable {
     public var diskGiB: Int
     public var showWindow: Bool
     public var forwards: [PortForward]
+    public var sharedFolders: [SharedFolderSetting]
 
     public init(_ vm: VMSummary) {
         cpus = vm.cpus
@@ -153,6 +182,7 @@ public struct VMSettings: Equatable, Sendable {
         diskGiB = Int(vm.diskBytes / VMSettings.gib)
         showWindow = vm.display != "headless"
         forwards = vm.portForwards ?? []
+        sharedFolders = vm.sharedFolders ?? []
     }
 
     /// Arguments for `perpctl` that change `original` into these settings,
@@ -166,6 +196,12 @@ public struct VMSettings: Equatable, Sendable {
         if forwards != original.forwards {
             args.append("--clear-forwards")
             for f in forwards where f.isValid { args += ["--forward", f.argument] }
+        }
+        if sharedFolders != original.sharedFolders {
+            args.append("--clear-shares")
+            for f in sharedFolders {
+                args += [f.readOnly ? "--share-read-only" : "--share", f.path]
+            }
         }
         return args.isEmpty ? nil : ["set", name] + args
     }

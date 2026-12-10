@@ -32,6 +32,8 @@ pub struct LaunchSpec<'a> {
     pub runtime: &'a RuntimePaths,
     pub serial_log: PathBuf,
     pub platform: &'a Platform,
+    /// Extra `guestfwd=` rules for the user-mode network (shared folders).
+    pub guestfwd: Vec<String>,
 }
 
 /// Escapes a value for a QEMU `key=value,...` option (commas are doubled).
@@ -167,6 +169,9 @@ pub fn build(spec: &LaunchSpec<'_>) -> Vec<String> {
                 f.host_port, f.guest_port
             ));
         }
+        for g in &spec.guestfwd {
+            netdev.push_str(&format!(",guestfwd={g}"));
+        }
         push(&["-netdev", &netdev]);
         push(&[
             "-device",
@@ -237,6 +242,14 @@ mod tests {
     }
 
     fn build_for(cfg: &VmConfig, media: Vec<(MediaKind, PathBuf)>) -> Vec<String> {
+        build_with(cfg, media, vec![])
+    }
+
+    fn build_with(
+        cfg: &VmConfig,
+        media: Vec<(MediaKind, PathBuf)>,
+        guestfwd: Vec<String>,
+    ) -> Vec<String> {
         let runtime = RuntimePaths::under("/tmp/perp/abc".into());
         let platform = platform();
         build(&LaunchSpec {
@@ -248,6 +261,7 @@ mod tests {
             runtime: &runtime,
             serial_log: "/VMs/Windows 11.perpvm/logs/serial.log".into(),
             platform: &platform,
+            guestfwd,
         })
     }
 
@@ -353,6 +367,20 @@ mod tests {
         assert_eq!(
             values(&args, "-netdev"),
             ["user,id=net0,hostfwd=tcp:127.0.0.1:3389-:3389"]
+        );
+    }
+
+    #[test]
+    fn shared_folders_reach_the_guest_only() {
+        let cfg = config();
+        let args = build_with(
+            &cfg,
+            vec![],
+            vec!["tcp:10.0.2.4:445-cmd:/run/perp/abc/smb/smbd.sh".into()],
+        );
+        assert_eq!(
+            values(&args, "-netdev"),
+            ["user,id=net0,guestfwd=tcp:10.0.2.4:445-cmd:/run/perp/abc/smb/smbd.sh"]
         );
     }
 

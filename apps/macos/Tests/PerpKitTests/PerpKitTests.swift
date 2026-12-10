@@ -28,8 +28,10 @@ final class PerpKitTests: XCTestCase {
           "os_version": "24H2",
           "os_build": "26100.2605",
           "hostname": "WINDOWS-11",
-          "ip_addresses": ["10.0.2.15"]
-        }
+          "ip_addresses": ["10.0.2.15"],
+          "shared_folders": [{"share": "Home", "drive": "Z:", "error": null}]
+        },
+        "shared_folders": [{"name": "Home", "path": "/Users/me", "read_only": false}]
       },
       {
         "name": "Fresh",
@@ -64,6 +66,9 @@ final class PerpKitTests: XCTestCase {
         XCTAssertEqual(win.guest?.ipAddresses, ["10.0.2.15"])
         XCTAssertEqual(win.windowsDescription, "Windows 11 Pro 24H2 (26100.2605)")
         XCTAssertTrue(win.snapshotList.isEmpty)
+        XCTAssertEqual(win.sharedFolders, [SharedFolderSetting(name: "Home", path: "/Users/me")])
+        XCTAssertEqual(win.guest?.sharedFolders?.first?.drive, "Z:")
+        XCTAssertNil(vms[1].sharedFolders)
         let snap = try XCTUnwrap(vms[1].snapshotList.first)
         XCTAssertEqual(snap.name, "Clean install")
         XCTAssertEqual(snap.id, "3f9c2a1b")
@@ -94,6 +99,7 @@ final class PerpKitTests: XCTestCase {
             "--user", "Ada",
             "--password-stdin",
             "--memory", "8G",
+            "--share-home",
         ])
         XCTAssertEqual(r.standardInput, "correct horse\n")
         XCTAssertFalse(r.arguments().contains("correct horse"), "the password never goes in arguments")
@@ -101,6 +107,8 @@ final class PerpKitTests: XCTestCase {
         r.password = ""
         XCTAssertTrue(r.arguments().contains("--no-password"))
         XCTAssertNil(r.standardInput)
+        r.shareHome = false
+        XCTAssertFalse(r.arguments().contains("--share-home"))
     }
 
     func testCleansErrors() {
@@ -147,6 +155,15 @@ final class PerpKitTests: XCTestCase {
         XCTAssertEqual(changed.arguments(name: "Windows 11", from: win), [
             "set", "Windows 11", "--cpus", "6", "--memory", "12G", "--disk", "256G", "--headless",
             "--clear-forwards", "--forward", "tcp:8080:80",
+        ])
+
+        // Shared folders are replaced as a whole.
+        var shared = win
+        shared.sharedFolders[0].readOnly = true
+        shared.sharedFolders.append(SharedFolderSetting(name: "Music", path: "/Users/me/Music"))
+        XCTAssertEqual(shared.arguments(name: "Windows 11", from: win), [
+            "set", "Windows 11", "--clear-shares",
+            "--share-read-only", "/Users/me", "--share", "/Users/me/Music",
         ])
 
         // Disks never shrink.

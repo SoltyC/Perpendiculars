@@ -110,6 +110,8 @@ pub fn run(bundle_path: &Path) -> Result<()> {
 
     let _ = std::fs::remove_file(&runtime.engine_socket);
     let _ = std::fs::remove_file(&runtime.pid_file);
+    // The file-sharing account (its password hash) is only for this run.
+    let _ = std::fs::remove_dir_all(runtime.dir.join("smb"));
     result.map(|_| ())
 }
 
@@ -123,6 +125,76 @@ fn host_clipboard() -> Option<Box<dyn perp_clipboard::LocalClipboard + Send>> {
     return Some(Box::new(pasteboard::MacPasteboard));
     #[cfg(not(target_os = "macos"))]
     None
+}
+
+/// Sets up the file server for the VM's shared folders, if it has any and
+/// Samba is installed. Problems are logged; the VM starts without them.
+fn prepare_shared_folders(
+    bundle: &VmBundle,
+    runtime: &perp_vm::RuntimePaths,
+) -> Option<(perp_qemu::smb::SmbServer, agent::SharedFolders)> {
+    use perp_qemu::smb;
+    let folders = &bundle.config().sharing.folders;
+    if folders.is_empty() {
+        return None;
+    }
+    let Some(tools) = smb::SmbTools::discover() else {
+        log("shared folders need Samba, which was not found: brew install samba");
+        return None;
+    };
+    let shares: Vec<smb::Share> = folders
+        .iter()
+        .map(|f| smb::Share {
+            name: f.name.clone(),
+            path: f.path.clone().into(),
+            read_only: f.read_only,
+        })
+        .filter(|s| {
+            let ok = s.path.is_dir();
+            if !ok {
+                log(format!(
+                    "not sharing {}: {} is not a folder",
+                    s.name,
+                    s.path.display()
+                ));
+            }
+            ok
+        })
+        .collect();
+    if shares.is_empty() {
+        return None;
+    }
+    match smb::prepare(&tools, &runtime.dir.join("smb"), &shares) {
+        Ok(server) => {
+            log(format!(
+                "sharing {} with Windows (Samba {})",
+                shares
+                    .iter()
+                    .map(|s| format!("{} ({})", s.name, s.path.display()))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                tools.smbd.display()
+            ));
+            let offer = agent::SharedFolders {
+                server: smb::SERVER_ADDR.into(),
+                user: server.user.clone(),
+                password: server.password.clone(),
+                folders: shares
+                    .iter()
+                    .map(|s| perp_proto::SharedFolder {
+                        share: s.name.clone(),
+                        label: format!("Mac {}", s.name),
+                        read_only: s.read_only,
+                    })
+                    .collect(),
+            };
+            Some((server, offer))
+        }
+        Err(e) => {
+            log(format!("shared folders are off: {e}"));
+            None
+        }
+    }
 }
 
 /// How a run ended.
@@ -145,14 +217,24 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
         log("note: firmware has no Secure Boot keys enrolled; Secure Boot will be off in Windows");
     }
 
-    let vm = QemuVm::launch(bundle, &tools, &platform, runtime)?;
+    let shared_folders = prepare_shared_folders(bundle, runtime);
+    let options = perp_qemu::LaunchOptions {
+        guestfwd: shared_folders
+            .iter()
+            .map(|(server, _)| server.guestfwd())
+            .collect(),
+    };
+    let vm = QemuVm::launch(bundle, &tools, &platform, runtime, &options)?;
     log(format!("QEMU running, pid {}", vm.pid()));
 
     let install_pending = bundle.config().setup.install_pending;
-    let agent = Arc::new(AgentLink::start_with_clipboard(
+    let agent = Arc::new(AgentLink::start_with(
         runtime.agent_socket.clone(),
         log_string,
-        host_clipboard(),
+        agent::AgentOptions {
+            clipboard: host_clipboard(),
+            shared_folders: shared_folders.map(|(_, offer)| offer),
+        },
     ));
     let shared = Arc::new(Mutex::new(Shared {
         vm,
@@ -333,6 +415,15 @@ fn guest_status(agent: &AgentLink) -> Option<GuestStatus> {
         os_build: a.os_build,
         hostname: a.hostname,
         ip_addresses: a.ip_addresses,
+        shared_folders: a
+            .shared_folders
+            .into_iter()
+            .map(|m| perp_engine_api::SharedFolderStatus {
+                share: m.share,
+                drive: m.drive,
+                error: m.error,
+            })
+            .collect(),
     })
 }
 

@@ -87,8 +87,15 @@ setup disc, which holds your password in reversible form):
 ```
 
 `perpctl --help` lists the other commands (`status`, `list`, `pause`,
-`resume`, `restart`, `screenshot`, `set`, `snapshot`, `clone`, `rename`,
+`resume`, `restart`, `screenshot`, `set`, `share`, `snapshot`, `clone`, `rename`,
 `logs`, `delete`, ...).
+
+Shared folders put Mac folders in Windows as drives ("Mac Home"). They need
+Samba (`brew install samba`) and the guest tools:
+
+```bash
+./target/release/perpctl share add "Windows 11" ~
+```
 
 Snapshots save a stopped VM's disk, UEFI settings and TPM; on APFS they are
 instant and use space only for what changes afterwards:

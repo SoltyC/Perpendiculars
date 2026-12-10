@@ -20,6 +20,7 @@ What it does today:
 | Guest info | Reports the Windows edition, version, build, computer name and IP address. `perpctl status` shows them. |
 | Clean shutdown | `perpctl stop` and `perpctl restart` ask Windows to shut down or restart, as the Start menu would. Without the service, `stop` falls back to the virtual power button. |
 | Clock sync | After the Mac wakes from sleep, or the VM is resumed, the engine sends the time and the service sets the Windows clock (when it is off by a second or more). |
+| Shared folders (agent) | Mac folders appear as drives ("Mac Home" as Z:, and so on), mapped for the logged-on user with a logon the Mac sends each time the VM starts. A folder keeps its drive letter. |
 | Bigger disk | After `perpctl set --disk 256G` (or Settings in the app), the service extends C: into the new space when it starts, if at least 1 GiB is free after C:. Perpendiculars' install puts C: last on the disk, so this always works for VMs it installed. |
 | Clipboard (agent) | Copy on one side, paste on the other: text, HTML, RTF and images. Images copied in Windows as bitmaps (Paint, Snipping Tool) become PNG on the Mac; images from the Mac are offered to Windows as PNG and as a bitmap. Up to 32 MiB. |
 

@@ -297,7 +297,16 @@ These are all in `spikes/stage0/CHECKLIST.md`:
   - `--target aarch64-apple-darwin` for `perp-engine perpctl`
 - Windows binaries can't be linked here (cargo-xwin needs aka.ms, which the
   proxy blocks); CI builds them.
-- There's no Swift toolchain here.
+- There's no Swift toolchain here, so CI is the only Swift compiler: read
+  Swift changes twice (generic nesting, names that hide C functions).
+- CI minutes: the repository is private and macOS runners bill 10× (2,000
+  included minutes a month on the account). Development pushes run the Mac
+  app build and tests but not the two macOS packaging jobs (bundled QEMU
+  tools, preview bundle); those run for tags, on `main`, or from Actions >
+  CI > Run workflow. Run them by hand after changing `tools/bundle`, the
+  suspend or Samba tests, or the preview. A newer push cancels a running
+  one; docs-only pushes run nothing. Batch commits; push when a piece of
+  work is done, not after each step.
 - A fresh container lacks QEMU, swtpm, Samba and the EDK2 cross compiler;
   `apt-get install qemu-system-arm qemu-efi-aarch64 qemu-utils swtpm
   swtpm-tools samba smbclient xorriso mtools dosfstools gcc-aarch64-linux-gnu

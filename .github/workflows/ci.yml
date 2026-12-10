@@ -1,8 +1,24 @@
 name: CI
 
+# macOS runners count 10 minutes for each minute on a private repository,
+# so the two packaging jobs (bundled QEMU tools, preview bundle) run only
+# for tags, on main, and when started by hand (Actions > CI > Run
+# workflow); development pushes build and test the Mac app only.
 on:
   push:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+  workflow_dispatch:
+
+# A newer push to the same branch makes the running checks moot.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 permissions:
   contents: read
@@ -131,6 +147,7 @@ jobs:
   macos-tools:
     name: macOS (bundled QEMU, swtpm, Samba)
     needs: firmware
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -282,6 +299,7 @@ jobs:
   preview:
     name: Developer preview bundle
     needs: [macos, windows-guest, firmware, macos-tools]
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4

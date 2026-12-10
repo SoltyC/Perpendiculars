@@ -1263,6 +1263,13 @@ fn status_one(name: &str) -> Result<()> {
                 i.elapsed_secs / 60,
                 i.restarts
             );
+            if let Some(stuck) = i.stuck {
+                println!("  stuck?        {}", stuck.describe());
+                println!(
+                    "                see the screen: perpctl screenshot {:?}; logs: perpctl diagnose {:?}",
+                    cfg.name, cfg.name
+                );
+            }
         }
         println!("  uptime        {} s", st.uptime_secs);
         println!("  accelerator   {}", st.accelerator);

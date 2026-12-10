@@ -173,6 +173,12 @@ fn shows_the_screen_and_takes_keys() {
         save(&reader.frame().unwrap(), "3-typed-through-vnc");
     }
 
+    // The pixels the engine compares during an install (QMP screendump).
+    let through = tmp.path().join("check.ppm");
+    let pixels = vm.screen_pixels(&through).expect("screen pixels");
+    assert!(pixels.starts_with(b"P6"), "not a PPM");
+    assert!(!through.exists(), "the file is removed");
+
     stop.store(true, Ordering::Release);
     vm.force_stop();
     // The connection ends with QEMU.

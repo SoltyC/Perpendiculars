@@ -557,6 +557,18 @@ can without the M4"):
     from the setup disc (perpctl says so). An engine test sends 6 MB
     through the real guest session into a folder. Not run on Windows:
     CHECKLIST row "Guest tools update".
+13. **Stuck installs are noticed** (`engine/perp-engine/src/install.rs`).
+    Once the installer has started, the engine takes the screen's pixels
+    every minute (QMP screendump to PPM, `QemuVm::screen_pixels`) and
+    hashes them. Setup always has something moving, so a screen unchanged
+    for 20 minutes of running time sets `install.stuck = screen_still`
+    (likely an error dialog); over 90 minutes sets `too_long`. A Windows
+    restart or a changed screen clears `screen_still`. `perpctl status`
+    prints a "stuck?" line with what to do, the app's Setup row an orange
+    warning, the log "setup: …". The firmware's screens don't count, nor
+    time paused. The setup script turns the display timeout off before
+    installing the tools, so a blank screen should not trip it; check on
+    the M4 (CHECKLIST row "Stuck install").
 
 Not done: the firmware bisect round 2 result. The owner ran it on the M4
 (11 December) but the output wasn't in the repository or any doc this

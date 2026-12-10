@@ -86,6 +86,7 @@ have them; the rows marked *tools* then don't apply.)
 | `create` accepts the ISO and lists the drivers it found | | |
 | Installer starts without pressing a key (engine.log: "installer prompt on the console") | | |
 | Install progress: during the install, the app's VM page shows "Step N of 4" moving from Copying to Setting up to Signing in as Windows restarts, with minutes so far; `perpctl status` shows the same; `perpctl logs` has "setup: Windows restarted (N so far…)" per restart and "setup: done in M min, N restarts" at the end. Note N (expected 3) and M | app; `perpctl status` | |
+| Stuck install: during a normal install `perpctl status` never shows "stuck?" and engine.log has no "setup: Windows Setup's screen has not changed". Optional, to see it fire: leave an install sitting at an error message for 20 minutes; the app's Setup row turns orange and `perpctl status` shows "stuck?" | `perpctl status`; app | |
 | No questions during setup, including no product-key page without `--product-key` (Microsoft's generic key is in the answer file; Settings > System > Activation then says "not activated") | | |
 | Logs in by itself once, then the setup script runs (C:\Windows\Temp\perpendiculars-setup.log) | | |
 | Network works straight away (NetKVM installed from the setup disc) | | |

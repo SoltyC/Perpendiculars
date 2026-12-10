@@ -297,6 +297,17 @@ impl QemuVm {
         }
     }
 
+    /// The screen's pixels as PPM, written through `path` (removed after),
+    /// for comparing one moment with another.
+    pub fn screen_pixels(&mut self, path: &Path) -> Result<Vec<u8>, VmError> {
+        let filename = path.to_string_lossy();
+        self.qmp
+            .execute("screendump", Some(json!({ "filename": filename })))?;
+        let data = std::fs::read(path).map_err(io_ctx("reading the screenshot"));
+        let _ = std::fs::remove_file(path);
+        data
+    }
+
     /// The Mac's USB devices QEMU can see (none when it was built without
     /// libusb).
     pub fn usb_host_devices(&mut self) -> Result<Vec<crate::usb::HostDevice>, VmError> {

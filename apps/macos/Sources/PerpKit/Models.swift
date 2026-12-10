@@ -187,6 +187,22 @@ public struct InstallProgress: Codable, Hashable, Sendable {
     /// Windows' own restarts since the installer started (about 3 in all).
     public let restarts: Int
     public let elapsedSecs: UInt64
+    /// screen_still or too_long when Setup seems stuck (missing otherwise).
+    public let stuck: String?
+
+    /// What to tell the user when Setup seems stuck.
+    public var stuckAdvice: String? {
+        switch stuck {
+        case "screen_still":
+            return "Windows Setup's screen has not changed for 20 minutes: it may be showing an error. Look at the screen. If Setup failed, save diagnostics (Logs), then delete the VM and create it again."
+        case "too_long":
+            return "Windows Setup is taking much longer than usual (over 90 minutes). It may still finish: look at the screen."
+        case nil:
+            return nil
+        default:
+            return "Windows Setup seems stuck. Look at the screen."
+        }
+    }
 
     /// Which of the four steps (1–4).
     public var step: Int {

@@ -310,6 +310,13 @@ struct VMDetail: View {
                             Text("\(install.elapsedText). It needs no input.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                            if let advice = install.stuckAdvice {
+                                Label(advice, systemImage: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                                    .font(.callout)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: 420, alignment: .leading)
+                            }
                         }
                     }
                 } else {

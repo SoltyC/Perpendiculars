@@ -262,6 +262,42 @@ pub struct InstallProgress {
     /// Since the engine started this install (a stopped and restarted
     /// install counts from the restart).
     pub elapsed_secs: u64,
+    /// Setup seems to have stopped making progress (missing while it is
+    /// fine, and from older engines).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<InstallStuck>,
+}
+
+/// Why an install looks stuck.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallStuck {
+    /// Nothing on the screen has moved for [`InstallStuck::STILL_MINUTES`]:
+    /// Setup shows a moving progress or spinner, so it is likely waiting on
+    /// an error message.
+    ScreenStill,
+    /// Over [`InstallStuck::LONG_MINUTES`]: far longer than usual (about
+    /// 25–30 minutes).
+    TooLong,
+}
+
+impl InstallStuck {
+    pub const STILL_MINUTES: u64 = 20;
+    pub const LONG_MINUTES: u64 = 90;
+
+    /// For people: what it means and what to do.
+    pub fn describe(self) -> String {
+        match self {
+            Self::ScreenStill => format!(
+                "Windows Setup's screen has not changed for {} minutes: it may be showing an error. Look at the screen. If Setup failed, save diagnostics, then delete the VM and create it again.",
+                Self::STILL_MINUTES
+            ),
+            Self::TooLong => format!(
+                "Windows Setup is taking much longer than usual (over {} minutes). It may still finish: look at the screen.",
+                Self::LONG_MINUTES
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -528,15 +564,22 @@ mod tests {
         assert_eq!(InstallPhase::after(true, 2), SettingUp);
         assert_eq!(InstallPhase::after(true, 3), FirstSignIn);
         assert_eq!(InstallPhase::after(true, 7), FirstSignIn);
-        let p = InstallProgress {
+        let mut p = InstallProgress {
             phase: SettingUp,
             restarts: 1,
             elapsed_secs: 600,
+            stuck: None,
         };
         assert_eq!(
             serde_json::to_value(p).unwrap(),
             serde_json::json!({"phase": "setting_up", "restarts": 1, "elapsed_secs": 600})
         );
+        p.stuck = Some(InstallStuck::ScreenStill);
+        assert_eq!(
+            serde_json::to_value(p).unwrap()["stuck"],
+            serde_json::json!("screen_still")
+        );
+        assert!(InstallStuck::TooLong.describe().contains("90 minutes"));
     }
 
     #[test]

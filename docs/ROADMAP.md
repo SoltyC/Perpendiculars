@@ -193,7 +193,8 @@ Work:
 - Setup Assistant v2: one click from "I have nothing" to a Windows desktop,
   progress and time estimates (built: four steps from Windows' restarts,
   minutes so far against the usual 25–30), clear licence-key step (built:
-  the generic key without one), recovery from failed installs.
+  the generic key without one), recovery from failed installs (noticing
+  one is built: a still screen for 20 min or over 90 min flags it).
 - Suspend / resume to disk (built for VMs with a virtio disk; installed
   NVMe VMs switch with `set --fast-disk`); snapshots and clones with APFS
   `clonefile()`;

@@ -26,6 +26,7 @@ use serde_json::Value;
 pub mod agent;
 mod console;
 mod display;
+mod install;
 mod memory;
 pub use display::fit_size;
 #[cfg(target_os = "macos")]
@@ -33,6 +34,7 @@ pub mod pasteboard;
 use agent::AgentLink;
 use console::ConsoleWatcher;
 use display::Display;
+use install::InstallTracker;
 
 /// On the first boot, how long the engine watches the console for the
 /// Windows installer's "Press any key to boot from CD or DVD" prompt.
@@ -87,25 +89,6 @@ struct Shared {
     balloon_actual: Option<u64>,
     /// While Windows installs: where it is up to.
     install: Option<InstallTracker>,
-}
-
-#[derive(Debug)]
-struct InstallTracker {
-    started: Instant,
-    /// The installer prompt or disc showed up: restarts from here on are
-    /// Windows Setup's (the firmware may reset before).
-    installer_started: bool,
-    restarts: u32,
-}
-
-impl InstallTracker {
-    fn progress(&self) -> perp_engine_api::InstallProgress {
-        perp_engine_api::InstallProgress {
-            phase: perp_engine_api::InstallPhase::after(self.installer_started, self.restarts),
-            restarts: self.restarts,
-            elapsed_secs: self.started.elapsed().as_secs(),
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -523,11 +506,7 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
         balloon_actual: None,
         // Not known after a resume: the install's progress was in the
         // earlier run.
-        install: (install_pending && !resuming).then(|| InstallTracker {
-            started: Instant::now(),
-            installer_started: false,
-            restarts: 0,
-        }),
+        install: (install_pending && !resuming).then(|| InstallTracker::new(Instant::now())),
     }));
 
     let listener = UnixListener::bind(&runtime.engine_socket)
@@ -574,6 +553,7 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
     // since they last connected).
     let mut guest_display_size: Option<(u32, u32, u32)> = None;
     let mut next_disk_check = Instant::now();
+    let mut next_install_check = Instant::now() + install::SCREEN_CHECK;
     let mut low_disk_armed = true;
     let mut balloon = memory::enabled().then(|| memory::Balloon::new(lock(&shared).ram));
     let mut next_memory_check = Instant::now();
@@ -621,7 +601,7 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
                     // Windows restarting itself (not the user's Reset).
                     "RESET" if ev.data["guest"] == true => {
                         if let Some(t) = sh.install.as_mut().filter(|t| t.installer_started) {
-                            t.restarts += 1;
+                            t.restarted();
                             let p = t.progress();
                             log(format!(
                                 "setup: Windows restarted ({} so far, {} min in): {}",
@@ -736,6 +716,25 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
             } else if now >= next_greet {
                 agent.greet();
                 next_greet = now + Duration::from_secs(2);
+            }
+        }
+
+        if Instant::now() >= next_install_check {
+            next_install_check = Instant::now() + install::SCREEN_CHECK;
+            let mut sh = lock(&shared);
+            if sh.install.is_some() {
+                let screen = (sh.state == VmState::Running && !sh.suspend.busy())
+                    .then(|| sh.vm.screen_pixels(&runtime.dir.join("install-check.ppm")))
+                    .and_then(Result::ok)
+                    .map(|pixels| install::fingerprint(&pixels));
+                if let Some(t) = sh.install.as_mut()
+                    && let Some(verdict) = t.look(screen, Instant::now())
+                {
+                    match verdict {
+                        Some(stuck) => log(format!("setup: {}", stuck.describe())),
+                        None => log("setup: moving again"),
+                    }
+                }
             }
         }
 

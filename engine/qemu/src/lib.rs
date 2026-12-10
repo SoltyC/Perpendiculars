@@ -16,6 +16,7 @@ pub mod qmp;
 pub mod smb;
 pub mod tools;
 pub mod vm;
+pub mod vnc;
 
 pub use platform::{Accelerator, Platform};
 pub use tools::{Firmware, QemuTools};

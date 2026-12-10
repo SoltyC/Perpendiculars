@@ -29,6 +29,10 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
     public let portForwards: [PortForward]?
     /// Mac folders Windows sees as drives.
     public let sharedFolders: [SharedFolderSetting]?
+    /// While running: the engine's socket, for keyboard and mouse input.
+    public let engineSocket: String?
+    /// While running: the live screen (missing from older perpctl versions).
+    public let screen: ScreenStatus?
 
     public var snapshotList: [SnapshotSummary] { snapshots ?? [] }
     public var isStopped: Bool { state == "stopped" }
@@ -56,6 +60,15 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
         if let build = guest.osBuild, !build.isEmpty { text += " (\(build))" }
         return text
     }
+}
+
+/// The VM's live screen: a shared-memory file the engine keeps drawing.
+public struct ScreenStatus: Codable, Hashable, Sendable {
+    public let framebuffer: String
+    public let width: Int
+    public let height: Int
+    /// False while the engine reconnects to the screen.
+    public let connected: Bool
 }
 
 /// What the guest tools in Windows report.

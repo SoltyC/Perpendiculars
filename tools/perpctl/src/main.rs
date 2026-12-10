@@ -899,6 +899,15 @@ fn status_one(name: &str) -> Result<()> {
     if let Some(st) = &st {
         println!("  uptime        {} s", st.uptime_secs);
         println!("  accelerator   {}", st.accelerator);
+        if let Some(d) = &st.display {
+            println!(
+                "  screen        {}×{}{} ({})",
+                d.width,
+                d.height,
+                if d.connected { "" } else { ", reconnecting" },
+                d.framebuffer
+            );
+        }
         println!(
             "  pids          engine {}, qemu {}",
             st.engine_pid, st.hypervisor_pid
@@ -1024,7 +1033,6 @@ fn list() -> Result<()> {
     Ok(())
 }
 
-/// Bytes actually allocated (sparse files use less than their size).
 /// One VM, for `--json`.
 #[derive(serde::Serialize)]
 struct VmSummary {
@@ -1043,6 +1051,10 @@ struct VmSummary {
     uptime_secs: Option<u64>,
     accelerator: Option<String>,
     guest: Option<perp_engine_api::GuestStatus>,
+    /// While running: the Engine API's socket, for the app's input.
+    engine_socket: Option<PathBuf>,
+    /// While running: the screen, as a shared-memory file.
+    screen: Option<perp_engine_api::DisplayStatus>,
     snapshots: Vec<SnapshotSummary>,
     shared_folders: Vec<perp_vm::config::SharedFolder>,
     /// window or headless
@@ -1094,6 +1106,11 @@ fn summary(bundle: &VmBundle) -> VmSummary {
             .collect(),
         uptime_secs: st.as_ref().map(|s| s.uptime_secs),
         accelerator: st.as_ref().map(|s| s.accelerator.clone()),
+        engine_socket: st
+            .as_ref()
+            .and_then(|_| bundle.runtime_paths().ok())
+            .map(|r| r.engine_socket),
+        screen: st.as_ref().and_then(|s| s.display.clone()),
         guest: st.and_then(|s| s.guest),
         display: match cfg.display.mode {
             DisplayMode::Window => "window".into(),

@@ -42,8 +42,11 @@ xattr -dr com.apple.quarantine Perpendiculars.app
 ```
 
 Then open it, choose **New Windows VM**, pick the Windows 11 ARM64 ISO
-(and the virtio-win ISO for drivers) and press **Start**. To build the app
-yourself: `apps/macos/build-app.sh` (needs Xcode and Rust).
+(and the virtio-win ISO for drivers) and press **Start**. Windows opens in
+its own window: click into it to type and use the mouse. Keys go by their
+place on the keyboard, so Windows' own keyboard layout applies; Option is
+Alt and Command is the Windows key (Command-Q still quits the app). To
+build the app yourself: `apps/macos/build-app.sh` (needs Xcode and Rust).
 
 **The command line.** `perpctl` does everything the app does. To build it
 yourself you need [Rust](https://rustup.rs), and

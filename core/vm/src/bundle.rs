@@ -71,6 +71,10 @@ pub struct RuntimePaths {
     pub qmp_socket: PathBuf,
     pub tpm_socket: PathBuf,
     pub agent_socket: PathBuf,
+    /// QEMU's VNC server, which the engine reads the screen from.
+    pub display_socket: PathBuf,
+    /// The screen as shared memory, for the app.
+    pub framebuffer: PathBuf,
     pub pid_file: PathBuf,
 }
 
@@ -81,6 +85,8 @@ impl RuntimePaths {
             qmp_socket: dir.join("qmp.sock"),
             tpm_socket: dir.join("tpm.sock"),
             agent_socket: dir.join("agent.sock"),
+            display_socket: dir.join("display.sock"),
+            framebuffer: dir.join("screen.fb"),
             pid_file: dir.join("engine.pid"),
             dir,
         }

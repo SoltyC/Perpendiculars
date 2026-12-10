@@ -273,6 +273,61 @@ fn create_start_control_stop_delete() {
     let width = u32::from_be_bytes(png[16..20].try_into().unwrap());
     let height = u32::from_be_bytes(png[20..24].try_into().unwrap());
     assert!(width >= 640 && height >= 480, "{width}x{height}");
+
+    // The live screen the app shows, and input for it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let json = loop {
+        let json: serde_json::Value =
+            serde_json::from_str(&env.ok(&["status", "Test VM", "--json"], None)).unwrap();
+        if json["screen"]["connected"] == true && json["screen"]["width"].as_u64() >= Some(640) {
+            break json;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the screen never connected: {json}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    };
+    let fb = PathBuf::from(json["screen"]["framebuffer"].as_str().unwrap());
+    let frame = perp_engine_api::framebuffer::FramebufferReader::open(&fb)
+        .unwrap()
+        .frame()
+        .expect("a picture in the framebuffer");
+    assert!(frame.width >= 640 && frame.height >= 480);
+    let socket = PathBuf::from(json["engine_socket"].as_str().unwrap());
+    let mut engine = perp_engine_api::EngineClient::connect(&socket).unwrap();
+    engine
+        .call(&perp_engine_api::Request::Input {
+            events: vec![
+                perp_engine_api::InputEvent::Pointer {
+                    x: 100,
+                    y: 100,
+                    buttons: 0,
+                },
+                perp_engine_api::InputEvent::Scroll {
+                    x: 100,
+                    y: 100,
+                    buttons: 0,
+                    dx: 0,
+                    dy: -1,
+                },
+            ],
+        })
+        .expect("pointer input");
+    // Keys need QEMU's scan-code extension, acknowledged after connecting.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let key = |down| perp_engine_api::Request::Input {
+        events: vec![perp_engine_api::InputEvent::Key {
+            mac_keycode: 53, // Escape
+            down,
+        }],
+    };
+    while let Err(e) = engine.call(&key(true)) {
+        assert!(std::time::Instant::now() < deadline, "keys: {e:?}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    engine.call(&key(false)).expect("key up");
+    drop(engine);
     // Settings can't change while running.
     assert!(
         !env.perpctl(&["set", "Test VM", "--cpus", "1"], None)
@@ -305,7 +360,9 @@ fn create_start_control_stop_delete() {
         env.ok(&["status", "Test VM"], None)
             .contains("Test VM: stopped")
     );
+    assert!(!fb.exists(), "the screen file outlived the VM");
     let logs = env.ok(&["logs", "Test VM"], None);
+    assert!(logs.contains("display: connected"), "{logs}");
     assert!(
         logs.contains("UEFI firmware"),
         "firmware never ran:\n{logs}"

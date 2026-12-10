@@ -140,6 +140,8 @@ pub fn build(spec: &LaunchSpec<'_>) -> Vec<String> {
         DisplayMode::Window => push(&["-display", spec.platform.window_display]),
         DisplayMode::Headless => push(&["-display", "none"]),
     }
+    // The screen for the app, through the engine: VNC on a private socket.
+    push(&["-vnc", &format!("unix:{}", p(&spec.runtime.display_socket))]);
 
     // Audio through Intel HD Audio (inbox driver).
     if cfg.audio.output || cfg.audio.input {
@@ -282,6 +284,13 @@ mod tests {
         assert_eq!(values(&args, "-smp"), ["4"]);
         assert_eq!(values(&args, "-m"), ["5120M"]);
         assert_eq!(values(&args, "-display"), ["cocoa"]);
+        // The app's screen: VNC on the private runtime socket only.
+        let vnc = values(&args, "-vnc");
+        assert_eq!(vnc.len(), 1);
+        assert!(
+            vnc[0].starts_with("unix:") && vnc[0].ends_with("/display.sock"),
+            "{vnc:?}"
+        );
         let devices = values(&args, "-device");
         for needed in [
             "qemu-xhci,id=xhci",

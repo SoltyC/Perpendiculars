@@ -15,9 +15,10 @@
 //! still start with the keys enrolled.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
+mod common;
+use common::make_esp;
 use perp_qemu::tools::{Firmware, OWN_FIRMWARE_CODE, OWN_FIRMWARE_VARS};
 use perp_qemu::{Platform, QemuTools, QemuVm};
 use perp_vm::config::{DisplayMode, VmOptions};
@@ -109,39 +110,6 @@ fn refuses_unsigned_bootloaders_with_microsofts_keys() {
         ],
     );
     assert_eq!(shim.0, Outcome::Ran, "{}", shim.1);
-}
-
-/// A FAT disk with `program` as the removable-media bootloader.
-fn make_esp(path: &Path, program: &Path) -> Result<(), String> {
-    let run = |cmd: &mut Command| -> Result<(), String> {
-        let out = cmd.output().map_err(|e| format!("{cmd:?}: {e}"))?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            Err(format!("{cmd:?}: {}", String::from_utf8_lossy(&out.stderr)))
-        }
-    };
-    if !program.is_file() {
-        return Err(format!("{} not found", program.display()));
-    }
-    std::fs::File::create(path)
-        .and_then(|f| f.set_len(64 * 1024 * 1024))
-        .map_err(|e| e.to_string())?;
-    let mkfs = [
-        "/usr/sbin/mkfs.vfat",
-        "/sbin/mkfs.vfat",
-        "/opt/homebrew/sbin/mkfs.fat",
-    ]
-    .into_iter()
-    .find(|p| Path::new(p).is_file())
-    .unwrap_or("mkfs.vfat");
-    let img = path.to_str().unwrap();
-    run(Command::new(mkfs).args(["-F", "32", img]))?;
-    run(Command::new("mmd").args(["-i", img, "::/EFI", "::/EFI/BOOT"]))?;
-    run(Command::new("mcopy")
-        .args(["-i", img])
-        .arg(program)
-        .arg("::/EFI/BOOT/BOOTAA64.EFI"))
 }
 
 /// Starts a VM whose disk is `esp` and watches its console.

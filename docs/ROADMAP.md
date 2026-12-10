@@ -127,8 +127,12 @@ Progress (December 2026):
   the app ([ADR 0004](decisions/0004-shared-folders-over-smb.md)).
 - [x] Settings in the app (processors, memory, window, port forwards) and
   growing the disk; the guest tools extend C: into the new space.
-- [ ] IOSurface display backend (the VM's screen inside the app; QEMU's own
-  window shows it today).
+- [x] The VM's screen inside the app, without patching QEMU: the engine
+  reads QEMU's VNC server on a private socket into a shared-memory
+  framebuffer file; the app maps it and sends keyboard (by key position,
+  as PC scan codes) and absolute pointer input over the Engine API.
+- [ ] Zero-copy display: an IOSurface-backed framebuffer and a Metal view
+  (the app copies each changed frame into a CGImage today).
 
 Exit criteria:
 - From a fresh Mac and a downloaded ISO, a user reaches a Windows desktop with

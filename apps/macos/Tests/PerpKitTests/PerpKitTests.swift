@@ -210,4 +210,71 @@ final class PerpKitTests: XCTestCase {
         XCTAssertNil(ready.summary)
         XCTAssertEqual(ready.brewCommand, "brew install samba")
     }
+
+    func testReadsTheEnginesFramebuffer() throws {
+        // A 2×1 screen as the engine writes it (engine/api/src/framebuffer.rs).
+        var file = Data(count: 64 + 8)
+        func put32(_ v: UInt32, at off: Int) {
+            withUnsafeBytes(of: v.littleEndian) { file.replaceSubrange(off..<off + 4, with: $0) }
+        }
+        func put64(_ v: UInt64, at off: Int) {
+            withUnsafeBytes(of: v.littleEndian) { file.replaceSubrange(off..<off + 8, with: $0) }
+        }
+        file.replaceSubrange(0..<8, with: Array("PERPFB01".utf8))
+        put32(64, at: 8)
+        put32(1, at: 12)
+        put64(8, at: 16)
+        put64(4, at: 24)
+        put32(2, at: 32)
+        put32(1, at: 36)
+        put32(8, at: 40)
+        file.replaceSubrange(64..<72, with: [0, 0, 255, 0, 255, 0, 0, 0]) // red, blue
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("perp-test-\(UUID()).fb")
+        try file.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let fb = try Framebuffer(path: url.path)
+        XCTAssertEqual(fb.sequence, 4)
+        XCTAssertEqual(fb.width, 2)
+        XCTAssertTrue(fb.isCurrent)
+        let frame = try XCTUnwrap(fb.frame())
+        XCTAssertEqual(frame.width, 2)
+        XCTAssertEqual(frame.height, 1)
+        XCTAssertEqual(Array(frame.pixels), [0, 0, 255, 0, 255, 0, 0, 0])
+
+        // Not a framebuffer.
+        let other = FileManager.default.temporaryDirectory.appendingPathComponent("perp-test-\(UUID()).fb")
+        try Data(count: 64).write(to: other)
+        defer { try? FileManager.default.removeItem(at: other) }
+        XCTAssertThrowsError(try Framebuffer(path: other.path))
+    }
+
+    func testEncodesInput() throws {
+        let line = try EngineConnection.request(id: 4, events: [
+            .key(macKeycode: 36, down: true),
+            .pointer(x: 10, y: 20, buttons: InputEvent.leftButton),
+            .scroll(x: 10, y: 20, buttons: 0, dx: 0, dy: -2),
+        ])
+        XCTAssertEqual(String(decoding: line, as: UTF8.self), """
+        {"id":4,"method":"input","params":{"events":[\
+        {"down":true,"mac_keycode":36,"type":"key"},\
+        {"buttons":1,"type":"pointer","x":10,"y":20},\
+        {"buttons":0,"dx":0,"dy":-2,"type":"scroll","x":10,"y":20}]}}
+
+        """)
+    }
+
+    func testDecodesTheScreen() throws {
+        let json = """
+        [{"name": "W", "state": "running", "bundle": "/tmp/W.perpvm", "cpus": 2, "memory_mib": 4096,
+          "disk_bytes": 1, "disk_used_bytes": 1, "install_pending": false, "discs": [],
+          "engine_socket": "/tmp/perpendiculars-501/abcd/engine.sock",
+          "screen": {"framebuffer": "/tmp/perpendiculars-501/abcd/screen.fb",
+                     "width": 1280, "height": 800, "connected": true}}]
+        """
+        let vm = try XCTUnwrap(PerpJSON.decoder().decode([VMSummary].self, from: Data(json.utf8)).first)
+        XCTAssertEqual(vm.screen?.width, 1280)
+        XCTAssertEqual(vm.screen?.framebuffer, "/tmp/perpendiculars-501/abcd/screen.fb")
+        XCTAssertEqual(vm.engineSocket, "/tmp/perpendiculars-501/abcd/engine.sock")
+    }
 }

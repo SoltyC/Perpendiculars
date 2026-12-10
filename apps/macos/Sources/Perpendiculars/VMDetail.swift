@@ -7,6 +7,7 @@ import SwiftUI
 
 struct VMDetail: View {
     @EnvironmentObject private var library: Library
+    @Environment(\.openWindow) private var openWindow
     let vm: VMSummary
     @State private var confirmingDelete = false
     @State private var promptKind: NamePrompt?
@@ -195,7 +196,10 @@ struct VMDetail: View {
     @ViewBuilder private var controls: some View {
         HStack {
             if vm.isStopped {
-                Button { library.start(vm) } label: { Label("Start", systemImage: "play.fill") }
+                Button {
+                    library.start(vm)
+                    openWindow(id: "screen", value: vm.name)
+                } label: { Label("Start", systemImage: "play.fill") }
                     .keyboardShortcut(.defaultAction)
                 Spacer()
                 if !vm.discs.isEmpty && !vm.installPending {
@@ -211,9 +215,11 @@ struct VMDetail: View {
                 }
             } else if vm.isPaused {
                 Button { library.resume(vm) } label: { Label("Resume", systemImage: "play.fill") }
+                showScreen
                 Spacer()
                 Button("Force Stop") { library.forceStop(vm) }
             } else {
+                showScreen
                 Button { library.shutDown(vm) } label: { Label("Shut Down", systemImage: "power") }
                 Button { library.restart(vm) } label: { Label("Restart", systemImage: "arrow.clockwise") }
                     .disabled(!vm.hasGuestTools)
@@ -226,6 +232,13 @@ struct VMDetail: View {
         }
         .disabled(isBusy)
         .controlSize(.large)
+    }
+
+    private var showScreen: some View {
+        Button { openWindow(id: "screen", value: vm.name) } label: {
+            Label("Show Screen", systemImage: "macwindow")
+        }
+        .help("Use Windows in its own window")
     }
 
     private var details: some View {
@@ -291,16 +304,23 @@ struct VMDetail: View {
     }
 }
 
-/// A live picture of the VM's screen, refreshed every few seconds.
+/// A live picture of the VM's screen; click it to open the VM's window.
+/// Engines without a shared screen get a screenshot every few seconds.
 struct ScreenPreview: View {
     @EnvironmentObject private var library: Library
+    @Environment(\.openWindow) private var openWindow
     let vm: VMSummary
 
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 10)
                 .fill(.black.opacity(0.85))
-            if let image = library.screens[vm.name], !vm.isStopped {
+            if let screen = vm.screen, !vm.isStopped {
+                ScreenView(framebuffer: screen.framebuffer, engineSocket: nil, interactive: false)
+                    .opacity(vm.isPaused ? 0.5 : 1)
+                    .onTapGesture { openWindow(id: "screen", value: vm.name) }
+                    .help("Click to show Windows in its own window")
+            } else if let image = library.screens[vm.name], !vm.isStopped {
                 Image(nsImage: image)
                     .resizable()
                     .interpolation(.high)
@@ -316,7 +336,7 @@ struct ScreenPreview: View {
         .aspectRatio(16.0 / 10.0, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .task(id: "\(vm.name)/\(vm.state)") {
-            while !Task.isCancelled && vm.isRunning {
+            while !Task.isCancelled && vm.isRunning && vm.screen == nil {
                 await library.refreshScreen(vm)
                 try? await Task.sleep(for: .seconds(3))
             }

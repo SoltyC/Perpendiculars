@@ -25,10 +25,12 @@ use serde_json::Value;
 
 pub mod agent;
 mod console;
+mod display;
 #[cfg(target_os = "macos")]
 pub mod pasteboard;
 use agent::AgentLink;
 use console::ConsoleWatcher;
+use display::Display;
 
 /// On the first boot, how long the engine watches the console for the
 /// Windows installer's "Press any key to boot from CD or DVD" prompt.
@@ -56,6 +58,7 @@ struct Shared {
     started: Instant,
     watching_installer_prompt: bool,
     agent: Arc<AgentLink>,
+    display: Option<Arc<Display>>,
 }
 
 fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
@@ -110,6 +113,7 @@ pub fn run(bundle_path: &Path) -> Result<()> {
 
     let _ = std::fs::remove_file(&runtime.engine_socket);
     let _ = std::fs::remove_file(&runtime.pid_file);
+    let _ = std::fs::remove_file(&runtime.framebuffer);
     // The file-sharing account (its password hash) is only for this run.
     let _ = std::fs::remove_dir_all(runtime.dir.join("smb"));
     result.map(|_| ())
@@ -227,6 +231,14 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
     let vm = QemuVm::launch(bundle, &tools, &platform, runtime, &options)?;
     log(format!("QEMU running, pid {}", vm.pid()));
 
+    let display = match Display::start(&runtime.display_socket, &runtime.framebuffer, log_string) {
+        Ok(d) => Some(d),
+        Err(e) => {
+            log(format!("the app will not show the screen: {e}"));
+            None
+        }
+    };
+
     let install_pending = bundle.config().setup.install_pending;
     let agent = Arc::new(AgentLink::start_with(
         runtime.agent_socket.clone(),
@@ -244,6 +256,7 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
         started: Instant::now(),
         watching_installer_prompt: install_pending,
         agent: Arc::clone(&agent),
+        display: display.clone(),
     }));
 
     let listener = UnixListener::bind(&runtime.engine_socket)
@@ -356,6 +369,9 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
         std::thread::sleep(Duration::from_millis(50));
     }
     agent.stop();
+    if let Some(d) = &display {
+        d.stop();
+    }
     lock(&shared).state = VmState::Stopped;
     Ok(Outcome { windows_installed })
 }
@@ -445,6 +461,7 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
             uptime_secs: sh.started.elapsed().as_secs(),
             watching_installer_prompt: sh.watching_installer_prompt,
             guest: guest_status(&sh.agent),
+            display: sh.display.as_ref().map(|d| d.status()),
         }),
         Request::Pause => {
             sh.vm.pause().map_err(err)?;
@@ -482,6 +499,18 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
         }
         Request::SendKey { qcode } => {
             sh.vm.send_key(&qcode).map_err(err)?;
+            Ok(Value::Null)
+        }
+        Request::Input { events } => {
+            let Some(display) = sh.display.clone() else {
+                return Err(ApiError::new(
+                    "no_display",
+                    "this VM has no screen for the app",
+                ));
+            };
+            // Input does not need the VM; let status and other requests in.
+            drop(sh);
+            display.input(&events)?;
             Ok(Value::Null)
         }
         Request::Screenshot { path } => {

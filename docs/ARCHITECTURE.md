@@ -136,9 +136,15 @@ key the user typed into the unattended setup, or lets them activate later in
 Windows Settings.
 
 ### VM Window
-- `NSView` backed by a `CAMetalLayer`. The engine renders the guest
-  framebuffer into an **IOSurface** shared with the app; the app samples it as
-  a Metal texture and presents it, with only dirty regions uploaded.
+- Today: the engine reads the screen from QEMU's VNC server on a private
+  Unix socket and writes it into a **shared-memory framebuffer file** in the
+  VM's runtime folder (BGRX pixels, a seqlock sequence and the dirty
+  rectangle in a 64-byte header). The app maps the file, draws changed
+  frames into a layer-backed `NSView`, and sends keyboard (by key position)
+  and absolute pointer input through the Engine API's `input` request. Any
+  engine can fill the same file, so the app does not change with the engine.
+- Later: the same file layout on an **IOSurface**, sampled by a
+  `CAMetalLayer` as a texture, with only dirty regions uploaded.
 - Retina: the guest renders at the window's backing pixel size; the agent sets
   Windows DPI scaling to match (100% / 150% / 200%).
 - Live resize: the window size is sent to the guest agent, which changes the

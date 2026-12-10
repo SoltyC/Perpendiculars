@@ -23,6 +23,15 @@ struct PerpendicularsApp: App {
             }
         }
 
+        // One window per running VM, showing its screen.
+        WindowGroup("Screen", id: "screen", for: String.self) { $name in
+            if let name {
+                ScreenWindow(name: name)
+                    .environmentObject(library)
+            }
+        }
+        .defaultSize(width: 1280, height: 800)
+
         MenuBarExtra("Perpendiculars", systemImage: "rectangle.split.2x1") {
             MenuBarContent()
                 .environmentObject(library)

@@ -16,6 +16,9 @@
 //! JSON lines keep the API easy to use from Swift, Rust and a shell
 //! (`socat - UNIX-CONNECT:engine.sock`), and identical for every engine.
 
+pub mod framebuffer;
+pub mod keys;
+
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -56,6 +59,43 @@ pub enum Request {
     Screenshot {
         path: String,
     },
+    /// Keyboard and pointer input for the guest, in order. The app sends
+    /// these while its screen view has the focus.
+    Input {
+        events: Vec<InputEvent>,
+    },
+}
+
+/// One input event (see [`Request::Input`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum InputEvent {
+    /// A key on the Mac's keyboard, by its virtual key code
+    /// (`NSEvent.keyCode`); see [`keys`].
+    Key { mac_keycode: u16, down: bool },
+    /// Where the pointer is, in screen pixels, and the buttons held:
+    /// 1 left, 2 middle, 4 right.
+    Pointer { x: u32, y: u32, buttons: u8 },
+    /// Wheel steps at a pointer position: positive `dy` scrolls up,
+    /// positive `dx` right.
+    Scroll {
+        x: u32,
+        y: u32,
+        buttons: u8,
+        dx: i32,
+        dy: i32,
+    },
+}
+
+/// The VM's screen, for the app (see [`framebuffer`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayStatus {
+    /// The shared-memory file with the pixels.
+    pub framebuffer: String,
+    pub width: u32,
+    pub height: u32,
+    /// The engine is receiving the screen (false while it reconnects).
+    pub connected: bool,
 }
 
 /// Result of [`Request::Screenshot`].
@@ -110,6 +150,9 @@ pub struct Status {
     /// The guest tools, once they have connected.
     #[serde(default)]
     pub guest: Option<GuestStatus>,
+    /// The screen, when the engine shares it.
+    #[serde(default)]
+    pub display: Option<DisplayStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -312,6 +355,37 @@ mod tests {
         );
         let parsed: RequestEnvelope = serde_json::from_str(r#"{"id":3,"method":"pause"}"#).unwrap();
         assert_eq!(parsed.request, Request::Pause);
+        // What the app sends for keyboard and pointer input.
+        let parsed: RequestEnvelope = serde_json::from_str(
+            r#"{"id":4,"method":"input","params":{"events":[
+                {"type":"key","mac_keycode":36,"down":true},
+                {"type":"pointer","x":10,"y":20,"buttons":1},
+                {"type":"scroll","x":10,"y":20,"buttons":0,"dx":0,"dy":-2}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.request,
+            Request::Input {
+                events: vec![
+                    InputEvent::Key {
+                        mac_keycode: 36,
+                        down: true
+                    },
+                    InputEvent::Pointer {
+                        x: 10,
+                        y: 20,
+                        buttons: 1
+                    },
+                    InputEvent::Scroll {
+                        x: 10,
+                        y: 20,
+                        buttons: 0,
+                        dx: 0,
+                        dy: -2
+                    },
+                ]
+            }
+        );
     }
 
     #[test]
@@ -337,6 +411,7 @@ mod tests {
                     uptime_secs: 3,
                     watching_installer_prompt: false,
                     guest: None,
+                    display: None,
                 })
                 .unwrap()),
                 _ => Err(ApiError::new("unsupported", "nope")),

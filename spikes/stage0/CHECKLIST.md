@@ -129,7 +129,12 @@ From the `perpendiculars-preview` CI download (`Perpendiculars.zip`), after
 | The first VM start asks nothing about Hypervisor access and Windows runs at full speed (`perpctl status` shows hvf) | | |
 | Perpendiculars → Check Setup… lists the same checks as `perpctl doctor`; with QEMU uninstalled (`brew uninstall qemu`, reinstall after), a "Setup isn't finished" banner appears under the VM list and goes away on its own after `brew install qemu` | | |
 | Logs… on a VM shows the engine, QEMU and TPM logs; Copy All and Show in Finder work | | |
-| The screen preview updates while Windows runs | | |
+| The screen preview updates live while Windows runs; clicking it opens the Screen window | | |
+| Start opens the VM's Screen window; Windows is usable there (click, type, scroll) | | |
+| Typing in the Screen window: letters follow the Windows keyboard layout; Option works as Alt, Command as the Windows key; Cmd-Q still quits the app | | |
+| After Cmd-Tab away and back, no key is stuck down in Windows | | |
+| The Mac pointer hides over the screen; Windows' pointer follows exactly, also after resizing the window | | |
+| Trackpad and mouse-wheel scrolling feel right in Edge and Explorer | | |
 | Shut Down, Start, Restart and Pause/Resume work from the window and from the menu-bar menu | | |
 | New Windows VM: a second VM can be created and starts installing | | |
 | Quitting the app leaves running VMs running | | |

@@ -116,6 +116,30 @@ run on real Apple hardware yet. Everything so far is verified on Linux
    Hello, so an agent that connects at that moment still announces the
    clipboard (found as a flaky Linux test).
 
+7. The VM's screen in the app (no QEMU patch):
+   - QEMU always gets `-vnc unix:<runtime>/display.sock`. The engine's
+     display thread (`engine/perp-engine/src/display.rs`) connects with
+     its own RFB client (`engine/qemu/src/vnc.rs`: raw, copy-rect,
+     desktop-size, QEMU extended key events) and writes
+     `<runtime>/screen.fb` (`engine/api/src/framebuffer.rs`: 64-byte
+     header with a seqlock sequence, BGRX pixels, room for 8K).
+   - Engine API `input` request: keys by Mac key code
+     (`engine/api/src/keys.rs` maps them to XT scan codes by position, Cmd
+     to the Windows key, Option to Alt), absolute pointer, wheel.
+     `perpctl status/list --json` show `screen` and `engine_socket`.
+   - App: `ScreenView.swift` (a layer drawn from the file at 60 Hz, mouse,
+     keys, Command shortcuts except Cmd-Q go to Windows, keys released on
+     losing focus), a Screen window per VM (opens on Start, or "Show
+     Screen"), and the live preview in the detail view. PerpKit has
+     `Framebuffer` (with a small C target for acquire loads) and
+     `EngineConnection`.
+   - Tests: `engine/qemu/tests/display.rs` boots the firmware, checks
+     frames arrive and types `echo perpscreen` into our firmware's UEFI
+     shell through VNC (it shows up on the serial console); the perpctl
+     e2e checks `screen` in the JSON, the file, input, and that the file
+     goes when the VM stops. Swift tests read a framebuffer and check the
+     input JSON.
+
 ## Next steps, in order
 
 1. Bundling follow-ups: Samba starts `samba-dcerpcd` from its compiled-in
@@ -123,7 +147,11 @@ run on real Apple hardware yet. Everything so far is verified on Linux
    may not list shares (mapping a named share works). Later, pin our own
    builds instead of whatever Homebrew has that day, and add a
    THIRD_PARTY_NOTICES file with the licences.
-2. IOSurface display in the app (QEMU's Cocoa window is used today).
+2. Display follow-ups: try the screen window on the M4 (keyboard
+   layouts, Cmd shortcuts, trackpad scroll speed, the hidden Mac pointer);
+   decide whether Cmd-C/V should become Ctrl-C/V; make "headless" the
+   default window mode once the app's window is proven; zero-copy
+   (IOSurface + Metal) if copying frames costs too much.
 3. Display resizing (needs `viogpudo` and virtio-gpu; agent sets the mode).
 4. USB passthrough (QMP `device_add usb-host`; listing devices from IOKit).
 5. Suspend/resume: QEMU's NVMe device can't migrate, so this needs
@@ -151,7 +179,8 @@ These are all in `spikes/stage0/CHECKLIST.md`:
 - **Bundled programs on a real Mac:** HVF with the re-signed QEMU (CI can
   only use TCG), the Cocoa window and Core Audio from the bundled QEMU.
 - **App UI behaviour:** it has been compiled and unit-tested, but nobody has
-  clicked through it.
+  clicked through it, including the new Screen window (keyboard, mouse,
+  scrolling).
 - **macOS privacy prompts:** TCC prompts when `smbd` reads Desktop,
   Documents or Downloads.
 

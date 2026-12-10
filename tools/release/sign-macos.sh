@@ -9,7 +9,8 @@
 # With MACOS_SIGNING_IDENTITY set ("Developer ID Application: ... (TEAM)")
 # it signs for distribution: hardened runtime, secure timestamps, each
 # program with its own entitlements (QEMU keeps
-# com.apple.security.hypervisor). The identity must be in a keychain; in CI,
+# com.apple.security.hypervisor, and the app and QEMU may use the microphone,
+# com.apple.security.device.audio-input). The identity must be in a keychain; in CI,
 # MACOS_SIGNING_CERT_P12_BASE64 and MACOS_SIGNING_CERT_PASSWORD import it
 # into a temporary one first.
 #
@@ -64,7 +65,18 @@ else
       sign "$f"
     fi
   done
-  sign "$app"
+  # The app is who macOS asks about the microphone (QEMU records for it).
+  cat > "$tmp/app.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+</dict>
+</plist>
+PLIST
+  sign --entitlements "$tmp/app.plist" "$app"
 fi
 
 codesign --verify --deep --strict "$app"

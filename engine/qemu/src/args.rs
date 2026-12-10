@@ -474,7 +474,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(devices(true, &cfg), ["hda-duplex,bus=hda.0,audiodev=snd0"]);
-        // QEMU's CoreAudio: sound plays, no microphone.
+        // QEMU's own CoreAudio (Homebrew's build): sound plays, no microphone.
         assert_eq!(devices(false, &cfg), ["hda-output,bus=hda.0,audiodev=snd0"]);
         // Sound off and no microphone to give: no sound device at all.
         let mut quiet = config();

@@ -17,7 +17,8 @@ macOS's own) into OUT_DIR:
     licenses/packages.txt    the package names (to fetch their sources)
 
 and rewrites the library paths to point inside OUT_DIR (@rpath), then signs
-everything again (ad hoc), keeping QEMU's Hypervisor.framework entitlement.
+everything again (ad hoc), keeping QEMU's Hypervisor.framework entitlement
+(and giving it the microphone's, for our Core Audio recording).
 OUT_DIR goes to Perpendiculars.app/Contents/Resources/qemu, where the engine
 looks first. Needs macOS with Homebrew and `brew install swtpm samba`.
 
@@ -56,6 +57,9 @@ for _name in ("samba-dcerpcd", "rpcd_classic", "rpcd_epmapper", "rpcd_lsad", "rp
                                  ("libexec/samba", "libexec", "sbin", "bin")])
 SYSTEM = ("/usr/lib/", "/System/")
 HYPERVISOR = {"com.apple.security.hypervisor": True}
+# Recording (our Core Audio patch) under the hardened runtime; macOS still
+# asks the user first, on behalf of the app.
+AUDIO_INPUT = {"com.apple.security.device.audio-input": True}
 
 
 def run(*args, capture=True):
@@ -172,7 +176,7 @@ def main():
         todo.append((real, dest, real, []))
         if base == prefix:
             packages.add(package)
-    ents[os.path.join(out, "bin", "qemu-system-aarch64")].update(HYPERVISOR)
+    ents[os.path.join(out, "bin", "qemu-system-aarch64")].update(HYPERVISOR | AUDIO_INPUT)
 
     # QEMU's data (keymaps, option ROMs), without the big firmware images:
     # Perpendiculars brings its own firmware.

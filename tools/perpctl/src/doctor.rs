@@ -187,6 +187,33 @@ pub fn run(guest_tools_found: bool) -> Vec<Check> {
                      their own firmware (or build it: tools/firmware/build-edk2.sh)",
                 )
             });
+            if cfg!(target_os = "macos") {
+                let version = perp_qemu::tools::qemu_version_text(&tools.qemu).unwrap_or_default();
+                checks.push(
+                    if perp_qemu::Platform::detect()
+                        .with_qemu(&version)
+                        .audio_input
+                    {
+                        check(
+                            "microphone",
+                            "Microphone",
+                            Status::Ok,
+                            "Windows records from the Mac's input (macOS asks first)",
+                        )
+                    } else {
+                        check(
+                        "microphone",
+                        "Microphone",
+                        Status::Warning,
+                        "this QEMU only plays sound: Windows gets no microphone",
+                    )
+                    .fix(
+                        "use perpctl from Perpendiculars.app or the preview download, which bring \
+                         their own QEMU (or build it: tools/bundle/build-qemu.sh)",
+                    )
+                    },
+                );
+            }
             checks.push(match &tools.swtpm {
                 Some(p) => check("swtpm", "TPM (swtpm)", Status::Ok, p.display().to_string()),
                 None => check(

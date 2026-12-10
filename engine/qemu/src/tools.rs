@@ -89,11 +89,28 @@ pub fn parse_qemu_version(text: &str) -> Option<(u32, u32)> {
 
 /// The (major, minor) version `qemu --version` reports.
 pub fn qemu_version(qemu: &Path) -> Option<(u32, u32)> {
+    parse_qemu_version(&qemu_version_text(qemu)?)
+}
+
+/// What `qemu --version` prints.
+pub fn qemu_version_text(qemu: &Path) -> Option<String> {
     let out = std::process::Command::new(qemu)
         .arg("--version")
         .output()
         .ok()?;
-    parse_qemu_version(&String::from_utf8_lossy(&out.stdout))
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Whether `qemu --version` says the build has one of our patches
+/// (`tools/bundle/patches/qemu/NNNN-<patch>.patch`): our builds say
+/// `(perpendiculars: coreaudio-input ...)`.
+pub fn has_patch(version_text: &str, patch: &str) -> bool {
+    version_text
+        .lines()
+        .next()
+        .and_then(|l| l.split("(perpendiculars: ").nth(1))
+        .and_then(|rest| rest.split(')').next())
+        .is_some_and(|list| list.split_whitespace().any(|p| p == patch))
 }
 
 /// A program Perpendiculars brings itself (QEMU, swtpm, Samba, built by
@@ -244,6 +261,30 @@ mod tests {
             Some((10, 1))
         );
         assert_eq!(parse_qemu_version("nonsense"), None);
+        assert_eq!(
+            parse_qemu_version("QEMU emulator version 11.1.3 (perpendiculars: coreaudio-input)"),
+            Some((11, 1))
+        );
+    }
+
+    #[test]
+    fn reads_our_patches() {
+        let ours = "QEMU emulator version 11.1.3 (perpendiculars: coreaudio-input foo)\nCopyright";
+        assert!(has_patch(ours, "coreaudio-input"));
+        assert!(has_patch(ours, "foo"));
+        assert!(!has_patch(ours, "coreaudio"));
+        assert!(!has_patch(
+            "QEMU emulator version 11.1.3 (perpendiculars)",
+            "coreaudio-input"
+        ));
+        assert!(!has_patch(
+            "QEMU emulator version 10.1.0",
+            "coreaudio-input"
+        ));
+        assert!(!has_patch(
+            "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1)",
+            "coreaudio-input"
+        ));
     }
 
     use super::*;

@@ -60,11 +60,15 @@ pub struct Platform {
     pub window_display: &'static str,
     /// QEMU `-audiodev` driver.
     pub audio_driver: &'static str,
-    /// Whether that driver records. QEMU's CoreAudio driver only plays
-    /// (it has no input voices: "Can not open 'adc'"), so on the Mac the VM
-    /// gets no microphone until it does.
+    /// Whether that driver records. QEMU's own CoreAudio driver only plays
+    /// (it has no input voices: "Can not open 'adc'"); ours records (the
+    /// `coreaudio-input` patch in `tools/bundle/patches/qemu`). See
+    /// [`Platform::with_qemu`].
     pub audio_input: bool,
 }
+
+/// Our QEMU patch that lets the CoreAudio driver record.
+pub const COREAUDIO_INPUT_PATCH: &str = "coreaudio-input";
 
 impl Platform {
     /// Detects the host. `PERP_ACCEL=hvf|kvm|tcg` overrides the accelerator.
@@ -91,6 +95,27 @@ impl Platform {
     }
 }
 
+impl Platform {
+    /// The platform with what this QEMU can do (from `qemu --version`):
+    /// on the Mac, a microphone with our build of QEMU.
+    /// `PERP_AUDIO_INPUT=0|1` overrides.
+    pub fn with_qemu(&self, version_text: &str) -> Self {
+        let records = match std::env::var("PERP_AUDIO_INPUT").ok().as_deref() {
+            Some("1") => true,
+            Some("0") => false,
+            _ => {
+                self.audio_input
+                    || (self.audio_driver == "coreaudio"
+                        && crate::tools::has_patch(version_text, COREAUDIO_INPUT_PATCH))
+            }
+        };
+        Self {
+            audio_input: records,
+            ..self.clone()
+        }
+    }
+}
+
 fn default_accelerator() -> Accelerator {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Accelerator::Hvf
@@ -100,5 +125,38 @@ fn default_accelerator() -> Accelerator {
         Accelerator::Kvm
     } else {
         Accelerator::Tcg
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_microphone_with_our_qemu_on_the_mac() {
+        if std::env::var_os("PERP_AUDIO_INPUT").is_some() {
+            return;
+        }
+        let mac = Platform {
+            accelerator: Accelerator::Hvf,
+            window_display: "cocoa",
+            audio_driver: "coreaudio",
+            audio_input: false,
+        };
+        let ours = "QEMU emulator version 11.1.3 (perpendiculars: coreaudio-input)";
+        let brew = "QEMU emulator version 11.1.3";
+        assert!(mac.with_qemu(ours).audio_input);
+        assert!(!mac.with_qemu(brew).audio_input);
+        assert!(
+            !mac.with_qemu("QEMU emulator version 11.1.3 (perpendiculars)")
+                .audio_input
+        );
+        // Only CoreAudio is what the patch changes.
+        let none = Platform {
+            audio_driver: "none",
+            ..mac.clone()
+        };
+        assert!(!none.with_qemu(ours).audio_input);
+        assert_eq!(mac.with_qemu(ours).audio_driver, "coreaudio");
     }
 }

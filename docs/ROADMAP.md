@@ -223,8 +223,9 @@ Work:
 - Drag and drop files between Finder and Windows.
 - USB device passthrough (built in the QEMU engine: `perpctl usb`, the app's
   USB… sheet; the native engine needs its own, with IOKit).
-- Microphone and camera (camera through USB video passthrough or a virtual
-  camera device).
+- Microphone and camera. Microphone done in the QEMU engine (our Core Audio
+  recording patch, `tools/bundle/patches/qemu`); camera through USB video
+  passthrough or a virtual camera device.
 - Printing: share Mac printers with Windows.
 - Windows notifications as macOS notifications.
 - Trackpad gestures as Windows precision-touchpad input.

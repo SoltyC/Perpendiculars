@@ -26,6 +26,8 @@
 	<string>14.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Windows uses your Mac's microphone when an app in Windows records sound.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright 2026 The Perpendiculars Authors. Apache License 2.0.</string>
 </dict>

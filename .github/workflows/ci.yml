@@ -168,6 +168,8 @@ jobs:
         if: steps.qemu-cache.outputs.cache-hit != 'true'
         run: tools/bundle/build-qemu.sh build/qemu-prefix
       - run: cat build/qemu-prefix/PERP-BUILD.txt
+      # The engine gives Windows a microphone only when QEMU says it records.
+      - run: "build/qemu-prefix/bin/qemu-system-aarch64 --version | grep -E 'perpendiculars: .*coreaudio-input'"
       - uses: actions/cache@v4
         id: samba-cache
         with:

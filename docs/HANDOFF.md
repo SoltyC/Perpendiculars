@@ -455,6 +455,49 @@ what turned up on the way. Each has a test that fails without the fix.
    (1500 cases) runs in CI. The rest of the parser checked out: skips
    stream, strings are capped, the framebuffer writer clips everything.
 
+Then the polish items (the owner: "finish with the polish"):
+
+5. **Retina** (c10c929). With virtio-gpu and the guest tools, the app asks
+   Windows for the window's size in pixels and a matching scale (a 1512 ×
+   944 point window on a 2× display: 3024 × 1888 at 200%), so text is
+   sharp instead of blown up. `SetDisplaySize` and the agent's
+   `SetDisplay` carry `scale_percent`; the guest service sets the DPI
+   scale with the undocumented `DisplayConfigSetDeviceInfo` (types -3/-4,
+   relative to Windows' recommended step), and reports what it got.
+   `perpctl resize NAME 3024x1888 --scale 200`; `perpctl status` shows
+   "Windows at W×H, S%". The app's Settings > Display has **Full Retina
+   resolution** (on by default; off sends point sizes at 100%, as
+   before). Unit-tested on both sides; not run on real Windows.
+6. **Mac keyboard layouts** (6dc2b5f). A new VM's Windows gets the Mac's
+   current layout (`com.apple.HIToolbox` input source, 34 layouts mapped
+   in `core/unattend/src/keyboard.rs`, e.g. British → `0809:00000809`,
+   Swiss German → `0807:00000807`) unless `--keyboard` is given or the
+   language uses an input method (ja, zh, ko). On ISO keyboards the app
+   swaps the `§` and `` ` `` key codes so each key types what its place
+   says in Windows (`KeyTranslator.isoKeyboard`).
+7. **Microphone** (this commit). QEMU's Core Audio driver only played
+   sound. `tools/bundle/patches/qemu/0001-coreaudio-input.patch` adds
+   recording from the Mac's default input: the device stays in its own
+   format (32-bit float at its rate; up to two channels), an IOProc fills
+   the voice's ring, the default input can change while running, and it
+   records only while Windows does (so the orange dot shows only then).
+   It never changes the device's buffer frame size, which the playback
+   voice relies on when a headset is both. Our build names its patches in
+   `qemu --version` ("(perpendiculars: coreaudio-input)"); the engine
+   reads that and gives Windows `hda-duplex` only with it (Homebrew's QEMU
+   keeps `hda-output`; `PERP_AUDIO_INPUT=0|1` overrides). `perpctl
+   doctor` has a Microphone line on the Mac. Info.plist has
+   `NSMicrophoneUsageDescription`; QEMU and (for Developer ID signing)
+   the app get `com.apple.security.device.audio-input`. CI checks the
+   built QEMU's version names the patch. Verified here: the patch applies
+   to 11.1.3, and its new code, built against stub Core Audio/QEMU
+   headers, passed a test of mono, 4-channel, non-interleaved, overflow,
+   device switch, refused format and no-device cases under ASan/UBSan.
+   Not compiled against the real SDK until CI's bundled-tools job, and not
+   heard on a Mac. Also checked: a saved state from `hda-output` restores
+   into `hda-duplex` (same vmstate), so VMs suspended by older builds
+   resume; Windows sees the microphone after its next restart.
+
 Not done: the firmware bisect round 2 result. The owner ran it on the M4
 (11 December) but the output wasn't in the repository or any doc this
 session could reach; ask for it.
@@ -502,23 +545,18 @@ session could reach; ask for it.
      pauses the VM below 2 GiB free, 7a16ed0).
    - `perpctl screenshot` writes PPM (our QEMU has no PNG support):
      convert in perpctl.
-   - Microphone: not a permission. QEMU's CoreAudio driver has no input
-     at all (`max_voices_in = 0` in `audio/coreaudio.m`), hence "Can not
-     open 'adc'". The engine now gives Windows a playback-only sound device
-     (`hda-output`) on the Mac and notes "no microphone" in `qemu.log`. A
-     microphone needs CoreAudio input in QEMU: a patch of ours in
-     `tools/bundle/patches/qemu/` (and TCC's `NSMicrophoneUsageDescription`
-     in the app's Info.plist), or upstream work. A VM suspended by an older
-     build had `hda-duplex` and will not resume into `hda-output`: start it
-     fresh.
+   - Microphone: done (item 7 of the fourth session). Check it on the
+     M4 with the CHECKLIST row; if the bundled-tools CI job fails to
+     compile the patch, the error is in `audio/coreaudio.m`. Worth sending
+     upstream once it has run on real Macs.
 3. Bundling follow-up: QEMU, Samba and swtpm are pinned (items 17, 19,
    20); the libraries they use (glib, gnutls, krb5, openssl, ...) still
    come from whatever Homebrew has that day. Pinning those means building
    a dozen libraries; worth it before 1.0, not urgent.
 4. Display follow-ups: try the app's screen window on the M4 (the M4 run
-   used QEMU's own window); Retina (ask for pixel sizes and set Windows'
-   scale, which needs the undocumented `DisplayConfigSetDeviceInfo` DPI
-   call); zero-copy (IOSurface + Metal) if copying frames costs too much.
+   used QEMU's own window), with Retina (item 5 of the fourth session:
+   check Display settings shows the pixel size and 200%, and that text is
+   sharp); zero-copy (IOSurface + Metal) if copying frames costs too much.
 5. Once `--fast-disk` installs and the `set --fast-disk` switch are proven
    on the M4, make the virtio disk the default.
 
@@ -543,7 +581,9 @@ sound passed on the M4.
   clicked through it, including the new Screen window (keyboard, mouse,
   scrolling).
 - **macOS privacy prompts:** TCC prompts when `smbd` reads Desktop,
-  Documents or Downloads.
+  Documents or Downloads, and for the microphone when Windows records.
+- **Polish from the fourth session:** Retina scaling, the Mac keyboard
+  layout in a new install and the ISO keys, the microphone.
 
 ## Environment notes for the next session
 

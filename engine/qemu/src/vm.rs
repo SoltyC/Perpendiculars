@@ -136,6 +136,8 @@ impl QemuVm {
             None
         };
 
+        let version = crate::tools::qemu_version_text(&tools.qemu).unwrap_or_default();
+        let platform = &platform.with_qemu(&version);
         let spec = LaunchSpec {
             config: cfg,
             disk,
@@ -147,7 +149,7 @@ impl QemuVm {
             platform,
             guestfwd: options.guestfwd.clone(),
             incoming: options.incoming,
-            qemu_version: crate::tools::qemu_version(&tools.qemu),
+            qemu_version: crate::tools::parse_qemu_version(&version),
         };
         let qemu_args = args::build(&spec);
         let qemu_log = logs.join("qemu.log");
@@ -162,8 +164,13 @@ impl QemuVm {
         if spec.config.audio.input && !spec.platform.audio_input {
             let _ = writeln!(
                 log,
-                "no microphone: QEMU's {} audio driver only plays sound",
-                spec.platform.audio_driver
+                "no microphone: this QEMU's {} audio driver only plays sound{}",
+                spec.platform.audio_driver,
+                if spec.platform.audio_driver == "coreaudio" {
+                    " (Perpendiculars' own QEMU build records)"
+                } else {
+                    ""
+                }
             );
         }
         let mut qemu = Command::new(&tools.qemu)

@@ -103,6 +103,7 @@ have them; the rows marked *tools* then don't apply.)
 | `perpctl clone "Windows 11" "Copy"` is instant; the copy boots (Windows may ask to be activated again) | | |
 | `perpctl doctor` finds Samba after `brew install samba` (Homebrew calls it `samba-dot-org-smbd`) | | |
 | *tools*: `brew install samba`, stopped, `perpctl share add "Windows 11" ~`, start: File Explorer shows "Mac Home" as a drive; a file saved there appears in Finder, and back | | |
+| *tools*: with a shared folder, typing `\\10.0.2.4` in Explorer's address bar lists the shares (log has no "will not be able to list the shares") | | |
 | *tools*: `perpctl status` lists the shared folder with its drive letter | | |
 | *tools*: stopped, `perpctl set "Windows 11" --disk 160G`, start: File Explorer shows C: about 32 GB bigger (log: "extended C:") | | |
 

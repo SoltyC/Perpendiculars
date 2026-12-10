@@ -168,7 +168,7 @@ jobs:
       - run: brew uninstall --ignore-dependencies qemu swtpm samba
       - name: The bundled programs start and load nothing from Homebrew
         run: |
-          for p in qemu-system-aarch64 swtpm smbd pdbedit; do
+          for p in qemu-system-aarch64 swtpm smbd pdbedit samba-dcerpcd; do
             DYLD_PRINT_LIBRARIES=1 build/qemu/bin/$p --version >out.txt 2>libs.txt
             head -n 2 out.txt
             if grep -E '/opt/homebrew|/usr/local|Cellar' libs.txt; then exit 1; fi
@@ -193,7 +193,8 @@ jobs:
           grep -q "boots_uefi_with_tpm_and_obeys_qmp ... ok" t.log
           grep -q "shows_the_screen_and_takes_keys ... ok" t.log
           grep -q "serves_a_folder_like_windows_expects ... ok" t.log
-          if grep -q "skipping" t.log; then exit 1; fi
+          grep -q "RPC server: .*/build/qemu-test/bin/samba-dcerpcd" t.log
+          if grep -q -e "skipping" -e "not checking the share list" t.log; then exit 1; fi
       - run: tar -czf perp-qemu-macos.tar.gz -C build qemu
       - uses: actions/upload-artifact@v4
         with:

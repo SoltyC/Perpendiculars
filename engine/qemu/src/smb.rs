@@ -18,6 +18,12 @@
 //!
 //! libslirp starts each `smbd` in a session of its own (`setsid`), which
 //! matters: `smbd` signals its whole process group when it finishes.
+//!
+//! Listing the shares (what Explorer does for `\\10.0.2.4`) is an RPC call
+//! that `smbd` hands to `samba-dcerpcd`. Samba starts that helper from a
+//! path compiled into it, which the copy inside the app does not have, so
+//! when the helper is found the engine starts it itself for the VM's run,
+//! naming the RPC services to load ([`SmbServer::start_rpc`]).
 
 use std::fs;
 use std::io::{self, Write};
@@ -33,6 +39,55 @@ pub const SERVER_ADDR: &str = "10.0.2.4";
 pub struct SmbTools {
     pub smbd: PathBuf,
     pub pdbedit: PathBuf,
+    /// Samba's RPC server, for listing shares; without it the shares still
+    /// work, by name.
+    pub rpc: Option<RpcTools>,
+}
+
+/// `samba-dcerpcd` and the RPC services it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RpcTools {
+    pub dcerpcd: PathBuf,
+    pub services: Vec<PathBuf>,
+}
+
+/// The RPC services Windows uses with a file server: share listing
+/// (srvsvc, in `rpcd_classic`), the endpoint mapper, name lookups (lsarpc)
+/// and the registry calls Explorer makes.
+const RPC_SERVICES: &[&str] = &["rpcd_classic", "rpcd_epmapper", "rpcd_lsad", "rpcd_winreg"];
+
+/// Where Samba's RPC programs may be for a given `smbd`: beside it (the
+/// app's copy), in its installation's `libexec/samba` (Homebrew's, through
+/// the symlink), or the system's.
+fn rpc_dirs(smbd: &Path) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    for s in [
+        smbd.to_path_buf(),
+        fs::canonicalize(smbd).unwrap_or_default(),
+    ] {
+        if let Some(dir) = s.parent() {
+            v.push(dir.to_path_buf());
+            if let Some(prefix) = dir.parent() {
+                v.push(prefix.join("libexec/samba"));
+            }
+        }
+    }
+    v.push(PathBuf::from("/usr/libexec/samba"));
+    v.push(PathBuf::from("/usr/lib/samba"));
+    v
+}
+
+fn find_rpc(smbd: &Path) -> Option<RpcTools> {
+    rpc_dirs(smbd).into_iter().find_map(|dir| {
+        let dcerpcd = dir.join("samba-dcerpcd");
+        let services: Vec<PathBuf> = RPC_SERVICES
+            .iter()
+            .map(|s| dir.join(s))
+            .filter(|p| p.is_file())
+            .collect();
+        (dcerpcd.is_file() && services.iter().any(|p| p.ends_with("rpcd_classic")))
+            .then_some(RpcTools { dcerpcd, services })
+    })
 }
 
 impl SmbTools {
@@ -52,7 +107,8 @@ impl SmbTools {
         let pdbedit = pdbedit_candidates(&smbd)
             .into_iter()
             .find(|p| p.is_file())?;
-        Some(Self { smbd, pdbedit })
+        let rpc = find_rpc(&smbd);
+        Some(Self { smbd, pdbedit, rpc })
     }
 }
 
@@ -99,6 +155,33 @@ pub struct SmbServer {
     pub dir: PathBuf,
     /// Run this with a connection on stdin/stdout to serve it.
     pub launcher: PathBuf,
+    pub conf: PathBuf,
+    /// Started with [`Self::start_rpc`].
+    pub rpc: Option<RpcTools>,
+}
+
+/// A running `samba-dcerpcd`; stopped (with its services) when dropped.
+pub struct RpcDaemon {
+    child: std::process::Child,
+}
+
+impl Drop for RpcDaemon {
+    fn drop(&mut self) {
+        // It leads its own process group, with the services in it.
+        let pid = self.child.id() as libc::pid_t;
+        // SAFETY: signals a process group this process started.
+        unsafe { libc::kill(-pid, libc::SIGTERM) };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // SAFETY: as above.
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
+        let _ = self.child.wait();
+    }
 }
 
 impl SmbServer {
@@ -108,6 +191,54 @@ impl SmbServer {
             "tcp:{SERVER_ADDR}:445-cmd:{}",
             crate::args::esc(&self.launcher.to_string_lossy())
         )
+    }
+
+    /// Starts Samba's RPC server for this run, so Windows can list the
+    /// shares. None when this Samba has no `samba-dcerpcd` (then `smbd`
+    /// starts its own, if it can). Waits until it is ready.
+    pub fn start_rpc(&self) -> io::Result<Option<RpcDaemon>> {
+        let Some(rpc) = &self.rpc else {
+            return Ok(None);
+        };
+        let log = fs::File::create(self.dir.join("dcerpcd.stderr"))?;
+        let mut cmd = Command::new(&rpc.dcerpcd);
+        cmd.arg("-s")
+            .arg(&self.conf)
+            .arg("--foreground")
+            .args(&rpc.services)
+            .stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log);
+        // SAFETY: setsid is async-signal-safe.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        let mut daemon = RpcDaemon {
+            child: cmd.spawn()?,
+        };
+        // Ready once it listens for smbd's share-listing pipe.
+        let pipe = self.dir.join("ncalrpc/np/srvsvc");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !pipe.exists() {
+            if let Some(status) = daemon.child.try_wait()? {
+                return Err(io::Error::other(format!(
+                    "samba-dcerpcd stopped ({status}): {}",
+                    fs::read_to_string(self.dir.join("dcerpcd.stderr")).unwrap_or_default()
+                )));
+            }
+            if std::time::Instant::now() > deadline {
+                return Err(io::Error::other(format!(
+                    "samba-dcerpcd did not start in 10 s: {}{}",
+                    fs::read_to_string(self.dir.join("dcerpcd.stderr")).unwrap_or_default(),
+                    fs::read_to_string(self.dir.join("smbd.log")).unwrap_or_default()
+                )));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        Ok(Some(daemon))
     }
 
     /// `\\10.0.2.4\<share>`.
@@ -132,7 +263,10 @@ pub fn current_user() -> io::Result<String> {
 }
 
 /// Samba configuration for `shares`, keeping all state in `dir`.
-pub fn smb_conf(dir: &Path, user: &str, shares: &[Share]) -> String {
+///
+/// With `own_rpc`, `smbd` does not start Samba's RPC server itself: the
+/// engine runs it ([`SmbServer::start_rpc`]).
+pub fn smb_conf(dir: &Path, user: &str, shares: &[Share], own_rpc: bool) -> String {
     let d = dir.display();
     let mut conf = format!(
         "# Written by Perpendiculars for one VM; rewritten at every start.
@@ -169,6 +303,14 @@ pub fn smb_conf(dir: &Path, user: &str, shares: &[Share]) -> String {
   delete veto files = yes
 "
     );
+    if own_rpc {
+        // The helpers also listen on TCP (135 and a dynamic port). Keep
+        // that on loopback: Windows only reaches them through smbd's
+        // pipes, and binding every interface also hangs where IPv6 is off.
+        conf.push_str(
+            "  rpc start on demand helpers = no\n  interfaces = 127.0.0.1\n  bind interfaces only = yes\n",
+        );
+    }
     for s in shares {
         conf.push_str(&format!(
             "[{}]\n  path = {}\n  read only = {}\n  force user = {user}\n  valid users = {user}\n  browseable = yes\n",
@@ -200,7 +342,10 @@ pub fn prepare(tools: &SmbTools, dir: &Path, shares: &[Share]) -> io::Result<Smb
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
 
     let conf_path = dir.join("smb.conf");
-    fs::write(&conf_path, smb_conf(dir, &user, shares))?;
+    fs::write(
+        &conf_path,
+        smb_conf(dir, &user, shares, tools.rpc.is_some()),
+    )?;
 
     let password = random_password();
     let mut child = Command::new(&tools.pdbedit)
@@ -241,6 +386,8 @@ pub fn prepare(tools: &SmbTools, dir: &Path, shares: &[Share]) -> io::Result<Smb
         password,
         dir: dir.to_path_buf(),
         launcher,
+        conf: conf_path,
+        rpc: tools.rpc.clone(),
     })
 }
 
@@ -293,7 +440,10 @@ mod tests {
             Path::new("/run/perp/abc/smb"),
             "ada",
             &shares(Path::new("/Users/ada")),
+            true,
         );
+        assert!(conf.contains("rpc start on demand helpers = no"));
+        assert!(conf.contains("interfaces = 127.0.0.1\n  bind interfaces only = yes"));
         assert!(conf.contains("passdb backend = tdbsam:/run/perp/abc/smb/passdb.tdb"));
         assert!(conf.contains("server signing = mandatory"));
         assert!(conf.contains("map to guest = Never"));
@@ -318,6 +468,8 @@ mod tests {
             password: a,
             dir: "/tmp/x".into(),
             launcher: "/tmp/a,b/smbd.sh".into(),
+            conf: "/tmp/x/smb.conf".into(),
+            rpc: None,
         };
         assert_eq!(server.guestfwd(), "tcp:10.0.2.4:445-cmd:/tmp/a,,b/smbd.sh");
         assert_eq!(SmbServer::unc("Home"), r"\\10.0.2.4\Home");
@@ -352,6 +504,15 @@ mod tests {
         let server = prepare(&tools, &tmp.path().join("smb"), &shares).unwrap();
         let mode = fs::metadata(&server.dir).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+        // As the engine does: Samba's RPC server for the run, if there is one.
+        let rpc = server.start_rpc().unwrap();
+        eprintln!(
+            "RPC server: {}",
+            tools
+                .rpc
+                .as_ref()
+                .map_or("none".into(), |r| r.dcerpcd.display().to_string())
+        );
 
         // Stand in for QEMU: each connection gets its own smbd.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -427,5 +588,42 @@ mod tests {
         assert!(!shares[1].path.join("nope.txt").exists());
         let (ok, _) = client("Home", "wrong-password", "ls");
         assert!(!ok);
+
+        // Listing the shares, as Explorer does for \\10.0.2.4: an RPC call.
+        let out = Command::new(smbclient)
+            .args(["-L", "//127.0.0.1", "-p", &port.to_string()])
+            .arg("-U")
+            .arg(format!("{}%{}", server.user, server.password))
+            .args(["-m", "SMB3", "--client-protection=sign"])
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let logs = || {
+            format!(
+                "{}\n{}",
+                fs::read_to_string(server.dir.join("smbd.log")).unwrap_or_default(),
+                fs::read_to_string(server.dir.join("dcerpcd.stderr")).unwrap_or_default()
+            )
+        };
+        if tools.rpc.is_some() {
+            assert!(out.status.success(), "{text}\n{}", logs());
+            assert!(
+                text.contains("Home") && text.contains("Old Stuff"),
+                "{text}"
+            );
+        } else {
+            eprintln!("not checking the share list: no samba-dcerpcd\n{text}");
+        }
+        drop(rpc);
+        assert!(
+            !server.dir.join("ncalrpc/np/srvsvc").exists()
+                || std::os::unix::net::UnixStream::connect(server.dir.join("ncalrpc/np/srvsvc"))
+                    .is_err(),
+            "samba-dcerpcd still running"
+        );
     }
 }

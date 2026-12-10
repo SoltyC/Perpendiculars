@@ -131,12 +131,21 @@ fn host_clipboard() -> Option<Box<dyn perp_clipboard::LocalClipboard + Send>> {
     None
 }
 
+/// The file server for a run.
+struct FileSharing {
+    server: perp_qemu::smb::SmbServer,
+    offer: agent::SharedFolders,
+    /// Samba's RPC server, which lets Windows list the shares; stopped when
+    /// dropped, at the end of the run.
+    _rpc: Option<perp_qemu::smb::RpcDaemon>,
+}
+
 /// Sets up the file server for the VM's shared folders, if it has any and
 /// Samba is installed. Problems are logged; the VM starts without them.
 fn prepare_shared_folders(
     bundle: &VmBundle,
     runtime: &perp_vm::RuntimePaths,
-) -> Option<(perp_qemu::smb::SmbServer, agent::SharedFolders)> {
+) -> Option<FileSharing> {
     use perp_qemu::smb;
     let folders = &bundle.config().sharing.folders;
     if folders.is_empty() {
@@ -192,7 +201,20 @@ fn prepare_shared_folders(
                     })
                     .collect(),
             };
-            Some((server, offer))
+            // Without it the shares still open by name; only browsing
+            // \\10.0.2.4 in Explorer needs it.
+            let rpc = match server.start_rpc() {
+                Ok(rpc) => rpc,
+                Err(e) => {
+                    log(format!("Windows will not be able to list the shares: {e}"));
+                    None
+                }
+            };
+            Some(FileSharing {
+                server,
+                offer,
+                _rpc: rpc,
+            })
         }
         Err(e) => {
             log(format!("shared folders are off: {e}"));
@@ -225,7 +247,7 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
     let options = perp_qemu::LaunchOptions {
         guestfwd: shared_folders
             .iter()
-            .map(|(server, _)| server.guestfwd())
+            .map(|sharing| sharing.server.guestfwd())
             .collect(),
     };
     let vm = QemuVm::launch(bundle, &tools, &platform, runtime, &options)?;
@@ -245,7 +267,7 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
         log_string,
         agent::AgentOptions {
             clipboard: host_clipboard(),
-            shared_folders: shared_folders.map(|(_, offer)| offer),
+            shared_folders: shared_folders.as_ref().map(|sharing| sharing.offer.clone()),
         },
     ));
     let shared = Arc::new(Mutex::new(Shared {

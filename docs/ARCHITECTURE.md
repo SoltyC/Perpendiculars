@@ -321,6 +321,9 @@ setup disc and is installed by the first-logon script
     connection to `10.0.2.4:445` inside the VM, serves the folders. It runs as
     the Mac user with a per-start account and mandatory signing. `perp-agent`
     maps the folders as drives ("Mac Home") with the logon the engine sends.
+    The engine also runs Samba's RPC server (`samba-dcerpcd` with the
+    `rpcd_*` services, loopback only) for the run, so Explorer can list the
+    shares at `\\10.0.2.4`.
   - v2: virtio-fs in the native engine (a macOS FUSE-protocol server in Rust),
     using the upstream virtio-fs Windows driver with WinFsp. Much faster.
   - WinFsp is GPLv3 with an exception for open-source software, which a

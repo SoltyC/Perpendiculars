@@ -233,9 +233,19 @@ fn create_start_control_stop_delete() {
     assert!(text.contains("is running"), "{text}");
     assert!(text.contains("First boot"), "{text}");
     let logs = env.ok(&["logs", "Test VM", "--lines", "200"], None);
-    if perp_qemu::smb::SmbTools::discover().is_some() {
+    let samba = perp_qemu::smb::SmbTools::discover();
+    if let Some(tools) = &samba {
         assert!(logs.contains("sharing Mac Docs"), "{logs}");
         assert!(logs.contains("guestfwd=tcp:10.0.2.4:445-cmd:"), "{logs}");
+        // Samba's RPC server runs for the share lists.
+        if tools.rpc.is_some() {
+            let pipe = std::fs::read_dir(&env.runtime)
+                .unwrap()
+                .map(|e| e.unwrap().path().join("smb/ncalrpc/np/srvsvc"))
+                .find(|p| p.exists());
+            assert!(pipe.is_some(), "no share-listing pipe\n{logs}");
+            assert!(!logs.contains("list the shares"), "{logs}");
+        }
     } else {
         assert!(logs.contains("brew install samba"), "{logs}");
     }
@@ -361,6 +371,19 @@ fn create_start_control_stop_delete() {
             .contains("Test VM: stopped")
     );
     assert!(!fb.exists(), "the screen file outlived the VM");
+    if samba.is_some_and(|t| t.rpc.is_some()) {
+        // samba-dcerpcd and its services stopped with the VM.
+        let left = Command::new("pgrep")
+            .arg("-f")
+            .arg(env.runtime.to_str().unwrap())
+            .output()
+            .unwrap();
+        assert!(
+            left.stdout.is_empty(),
+            "still running: {}",
+            String::from_utf8_lossy(&left.stdout)
+        );
+    }
     let logs = env.ok(&["logs", "Test VM"], None);
     assert!(logs.contains("display: connected"), "{logs}");
     assert!(

@@ -9,6 +9,7 @@ Copies the programs the engine runs and every library they load (except
 macOS's own) into OUT_DIR:
 
     bin/qemu-system-aarch64  bin/swtpm  bin/smbd  bin/pdbedit
+    bin/samba-dcerpcd  bin/rpcd_*   (Samba's RPC server, for share lists)
     lib/*.dylib              share/qemu/ (QEMU's data, without firmware)
     SOURCES.txt              each Homebrew package, version and licence
     licenses/<package>/      the licence files each package ships
@@ -40,6 +41,11 @@ PROGRAMS = {
     "smbd": ("samba", ["sbin/samba-dot-org-smbd", "sbin/smbd"]),
     "pdbedit": ("samba", ["bin/pdbedit", "bin/samba-dot-org-pdbedit"]),
 }
+# Samba's RPC server and the services the engine starts in it, so Windows
+# can list the shares. The engine finds them beside smbd.
+for _name in ("samba-dcerpcd", "rpcd_classic", "rpcd_epmapper", "rpcd_lsad", "rpcd_winreg"):
+    PROGRAMS[_name] = ("samba", [f"opt/samba/{d}/{_name}" for d in
+                                 ("libexec/samba", "libexec", "sbin", "bin")])
 SYSTEM = ("/usr/lib/", "/System/")
 HYPERVISOR = {"com.apple.security.hypervisor": True}
 

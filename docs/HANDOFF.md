@@ -173,13 +173,19 @@ run on real Apple hardware yet. Everything so far is verified on Linux
     with the secrets). Every CI run makes `Perpendiculars-<version>.dmg`;
     a `v*` tag makes a draft GitHub release with it, the preview, the
     third-party sources and SHA256SUMS.
+12. Share lists: the engine starts Samba's RPC server itself
+    (`samba-dcerpcd` with `rpcd_classic`, `rpcd_epmapper`, `rpcd_lsad`,
+    `rpcd_winreg`; `rpc start on demand helpers = no`) for each run with
+    shared folders, so Explorer can list `\\10.0.2.4`. Its TCP listeners
+    are on 127.0.0.1 only (`interfaces`/`bind interfaces only`); binding
+    every interface also hung where IPv6 is unavailable. The bundle carries
+    the programs in `qemu/bin/`; the smb test lists the shares with
+    `smbclient -L` (CI fails if it can't). If it fails to start, the log
+    says so and named shares still work.
 
 ## Next steps, in order
 
-1. Bundling follow-ups: Samba starts `samba-dcerpcd` from its compiled-in
-   libexec path, which isn't bundled, so browsing `\\10.0.2.4` in Explorer
-   may not list shares (mapping a named share works). Later, pin our own
-   builds instead of whatever Homebrew has that day. The Rust crates'
+1. Bundling follow-ups: pin our own builds instead of whatever Homebrew has that day. The Rust crates'
    licence texts (MIT and Apache need their notices) are only listed, not
    included: generate them with cargo-about.
 2. Display follow-ups: try the screen window on the M4 (keyboard

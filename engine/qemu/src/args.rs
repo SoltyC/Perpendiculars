@@ -40,7 +40,12 @@ pub struct LaunchSpec<'a> {
     /// Waits for a saved state instead of booting (`-incoming defer`); see
     /// [`crate::QemuVm::restore`].
     pub incoming: bool,
+    /// QEMU's (major, minor) version, when known.
+    pub qemu_version: Option<(u32, u32)>,
 }
+
+/// QEMU 11.1 gave `tpm-tis-device` a PPI region (and its `ppi` option).
+const TPM_PPI_SINCE: (u32, u32) = (11, 1);
 
 /// Escapes a value for a QEMU `key=value,...` option (commas are doubled).
 pub fn esc(value: &str) -> String {
@@ -98,8 +103,11 @@ pub fn build(spec: &LaunchSpec<'_>) -> Vec<String> {
         push(&["-tpmdev", "emulator,id=tpm0,chardev=tpmchr"]);
         // No PPI: its 1 KiB RAM region isn't page aligned, and QEMU 11's HVF
         // aborts unmapping it (HV_BAD_ARGUMENT). Windows only loses asking
-        // the firmware to clear the TPM at the next boot.
-        push(&["-device", "tpm-tis-device,tpmdev=tpm0,ppi=off"]);
+        // the firmware to clear the TPM at the next boot. Older QEMU has
+        // neither the region nor the option.
+        let has_ppi = spec.qemu_version.is_some_and(|v| v >= TPM_PPI_SINCE);
+        let ppi = if has_ppi { ",ppi=off" } else { "" };
+        push(&["-device", &format!("tpm-tis-device,tpmdev=tpm0{ppi}")]);
     }
 
     // Boot disk.
@@ -310,6 +318,7 @@ mod tests {
             platform: &platform,
             guestfwd,
             incoming: false,
+            qemu_version: Some((11, 1)),
         })
     }
 
@@ -501,6 +510,45 @@ mod tests {
         let devices = values(&both, "-device");
         assert_eq!(devices[devices.len() - 2], virtio_gpu_device(&cfg.display));
         assert_eq!(*devices.last().unwrap(), VIRTIO_PREP_DEVICE);
+    }
+
+    #[test]
+    fn tpm_has_no_ppi_region_from_qemu_11_1() {
+        // QEMU 11.1 added the region (and its option); older QEMU knows
+        // neither and refuses `ppi=off`.
+        let cfg = config();
+        let runtime = RuntimePaths::under("/tmp/perp/abc".into());
+        let platform = platform();
+        let tpm_device = |qemu_version| {
+            let args = build(&LaunchSpec {
+                config: &cfg,
+                disk: "/d.img".into(),
+                nvram: "/n.fd".into(),
+                firmware_code: "/c.fd".into(),
+                media: vec![],
+                runtime: &runtime,
+                serial_log: "/s.log".into(),
+                platform: &platform,
+                guestfwd: vec![],
+                incoming: false,
+                qemu_version,
+            });
+            values(&args, "-device")
+                .into_iter()
+                .find(|d| d.starts_with("tpm-tis-device"))
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            tpm_device(Some((11, 1))),
+            "tpm-tis-device,tpmdev=tpm0,ppi=off"
+        );
+        assert_eq!(
+            tpm_device(Some((12, 0))),
+            "tpm-tis-device,tpmdev=tpm0,ppi=off"
+        );
+        assert_eq!(tpm_device(Some((10, 2))), "tpm-tis-device,tpmdev=tpm0");
+        assert_eq!(tpm_device(None), "tpm-tis-device,tpmdev=tpm0");
     }
 
     #[test]

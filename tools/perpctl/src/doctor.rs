@@ -7,6 +7,7 @@
 use std::path::Path;
 use std::process::Command;
 
+use perp_qemu::tools::qemu_version;
 use perp_vm::size::{GIB, format_size};
 use perp_vm::{HostInfo, paths};
 use serde::Serialize;
@@ -281,20 +282,6 @@ fn new_enough(version: (u32, u32)) -> bool {
     version >= MIN_QEMU
 }
 
-/// `QEMU emulator version 9.2.0` → (9, 2).
-pub fn parse_qemu_version(text: &str) -> Option<(u32, u32)> {
-    let rest = text.split("version ").nth(1)?;
-    let mut parts = rest.split(|c: char| !c.is_ascii_digit());
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    Some((major, minor))
-}
-
-fn qemu_version(qemu: &Path) -> Option<(u32, u32)> {
-    let out = Command::new(qemu).arg("--version").output().ok()?;
-    parse_qemu_version(&String::from_utf8_lossy(&out.stdout))
-}
-
 fn macos_version() -> Option<(u32, u32)> {
     let out = Command::new("sw_vers")
         .arg("-productVersion")
@@ -383,20 +370,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_qemu_versions() {
-        assert_eq!(
-            parse_qemu_version("QEMU emulator version 9.2.0\nCopyright (c) 2003-2024"),
-            Some((9, 2))
-        );
-        assert_eq!(
-            parse_qemu_version("QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1)"),
-            Some((8, 2))
-        );
-        assert_eq!(
-            parse_qemu_version("QEMU emulator version 10.1.0"),
-            Some((10, 1))
-        );
-        assert_eq!(parse_qemu_version("nonsense"), None);
+    fn knows_which_qemu_is_new_enough() {
         assert!(new_enough((9, 2)) && new_enough((10, 0)) && new_enough((8, 2)));
         assert!(!new_enough((8, 1)) && !new_enough((7, 9)));
     }

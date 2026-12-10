@@ -147,6 +147,7 @@ impl QemuVm {
             platform,
             guestfwd: options.guestfwd.clone(),
             incoming: options.incoming,
+            qemu_version: crate::tools::qemu_version(&tools.qemu),
         };
         let qemu_args = args::build(&spec);
         let qemu_log = logs.join("qemu.log");

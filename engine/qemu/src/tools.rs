@@ -78,6 +78,24 @@ fn find_program(env: &str, name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// `QEMU emulator version 9.2.0` → (9, 2).
+pub fn parse_qemu_version(text: &str) -> Option<(u32, u32)> {
+    let rest = text.split("version ").nth(1)?;
+    let mut parts = rest.split(|c: char| !c.is_ascii_digit());
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((major, minor))
+}
+
+/// The (major, minor) version `qemu --version` reports.
+pub fn qemu_version(qemu: &Path) -> Option<(u32, u32)> {
+    let out = std::process::Command::new(qemu)
+        .arg("--version")
+        .output()
+        .ok()?;
+    parse_qemu_version(&String::from_utf8_lossy(&out.stdout))
+}
+
 /// A program Perpendiculars brings itself (QEMU, swtpm, Samba, built by
 /// `tools/bundle/bundle-macos-tools.py`).
 pub fn bundled(name: &str) -> Option<PathBuf> {
@@ -211,6 +229,23 @@ fn find_firmware(qemu: &Path) -> Option<Firmware> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_qemu_versions() {
+        assert_eq!(
+            parse_qemu_version("QEMU emulator version 9.2.0\nCopyright (c) 2003-2024"),
+            Some((9, 2))
+        );
+        assert_eq!(
+            parse_qemu_version("QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1)"),
+            Some((8, 2))
+        );
+        assert_eq!(
+            parse_qemu_version("QEMU emulator version 10.1.0"),
+            Some((10, 1))
+        );
+        assert_eq!(parse_qemu_version("nonsense"), None);
+    }
+
     use super::*;
 
     #[test]

@@ -247,7 +247,7 @@ impl Drop for MountedIso {
 }
 
 /// Minimal temporary directory (avoids a runtime dependency on `tempfile`).
-mod tempfile_dir {
+pub(crate) mod tempfile_dir {
     use std::path::{Path, PathBuf};
 
     pub struct TempDir(PathBuf);

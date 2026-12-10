@@ -46,6 +46,82 @@ pub fn list_files(iso: &Path) -> Result<Vec<String>, DriverError> {
     }
 }
 
+/// Reads one file from the image; `path` as [`list_files`] gives it.
+pub fn read_file(iso: &Path, path: &str) -> Result<Vec<u8>, DriverError> {
+    if cfg!(target_os = "macos") {
+        let mount = crate::drivers::MountedIso::attach(iso)?;
+        let file = mount.path().join(path.trim_start_matches('/'));
+        std::fs::read(&file).map_err(|source| DriverError::Io {
+            context: format!("reading {path} in the image"),
+            source,
+        })
+    } else if which("xorriso").is_some() {
+        let tmp =
+            crate::drivers::tempfile_dir::TempDir::new().map_err(|source| DriverError::Io {
+                context: "creating a temporary folder".into(),
+                source,
+            })?;
+        let target = tmp.path().join("file");
+        let out = Command::new("xorriso")
+            .args(["-osirrox", "on", "-indev"])
+            .arg(iso)
+            .args(["-extract", path])
+            .arg(&target)
+            .output()
+            .map_err(|source| DriverError::Io {
+                context: "running xorriso".into(),
+                source,
+            })?;
+        if !out.status.success() {
+            return Err(DriverError::Tool {
+                tool: "xorriso",
+                detail: String::from_utf8_lossy(&out.stderr).into(),
+            });
+        }
+        let bytes = std::fs::read(&target).map_err(|source| DriverError::Io {
+            context: format!("reading {path} from the image"),
+            source,
+        });
+        let _ = std::fs::remove_file(&target); // the folder goes on drop
+        bytes
+    } else {
+        Err(DriverError::NoIsoTool)
+    }
+}
+
+/// The display languages a Windows installer carries, from its
+/// `sources/lang.ini`, as tags like `en-US`.
+pub fn ui_languages(lang_ini: &str) -> Vec<String> {
+    let mut in_section = false;
+    let mut out = Vec::new();
+    for line in lang_ini.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_section = line.eq_ignore_ascii_case("[Available UI Languages]");
+        } else if in_section && let Some((tag, _)) = line.split_once('=') {
+            out.push(normalize_tag(tag.trim()));
+        }
+    }
+    out
+}
+
+/// `zh-hans-cn` → `zh-Hans-CN`.
+fn normalize_tag(tag: &str) -> String {
+    tag.split('-')
+        .enumerate()
+        .map(|(i, part)| match (i, part.len()) {
+            (0, _) => part.to_ascii_lowercase(),
+            (_, 2) => part.to_ascii_uppercase(),
+            (_, 4) => {
+                let mut p = part.to_ascii_lowercase();
+                p[..1].make_ascii_uppercase();
+                p
+            }
+            _ => part.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
 fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -110,6 +186,17 @@ mod tests {
             classify_windows_iso(&v(&["/readme.txt"])),
             WindowsIsoKind::Unknown
         );
+    }
+
+    #[test]
+    fn reads_ui_languages_from_lang_ini() {
+        // As on Microsoft's English (United States) ARM64 ISO; sources/ also
+        // has ca-es, eu-es, ... folders that are not display languages.
+        let ini = "\r\n[Available UI Languages]\r\nen-us = 3\r\n\r\n[Fallback Languages]\r\nen-us = en-us\r\n";
+        assert_eq!(ui_languages(ini), ["en-US"]);
+        let multi = "[Available UI Languages]\nfr-fr = 3\nzh-hans-cn = 2\n";
+        assert_eq!(ui_languages(multi), ["fr-FR", "zh-Hans-CN"]);
+        assert!(ui_languages("").is_empty());
     }
 
     #[test]

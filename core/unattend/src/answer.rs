@@ -134,6 +134,20 @@ impl Locale {
     }
 }
 
+/// Picks Windows' display language from those the installer carries:
+/// `wanted` itself, else one with the same language (en-AU → en-GB or
+/// en-US), else the installer's first. Setup asks for the language when
+/// the answer file names one the installer lacks.
+pub fn display_language(wanted: &str, available: &[String]) -> Option<String> {
+    let primary = |t: &str| t.split('-').next().unwrap_or("").to_ascii_lowercase();
+    available
+        .iter()
+        .find(|a| a.eq_ignore_ascii_case(wanted))
+        .or_else(|| available.iter().find(|a| primary(a) == primary(wanted)))
+        .or_else(|| available.first())
+        .cloned()
+}
+
 impl Default for Locale {
     fn default() -> Self {
         Self::uniform("en-US")
@@ -490,6 +504,32 @@ fn validate_locale(tag: &str) -> Result<(), AnswerError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn display_language_comes_from_the_installer() {
+        let en_us = vec!["en-US".to_string()];
+        // Windows has no en-AU display language; the ISO's English is used.
+        assert_eq!(display_language("en-AU", &en_us).as_deref(), Some("en-US"));
+        assert_eq!(display_language("en-us", &en_us).as_deref(), Some("en-US"));
+        let several = vec![
+            "fr-FR".to_string(),
+            "en-GB".to_string(),
+            "en-US".to_string(),
+        ];
+        assert_eq!(
+            display_language("en-US", &several).as_deref(),
+            Some("en-US")
+        );
+        assert_eq!(
+            display_language("en-AU", &several).as_deref(),
+            Some("en-GB")
+        );
+        assert_eq!(
+            display_language("de-DE", &several).as_deref(),
+            Some("fr-FR")
+        );
+        assert_eq!(display_language("en-AU", &[]), None);
+    }
+
     use super::*;
     use quick_xml::Reader;
     use quick_xml::events::Event;

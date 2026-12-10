@@ -579,9 +579,11 @@ fn create(a: CreateArgs) -> Result<()> {
 
     let iso_path =
         std::fs::canonicalize(&a.iso).with_context(|| format!("reading {}", a.iso.display()))?;
+    let mut iso_languages = Vec::new();
     if !a.skip_iso_check {
         let files = iso::list_files(&iso_path)
             .with_context(|| format!("reading {}", iso_path.display()))?;
+        iso_languages = installer_languages(&iso_path, &files);
         match iso::classify_windows_iso(&files) {
             WindowsIsoKind::Arm64 => {}
             WindowsIsoKind::X64 => bail!(
@@ -648,6 +650,9 @@ fn create(a: CreateArgs) -> Result<()> {
             .transpose()?;
         let locale_tag = a.locale.clone().unwrap_or_else(default_locale);
         let mut locale = Locale::uniform(&locale_tag);
+        if let Some(lang) = answer::display_language(&locale_tag, &iso_languages) {
+            locale.ui_language = lang;
+        }
         if let Some(k) = &a.keyboard {
             locale.input_locale = k.clone();
         }
@@ -742,6 +747,10 @@ fn create(a: CreateArgs) -> Result<()> {
                 u.edition.image_name(),
                 u.account.name
             );
+            println!(
+                "  language: Windows in {}, formats {}, keyboard {}",
+                u.locale.ui_language, u.locale.user_locale, u.locale.input_locale
+            );
             if u.product_key.is_none() {
                 println!(
                     "  no product key: activate later in Windows Settings > System > Activation"
@@ -830,6 +839,23 @@ fn default_user_name() -> String {
         user
     } else {
         "WindowsUser".into()
+    }
+}
+
+/// The display languages on a Windows installer (empty if it doesn't say).
+fn installer_languages(iso_path: &Path, files: &[String]) -> Vec<String> {
+    let Some(lang_ini) = files
+        .iter()
+        .find(|f| f.eq_ignore_ascii_case("/sources/lang.ini"))
+    else {
+        return Vec::new();
+    };
+    match iso::read_file(iso_path, lang_ini) {
+        Ok(bytes) => iso::ui_languages(&String::from_utf8_lossy(&bytes)),
+        Err(e) => {
+            eprintln!("note: could not read the installer's languages ({e})");
+            Vec::new()
+        }
     }
 }
 

@@ -193,6 +193,8 @@ def main():
 
     # Walk the libraries.
     copied = {}   # library file name -> destination
+    # Where libraries may come from: Homebrew and our own builds' prefixes.
+    allowed = [os.path.realpath(p) for p in [prefix, *own.values()]]
     fixups = []   # (destination, source, [(old dep, new dep)], is_program)
     seen_src = {}
     while todo:
@@ -209,6 +211,10 @@ def main():
             real = resolve(dep, src, exe, rpaths)
             if real is None:
                 sys.exit(f"{src}: cannot find {dep} (rpaths {rpaths})")
+            if not any(real == a or real.startswith(a + "/") for a in allowed):
+                # E.g. a build folder: present on the machine that built it,
+                # gone once the build comes from CI's cache.
+                sys.exit(f"{src}: {dep} is {real}, outside Homebrew and our own builds")
             name = os.path.basename(dep)
             if name in copied and seen_src[name] != real:
                 sys.exit(f"two different libraries named {name}: {seen_src[name]} and {real}")

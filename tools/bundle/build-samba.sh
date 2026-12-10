@@ -125,6 +125,45 @@ mkdir -p "$prefix"
 make -C "$src" -j "$jobs"
 make -C "$src" install
 
+if [ "$(uname -s)" = Darwin ]; then
+    # Waf's install relinks the programs against the installed libraries,
+    # but not every one: rpcd_winreg kept a library's path in the build
+    # folder. Point such references at the installed copy so the prefix
+    # stands on its own (CI caches it without the build folder), sign again
+    # (changing load commands breaks the signature), and check none remain.
+    macho() {
+        find "$prefix" -type f \( -perm -u+x -o -name '*.dylib' \) | while read -r f; do
+            file -b "$f" | grep Mach-O >/dev/null && echo "$f" || true
+        done
+    }
+    macho | while read -r f; do
+        changed=
+        id="$(otool -D "$f" | tail -n +2)"
+        case "$id" in
+        "$work"/*) install_name_tool -id "$f" "$f"; changed=1 ;;
+        esac
+        for dep in $(otool -L "$f" | awk -v id="$id" 'NR > 1 && $1 != id { print $1 }' | grep -F "$work/" || true); do
+            installed="$(find "$prefix/lib" -name "$(basename "$dep")" -print -quit)"
+            if [ -z "$installed" ]; then
+                echo "$f: $dep was not installed" >&2
+                exit 1
+            fi
+            install_name_tool -change "$dep" "$installed" "$f"
+            changed=1
+        done
+        if [ -n "$changed" ]; then
+            echo "relinked $f"
+            codesign --force --sign - "$f"
+        fi
+    done
+    leftover="$(macho | while read -r f; do otool -l "$f" | grep -F "$work/" >/dev/null && echo "$f" || true; done)"
+    if [ -n "$leftover" ]; then
+        echo "still pointing into $work:" >&2
+        echo "$leftover" >&2
+        exit 1
+    fi
+fi
+
 # The licences, for the app's notices and the bundle.
 mkdir -p "$prefix/licenses"
 cp "$src/COPYING" "$prefix/licenses/"

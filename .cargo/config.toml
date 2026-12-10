@@ -1,0 +1,4 @@
+# The guest tools run on a freshly installed Windows, which has no Visual C++
+# runtime (VCRUNTIME140.dll): link the C runtime into the .exe files instead.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -375,6 +375,18 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
             sh.vm.send_key(&qcode).map_err(err)?;
             Ok(Value::Null)
         }
+        Request::Screenshot { path } => {
+            if !Path::new(&path).is_absolute() {
+                return Err(ApiError::new(
+                    "invalid",
+                    "the screenshot path must be absolute",
+                ));
+            }
+            let format = sh.vm.screenshot(Path::new(&path)).map_err(err)?;
+            to_value(perp_engine_api::Screenshot {
+                format: format.into(),
+            })
+        }
     }
 }
 

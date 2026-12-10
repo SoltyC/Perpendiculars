@@ -212,6 +212,19 @@ fn create_start_control_stop_delete() {
     );
     env.ok(&["resume", "Test VM"], None);
     assert!(env.ok(&["list"], None).contains("running"));
+    // A picture of the firmware's screen.
+    let shot = base.join("screen.png");
+    let text = env.ok(
+        &["screenshot", "Test VM", "-o", shot.to_str().unwrap()],
+        None,
+    );
+    assert!(text.contains("Saved"), "{text}");
+    let png = std::fs::read(&shot).unwrap();
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "not a PNG");
+    // Width and height from the IHDR chunk.
+    let width = u32::from_be_bytes(png[16..20].try_into().unwrap());
+    let height = u32::from_be_bytes(png[20..24].try_into().unwrap());
+    assert!(width >= 640 && height >= 480, "{width}x{height}");
     // Settings can't change while running.
     assert!(
         !env.perpctl(&["set", "Test VM", "--cpus", "1"], None)

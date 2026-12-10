@@ -60,8 +60,8 @@ Perpendiculars: it gives clean shutdown and restart, keeps the clock right
 after the Mac sleeps, and reports the Windows version. CI builds it; see
 [guest/windows/service](guest/windows/service/README.md) to get it.
 
-Windows installs without questions and logs in once by itself. Afterwards,
-detach the installer discs (this also deletes the setup disc, which holds
+Windows installs without questions and logs in once by itself. Without
+`--guest-tools`, detach the installer discs afterwards (this also deletes the setup disc, which holds
 your password in reversible form):
 
 ```bash
@@ -69,7 +69,9 @@ your password in reversible form):
 ```
 
 `perpctl --help` lists the other commands (`status`, `list`, `pause`,
-`resume`, `restart`, `set`, `logs`, `delete`, ...).
+`resume`, `restart`, `screenshot`, `set`, `logs`, `delete`, ...). With the
+guest tools installed, the setup discs are removed by themselves the first
+time you stop the VM after Windows is installed.
 
 ## Documents
 

@@ -69,6 +69,13 @@ enum Cmd {
     Set(SetArgs),
     /// After Windows is installed: detach the installer discs and delete the setup disc.
     FinishSetup { name: String },
+    /// Save a picture of a running VM's screen (PNG).
+    Screenshot {
+        name: String,
+        /// Where to save it (default: "<name> <time>.png" in this folder).
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
     /// Show the end of a VM's logs.
     Logs {
         name: String,
@@ -187,6 +194,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Status { name: None } | Cmd::List => list(),
         Cmd::Set(args) => set(args),
         Cmd::FinishSetup { name } => finish_setup(&name),
+        Cmd::Screenshot { name, output } => screenshot(&name, output),
         Cmd::Logs { name, lines } => logs(&name, lines),
         Cmd::Delete { name, yes } => delete(&name, yes),
     }
@@ -588,6 +596,35 @@ fn simple(name: &str, request: Request, done: &str) -> Result<()> {
     let bundle = find(name)?;
     connect(&bundle)?.call(&request)?;
     println!("\"{name}\" {done}");
+    Ok(())
+}
+
+fn screenshot(name: &str, output: Option<PathBuf>) -> Result<()> {
+    let bundle = find(name)?;
+    let mut client = connect(&bundle)?;
+    let path = match output {
+        Some(p) => p,
+        None => {
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs();
+            PathBuf::from(format!("{name} {secs}.png"))
+        }
+    };
+    // The engine writes the file, so it needs the full path.
+    let path = std::env::current_dir()?.join(path);
+    let reply = client.call(&Request::Screenshot {
+        path: path.to_string_lossy().into(),
+    })?;
+    let shot: perp_engine_api::Screenshot = serde_json::from_value(reply)?;
+    let path = if shot.format != "png" && path.extension().is_some_and(|e| e == "png") {
+        let renamed = path.with_extension(&shot.format);
+        std::fs::rename(&path, &renamed)?;
+        renamed
+    } else {
+        path
+    };
+    println!("Saved {}", path.display());
     Ok(())
 }
 

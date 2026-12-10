@@ -51,6 +51,18 @@ pub enum Request {
     Shutdown {
         reboot: bool,
     },
+    /// Saves what the VM's screen shows to `path` (an absolute path the
+    /// engine can write). Returns [`Screenshot`].
+    Screenshot {
+        path: String,
+    },
+}
+
+/// Result of [`Request::Screenshot`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Screenshot {
+    /// "png", or "ppm" when QEMU was built without PNG support.
+    pub format: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

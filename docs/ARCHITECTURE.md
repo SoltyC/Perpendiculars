@@ -189,7 +189,8 @@ It is newline-delimited JSON over a Unix socket at
 
 Implemented today: `hello`, `status` (including what the guest tools
 report), `pause`, `resume`, `shutdown` (clean, through the guest tools, else
-the power button), `power_button`, `reset`, `force_stop`, `send_key`. The full planned surface:
+the power button), `power_button`, `reset`, `force_stop`, `send_key`,
+`screenshot`. The full planned surface:
 
 ```
 create(config) / destroy

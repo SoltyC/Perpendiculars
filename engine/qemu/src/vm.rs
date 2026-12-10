@@ -218,6 +218,26 @@ impl QemuVm {
         Ok(())
     }
 
+    /// Saves the screen to `path`; returns the format written ("png", or
+    /// "ppm" from a QEMU without PNG support).
+    pub fn screenshot(&mut self, path: &Path) -> Result<&'static str, VmError> {
+        let filename = path.to_string_lossy();
+        match self.qmp.execute(
+            "screendump",
+            Some(json!({ "filename": filename, "format": "png" })),
+        ) {
+            Ok(_) => Ok("png"),
+            Err(QmpError::Command { desc, .. })
+                if desc.contains("png") || desc.contains("format") =>
+            {
+                self.qmp
+                    .execute("screendump", Some(json!({ "filename": filename })))?;
+                Ok("ppm")
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
     pub fn next_event(&mut self, timeout: Duration) -> Result<Option<Event>, VmError> {
         Ok(self.qmp.next_event(timeout)?)
     }

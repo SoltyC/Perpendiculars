@@ -23,7 +23,7 @@ use perp_qemu::{Platform, QemuTools, QemuVm};
 use perp_vm::VmBundle;
 use serde_json::Value;
 
-mod agent;
+pub mod agent;
 mod console;
 use agent::AgentLink;
 use console::ConsoleWatcher;

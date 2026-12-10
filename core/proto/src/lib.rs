@@ -573,6 +573,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn channel_handshake_over_a_socket_pair() {
         let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
         let guest = std::thread::spawn(move || {

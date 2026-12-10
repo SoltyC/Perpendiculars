@@ -187,8 +187,9 @@ It is newline-delimited JSON over a Unix socket at
 ← {"id": 1, "result": {"state": "running", "accelerator": "hvf", ...}}
 ```
 
-Implemented today: `hello`, `status`, `pause`, `resume`, `power_button`,
-`reset`, `force_stop`, `send_key`. The full planned surface:
+Implemented today: `hello`, `status` (including what the guest tools
+report), `pause`, `resume`, `shutdown` (clean, through the guest tools, else
+the power button), `power_button`, `reset`, `force_stop`, `send_key`. The full planned surface:
 
 ```
 create(config) / destroy
@@ -280,21 +281,26 @@ Graphics is the hardest part to make feel native, so it is layered:
 ## 7. Windows Guest Tools
 
 Shipped as `PerpendicularsTools.iso` attached at setup and installed silently;
-updated later from the host.
+updated later from the host. Today `perp-service.exe` alone rides on the
+setup disc and is installed by the first-logon script
+([guest/windows/service](../guest/windows/service/README.md)).
 
 - **Drivers**: virtio storage, network, serial, balloon, rng, display, file
   sharing. Third-party drivers are pinned to known versions and kept signed by
   their publishers; our own drivers go through Microsoft attestation signing.
 - **perp-service** (runs as SYSTEM): time sync, graceful shutdown and restart,
   guest tools self-update, shared-folder drive mounting, memory balloon
-  coordination.
+  coordination. It owns the agent port (only one process can open it) and
+  relays for perp-agent. *Built: guest info, time sync, clean shutdown and
+  restart.*
 - **perp-agent** (runs in each user session): clipboard, resolution and DPI
   changes, window tracking for Intersect mode, Start-menu app list and icons,
   launching apps on request, file associations, drag and drop, notification
   forwarding, cursor shape.
-- **Protocol**: length-prefixed messages over the agent channel, encoded with
-  a versioned schema (e.g. protobuf or CBOR), with a handshake that negotiates
-  features so host and guest tools versions can differ.
+- **Protocol**: length-prefixed frames over the agent channel, each a JSON
+  header plus an optional binary payload (clipboard data, cursor pixels),
+  with a handshake that negotiates features so host and guest tools versions
+  can differ; unknown messages are skipped (`core/proto`).
 - **Shared folders**:
   - v1: a WinFsp-based file system in the guest that talks to a file server in
     the host app over the agent channel. Works on both engines.

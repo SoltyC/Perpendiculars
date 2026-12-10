@@ -48,12 +48,17 @@ Arm-based PCs") and, for network and other drivers, `virtio-win.iso` from the
 Fedora virtio-win project (stable release). Then:
 
 ```bash
-./target/release/perpctl create "Windows 11" --iso ~/Downloads/Win11_ARM64.iso --drivers ~/Downloads/virtio-win.iso
+./target/release/perpctl create "Windows 11" --iso ~/Downloads/Win11_ARM64.iso --drivers ~/Downloads/virtio-win.iso --guest-tools ~/Downloads/perp-service.exe
 ```
 
 ```bash
 ./target/release/perpctl start "Windows 11"
 ```
+
+`--guest-tools` is optional. `perp-service.exe` is the Windows half of
+Perpendiculars: it gives clean shutdown and restart, keeps the clock right
+after the Mac sleeps, and reports the Windows version. CI builds it; see
+[guest/windows/service](guest/windows/service/README.md) to get it.
 
 Windows installs without questions and logs in once by itself. Afterwards,
 detach the installer discs (this also deletes the setup disc, which holds
@@ -64,7 +69,7 @@ your password in reversible form):
 ```
 
 `perpctl --help` lists the other commands (`status`, `list`, `pause`,
-`resume`, `set`, `logs`, `delete`, ...).
+`resume`, `restart`, `set`, `logs`, `delete`, ...).
 
 ## Documents
 

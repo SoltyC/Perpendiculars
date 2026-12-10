@@ -48,20 +48,45 @@ jobs:
           ./tools/perp-probe/build.sh
           ./tools/perp-probe/build/perp-probe
       - run: ./target/release/perpctl info
+      # A tarball keeps the executable bits that artifact zips drop.
+      - run: tar -czf perpctl-macos-arm64.tar.gz -C target/release perpctl perp-engine
       - uses: actions/upload-artifact@v4
         with:
           name: perpctl-macos-arm64
-          path: |
-            target/release/perpctl
-            target/release/perp-engine
+          path: perpctl-macos-arm64.tar.gz
 
   windows-guest:
-    name: Windows ARM64 (guest protocol)
-    runs-on: ubuntu-24.04
+    name: Windows (guest tools)
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-pc-windows-msvc
+          components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --target aarch64-pc-windows-msvc -p perp-proto
+      - run: cargo clippy -p perp-service -p perp-proto --all-targets -- -D warnings
+      - run: cargo test -p perp-service -p perp-proto
+      # The guest tools ship for Windows on ARM, cross-built on x64.
+      - run: cargo build --release -p perp-service --target aarch64-pc-windows-msvc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perp-service-windows-arm64
+          path: target/aarch64-pc-windows-msvc/release/perp-service.exe
+
+  preview:
+    name: Developer preview bundle
+    needs: [macos, windows-guest]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+      - name: Put the guest tools beside perpctl
+        run: |
+          mkdir perpendiculars-preview
+          tar -xzf perpctl-macos-arm64/perpctl-macos-arm64.tar.gz -C perpendiculars-preview
+          cp perp-service-windows-arm64/perp-service.exe perpendiculars-preview/
+          tar -czf perpendiculars-preview.tar.gz perpendiculars-preview
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perpendiculars-preview
+          path: perpendiculars-preview.tar.gz

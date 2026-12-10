@@ -8,6 +8,7 @@ members = [
     "engine/qemu",
     "engine/perp-engine",
     "tools/perpctl",
+    "guest/windows/service",
 ]
 
 [workspace.package]
@@ -24,6 +25,7 @@ perp-unattend = { path = "core/unattend" }
 perp-proto = { path = "core/proto" }
 perp-engine-api = { path = "engine/api" }
 perp-qemu = { path = "engine/qemu" }
+perp-service = { path = "guest/windows/service" }
 
 anyhow = "1"
 base64 = "0.22"

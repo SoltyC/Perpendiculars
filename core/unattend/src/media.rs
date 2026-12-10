@@ -9,7 +9,7 @@
 //! ├─ $WinPeDriver$/<Driver>/ loaded by Windows Setup from any drive
 //! ├─ perp/setup.cmd          run once at first logon
 //! ├─ perp/README.txt
-//! └─ PerpendicularsTools.msi guest tools (when available)
+//! └─ perp/perp-service.exe     guest tools (when available)
 //! ```
 
 use std::io;
@@ -20,6 +20,38 @@ use crate::drivers::{self, DriverError};
 
 pub const VOLUME_NAME: &str = "PERPSETUP";
 pub const DRIVER_FOLDER: &str = "$WinPeDriver$";
+pub const GUEST_TOOLS_FILE: &str = "perp-service.exe";
+
+/// What a Windows executable was built for, from its PE header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeMachine {
+    Arm64,
+    X64,
+    X86,
+    Other(u16),
+}
+
+/// Reads the machine type of a Windows `.exe`; `None` if it isn't one.
+pub fn pe_machine(path: &Path) -> io::Result<Option<PeMachine>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path)?;
+    let mut dos = [0u8; 64];
+    if f.read_exact(&mut dos).is_err() || &dos[..2] != b"MZ" {
+        return Ok(None);
+    }
+    let pe_offset = u32::from_le_bytes([dos[60], dos[61], dos[62], dos[63]]);
+    let mut header = [0u8; 6];
+    f.seek(SeekFrom::Start(u64::from(pe_offset)))?;
+    if f.read_exact(&mut header).is_err() || &header[..4] != b"PE\0\0" {
+        return Ok(None);
+    }
+    Ok(Some(match u16::from_le_bytes([header[4], header[5]]) {
+        0xAA64 => PeMachine::Arm64,
+        0x8664 => PeMachine::X64,
+        0x014C => PeMachine::X86,
+        other => PeMachine::Other(other),
+    }))
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum MediaError {
@@ -55,8 +87,12 @@ rem The Mac decides when the VM sleeps.
 powercfg /change standby-timeout-ac 0 >> "%LOG%" 2>&1
 powercfg /change monitor-timeout-ac 0 >> "%LOG%" 2>&1
 
-rem Guest tools, when the setup disc carries them.
-if exist "%DISC%\PerpendicularsTools.msi" msiexec /i "%DISC%\PerpendicularsTools.msi" /qn /norestart >> "%LOG%" 2>&1
+rem Guest tools, when the setup disc carries them: copy the agent off the
+rem disc (it is removed after setup) and register the PerpService service.
+set "TOOLS=%ProgramFiles%\Perpendiculars"
+if exist "%DISC%\perp\perp-service.exe" mkdir "%TOOLS%" >> "%LOG%" 2>&1
+if exist "%DISC%\perp\perp-service.exe" copy /y "%DISC%\perp\perp-service.exe" "%TOOLS%\perp-service.exe" >> "%LOG%" 2>&1
+if exist "%TOOLS%\perp-service.exe" "%TOOLS%\perp-service.exe" install >> "%LOG%" 2>&1
 
 echo [%date% %time%] Perpendiculars setup finished >> "%LOG%"
 endlocal
@@ -76,8 +112,8 @@ pub struct SetupMediaContents<'a> {
     pub answer_xml: Option<&'a str>,
     /// A virtio-win ISO to take drivers from.
     pub virtio_win_iso: Option<&'a Path>,
-    /// Guest tools installer, once it exists.
-    pub guest_tools_msi: Option<&'a Path>,
+    /// The guest tools (`perp-service.exe`, Windows on ARM).
+    pub guest_tools_exe: Option<&'a Path>,
 }
 
 /// Lays out the setup disc in `staging` (which must be empty or not exist).
@@ -96,9 +132,9 @@ pub fn stage(
         Some(iso) => drivers::extract_from_iso(iso, &staging.join(DRIVER_FOLDER))?,
         None => drivers::DriverReport::default(),
     };
-    if let Some(msi) = contents.guest_tools_msi {
-        let to = staging.join("PerpendicularsTools.msi");
-        std::fs::copy(msi, &to).map_err(io_ctx(format!("copying {}", msi.display())))?;
+    if let Some(exe) = contents.guest_tools_exe {
+        let to = perp.join(GUEST_TOOLS_FILE);
+        std::fs::copy(exe, &to).map_err(io_ctx(format!("copying {}", exe.display())))?;
     }
     Ok(report)
 }
@@ -167,6 +203,51 @@ fn write(path: &Path, text: &str) -> Result<(), MediaError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A minimal PE header for `machine`.
+    fn fake_exe(dir: &Path, name: &str, machine: u16) -> std::path::PathBuf {
+        let mut bytes = vec![0u8; 0x80 + 6];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[60..64].copy_from_slice(&0x80u32.to_le_bytes());
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x84..0x86].copy_from_slice(&machine.to_le_bytes());
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn reads_pe_machine() {
+        let dir = tempfile::tempdir().unwrap();
+        let arm = fake_exe(dir.path(), "a.exe", 0xAA64);
+        let x64 = fake_exe(dir.path(), "b.exe", 0x8664);
+        let text = dir.path().join("c.exe");
+        std::fs::write(&text, "not a program").unwrap();
+        assert_eq!(pe_machine(&arm).unwrap(), Some(PeMachine::Arm64));
+        assert_eq!(pe_machine(&x64).unwrap(), Some(PeMachine::X64));
+        assert_eq!(pe_machine(&text).unwrap(), None);
+    }
+
+    #[test]
+    fn stages_guest_agent_and_installs_it_at_first_logon() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = fake_exe(dir.path(), "built.exe", 0xAA64);
+        let staging = dir.path().join("stage");
+        stage(
+            &staging,
+            &SetupMediaContents {
+                guest_tools_exe: Some(&exe),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(staging.join("perp").join(GUEST_TOOLS_FILE).is_file());
+        let cmd = std::fs::read_to_string(staging.join("perp/setup.cmd")).unwrap();
+        assert!(
+            cmd.contains(r#""%TOOLS%\perp-service.exe" install"#),
+            "{cmd}"
+        );
+    }
 
     #[test]
     fn stages_layout_with_crlf_script() {

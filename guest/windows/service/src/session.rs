@@ -1,0 +1,582 @@
+// Copyright 2026 The Perpendiculars Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! One conversation with the Mac over the agent port.
+//!
+//! The guest always speaks first: it sends `Hello` as soon as the port is
+//! open, and again every few seconds until the engine answers (the engine
+//! may not be listening yet when Windows opens the port). After the
+//! handshake it sends `GuestInfo`, then whenever that information changes,
+//! and it carries out the engine's requests.
+//!
+//! Nothing here is Windows-specific: the platform is behind [`Guest`], so the
+//! protocol logic is tested on any OS.
+
+use std::io::{self, Read, Write};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use perp_proto::{
+    Decoder, Hello, Incoming, Message, PROTOCOL_VERSION, ProtoError, Role, ShutdownMode, encode,
+    feature, negotiate,
+};
+
+use crate::log;
+
+/// What the guest tools report about Windows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GuestInfo {
+    pub os_name: String,
+    pub os_version: String,
+    pub os_build: String,
+    pub hostname: String,
+    pub ip_addresses: Vec<String>,
+}
+
+impl GuestInfo {
+    fn to_message(&self) -> Message {
+        Message::GuestInfo {
+            os_name: self.os_name.clone(),
+            os_version: self.os_version.clone(),
+            os_build: self.os_build.clone(),
+            hostname: self.hostname.clone(),
+            ip_addresses: self.ip_addresses.clone(),
+        }
+    }
+}
+
+/// The operating system side of the agent.
+pub trait Guest: Send + Sync + 'static {
+    fn info(&self) -> GuestInfo;
+    /// Sets the system clock to `unix_ms` (UTC milliseconds).
+    fn set_time(&self, unix_ms: i64) -> Result<(), String>;
+    /// Starts a clean shutdown or restart and returns at once.
+    fn shutdown(&self, mode: ShutdownMode) -> Result<(), String>;
+}
+
+/// Features the guest tools implement.
+pub const GUEST_FEATURES: &[&str] = &[feature::GUEST_INFO, feature::TIME_SYNC, feature::SHUTDOWN];
+
+pub fn guest_hello() -> Hello {
+    Hello {
+        protocol_version: PROTOCOL_VERSION,
+        role: Role::Guest,
+        software: format!("Perpendiculars Guest Tools {}", env!("CARGO_PKG_VERSION")),
+        features: GUEST_FEATURES.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Timing {
+    /// How long to wait for the engine's `Hello` before saying it again.
+    pub hello_retry: Duration,
+    /// How often to look for changes to [`GuestInfo`].
+    pub info_refresh: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            hello_retry: Duration::from_secs(5),
+            info_refresh: Duration::from_secs(30),
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    /// Features agreed with the engine; `None` until the handshake.
+    features: Option<Vec<String>>,
+    /// Set when the engine said Hello (again): send GuestInfo now.
+    info_due: bool,
+    done: bool,
+}
+
+struct Shared<W> {
+    writer: Mutex<W>,
+    state: Mutex<State>,
+    wake: Condvar,
+}
+
+impl<W: Write> Shared<W> {
+    fn send(&self, message: &Message) -> io::Result<()> {
+        let bytes = encode(message, &[]).map_err(io::Error::other)?;
+        let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        w.write_all(&bytes)?;
+        w.flush()
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn has(&self, feature: &str) -> bool {
+        self.state()
+            .features
+            .as_ref()
+            .is_some_and(|f| f.iter().any(|x| x == feature))
+    }
+}
+
+/// Talks to the engine until the port closes or an error occurs.
+///
+/// `reader` and `writer` are the two directions of the same port; reads and
+/// writes happen on different threads.
+pub fn run<R, W>(
+    mut reader: R,
+    writer: W,
+    guest: Arc<dyn Guest>,
+    timing: &Timing,
+) -> Result<(), ProtoError>
+where
+    R: Read,
+    W: Write + Send + 'static,
+{
+    let shared = Arc::new(Shared {
+        writer: Mutex::new(writer),
+        state: Mutex::default(),
+        wake: Condvar::new(),
+    });
+    shared.send(&Message::Hello(guest_hello()))?;
+
+    let helper = {
+        let (shared, guest, timing) = (shared.clone(), guest.clone(), timing.clone());
+        std::thread::spawn(move || background(&shared, guest.as_ref(), &timing))
+    };
+
+    let result = read_loop(&mut reader, &shared, guest.as_ref());
+
+    shared.state().done = true;
+    shared.wake.notify_all();
+    let _ = helper.join();
+    result
+}
+
+/// Repeats `Hello` until the engine answers, then keeps `GuestInfo` current.
+fn background<W: Write>(shared: &Shared<W>, guest: &dyn Guest, timing: &Timing) {
+    let mut last_sent: Option<GuestInfo> = None;
+    let mut state = shared.state();
+    loop {
+        if state.done {
+            return;
+        }
+        let Some(features) = state.features.clone() else {
+            let (s, timeout) = shared
+                .wake
+                .wait_timeout(state, timing.hello_retry)
+                .unwrap_or_else(|e| e.into_inner());
+            state = s;
+            if timeout.timed_out() && state.features.is_none() && !state.done {
+                drop(state);
+                if shared.send(&Message::Hello(guest_hello())).is_err() {
+                    return;
+                }
+                state = shared.state();
+            }
+            continue;
+        };
+        if state.info_due {
+            state.info_due = false;
+            last_sent = None;
+        }
+        drop(state);
+
+        if features.iter().any(|f| f == feature::GUEST_INFO) {
+            let info = guest.info();
+            if last_sent.as_ref() != Some(&info) {
+                if shared.send(&info.to_message()).is_err() {
+                    return;
+                }
+                last_sent = Some(info);
+            }
+        }
+
+        state = shared.state();
+        if state.done || state.info_due {
+            continue;
+        }
+        state = shared
+            .wake
+            .wait_timeout(state, timing.info_refresh)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+}
+
+fn read_loop<R: Read, W: Write>(
+    reader: &mut R,
+    shared: &Shared<W>,
+    guest: &dyn Guest,
+) -> Result<(), ProtoError> {
+    let mut decoder = Decoder::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        while let Some(frame) = decoder.next_frame()? {
+            handle(shared, guest, frame.message)?;
+        }
+        let n = reader.read(&mut chunk)?;
+        if n == 0 {
+            return Ok(());
+        }
+        decoder.push(&chunk[..n]);
+    }
+}
+
+fn handle<W: Write>(
+    shared: &Shared<W>,
+    guest: &dyn Guest,
+    message: Incoming,
+) -> Result<(), ProtoError> {
+    let Incoming::Known(message) = message else {
+        return Ok(());
+    };
+    match message {
+        Message::Hello(theirs) => {
+            let agreed = negotiate(&guest_hello(), &theirs)?;
+            log::info(&format!(
+                "connected to {} (features: {})",
+                agreed.peer.software,
+                agreed.features.join(", ")
+            ));
+            let mut state = shared.state();
+            state.features = Some(agreed.features);
+            state.info_due = true;
+            drop(state);
+            shared.wake.notify_all();
+        }
+        Message::Ping { seq } => shared.send(&Message::Pong { seq })?,
+        Message::TimeSync { unix_ms } if shared.has(feature::TIME_SYNC) => {
+            if let Err(e) = guest.set_time(unix_ms) {
+                log::info(&format!("could not set the clock: {e}"));
+            }
+        }
+        Message::Shutdown { mode } if shared.has(feature::SHUTDOWN) => {
+            log::info(&format!("the Mac asked for {mode:?}"));
+            match guest.shutdown(mode) {
+                Ok(()) => shared.send(&Message::ShutdownStarted)?,
+                Err(e) => log::info(&format!("could not start the shutdown: {e}")),
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Sleeps that end early when the agent is told to stop.
+#[derive(Default)]
+pub struct StopSignal {
+    stopped: Mutex<bool>,
+    wake: Condvar,
+}
+
+impl StopSignal {
+    pub fn stop(&self) {
+        *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.wake.notify_all();
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        *self.stopped.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Waits for `d`; returns true if the agent was stopped meanwhile.
+    pub fn sleep(&self, d: Duration) -> bool {
+        let guard = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        let (guard, _) = self
+            .wake
+            .wait_timeout_while(guard, d, |stopped| !*stopped)
+            .unwrap_or_else(|e| e.into_inner());
+        *guard
+    }
+}
+
+/// The agent's main loop: open the port, talk, and reopen it whenever it
+/// closes (Windows restarting the driver, the VM being paused and resumed),
+/// until `stop` is signalled.
+pub fn serve<P, R, W>(
+    stop: &StopSignal,
+    guest: Arc<dyn Guest>,
+    timing: &Timing,
+    mut open: impl FnMut() -> io::Result<P>,
+    split: impl Fn(P) -> io::Result<(R, W)>,
+) where
+    R: Read,
+    W: Write + Send + 'static,
+{
+    let mut last_error = String::new();
+    while !stop.is_stopped() {
+        let halves = open().and_then(&split);
+        match halves {
+            Ok((reader, writer)) => {
+                last_error.clear();
+                match run(reader, writer, guest.clone(), timing) {
+                    Ok(()) => log::info("the port closed"),
+                    Err(e) => log::info(&format!("connection ended: {e}")),
+                }
+                if stop.sleep(Duration::from_secs(1)) {
+                    break;
+                }
+            }
+            Err(e) => {
+                // The port appears once the VirtIO serial driver is loaded;
+                // log each distinct failure once rather than every retry.
+                let text = e.to_string();
+                if text != last_error {
+                    log::info(&format!("waiting for the agent port: {text}"));
+                    last_error = text;
+                }
+                if stop.sleep(Duration::from_secs(2)) {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use perp_proto::Channel;
+    use std::os::unix::net::UnixStream;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct FakeGuest {
+        info: Mutex<GuestInfo>,
+        times: Mutex<Vec<i64>>,
+        shutdowns: Mutex<Vec<ShutdownMode>>,
+        info_calls: AtomicUsize,
+    }
+
+    impl Guest for FakeGuest {
+        fn info(&self) -> GuestInfo {
+            self.info_calls.fetch_add(1, Ordering::SeqCst);
+            self.info.lock().unwrap().clone()
+        }
+        fn set_time(&self, unix_ms: i64) -> Result<(), String> {
+            self.times.lock().unwrap().push(unix_ms);
+            Ok(())
+        }
+        fn shutdown(&self, mode: ShutdownMode) -> Result<(), String> {
+            self.shutdowns.lock().unwrap().push(mode);
+            Ok(())
+        }
+    }
+
+    fn fake() -> Arc<FakeGuest> {
+        let g = FakeGuest::default();
+        *g.info.lock().unwrap() = GuestInfo {
+            os_name: "Windows 11 Pro".into(),
+            os_version: "24H2".into(),
+            os_build: "26100.2605".into(),
+            hostname: "PERP-TEST".into(),
+            ip_addresses: vec!["10.0.2.15".into()],
+        };
+        Arc::new(g)
+    }
+
+    fn host_hello(features: &[&str]) -> Hello {
+        Hello {
+            protocol_version: PROTOCOL_VERSION,
+            role: Role::Host,
+            software: "test engine".into(),
+            features: features.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn fast() -> Timing {
+        Timing {
+            hello_retry: Duration::from_millis(50),
+            info_refresh: Duration::from_millis(50),
+        }
+    }
+
+    fn start(
+        guest: Arc<FakeGuest>,
+    ) -> (
+        Channel<UnixStream>,
+        std::thread::JoinHandle<Result<(), ProtoError>>,
+    ) {
+        let (host, guest_end) = UnixStream::pair().unwrap();
+        host.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let session = std::thread::spawn(move || {
+            let reader = guest_end.try_clone().unwrap();
+            run(reader, guest_end, guest, &fast())
+        });
+        (Channel::new(host), session)
+    }
+
+    fn recv(host: &mut Channel<UnixStream>) -> Message {
+        match host.recv().unwrap().message {
+            Incoming::Known(m) => m,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// Receives until a message other than a repeated Hello arrives.
+    fn recv_skip_hello(host: &mut Channel<UnixStream>) -> Message {
+        loop {
+            match recv(host) {
+                Message::Hello(_) => continue,
+                m => return m,
+            }
+        }
+    }
+
+    #[test]
+    fn speaks_first_and_serves_requests() {
+        let guest = fake();
+        let (mut host, session) = start(guest.clone());
+
+        let Message::Hello(h) = recv(&mut host) else {
+            panic!("the guest must say Hello first")
+        };
+        assert_eq!(h.role, Role::Guest);
+        assert!(h.software.starts_with("Perpendiculars Guest Tools"));
+
+        host.send(&Message::Hello(host_hello(perp_proto::feature::ALL)), &[])
+            .unwrap();
+        match recv_skip_hello(&mut host) {
+            Message::GuestInfo {
+                os_name, hostname, ..
+            } => {
+                assert_eq!(os_name, "Windows 11 Pro");
+                assert_eq!(hostname, "PERP-TEST");
+            }
+            other => panic!("expected GuestInfo, got {other:?}"),
+        }
+
+        host.send(&Message::Ping { seq: 7 }, &[]).unwrap();
+        assert_eq!(recv_skip_hello(&mut host), Message::Pong { seq: 7 });
+
+        host.send(
+            &Message::TimeSync {
+                unix_ms: 1_700_000_000_000,
+            },
+            &[],
+        )
+        .unwrap();
+        host.send(
+            &Message::Shutdown {
+                mode: ShutdownMode::Reboot,
+            },
+            &[],
+        )
+        .unwrap();
+        assert_eq!(recv_skip_hello(&mut host), Message::ShutdownStarted);
+        assert_eq!(*guest.times.lock().unwrap(), vec![1_700_000_000_000]);
+        assert_eq!(*guest.shutdowns.lock().unwrap(), vec![ShutdownMode::Reboot]);
+
+        drop(host);
+        session.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn repeats_hello_until_answered() {
+        let (mut host, session) = start(fake());
+        for _ in 0..3 {
+            assert!(matches!(recv(&mut host), Message::Hello(_)));
+        }
+        drop(host);
+        session.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn sends_guest_info_again_when_it_changes() {
+        let guest = fake();
+        let (mut host, session) = start(guest.clone());
+        recv(&mut host);
+        host.send(&Message::Hello(host_hello(&["guest-info"])), &[])
+            .unwrap();
+        assert!(matches!(
+            recv_skip_hello(&mut host),
+            Message::GuestInfo { .. }
+        ));
+        guest.info.lock().unwrap().ip_addresses = vec!["192.168.64.5".into()];
+        match recv_skip_hello(&mut host) {
+            Message::GuestInfo { ip_addresses, .. } => {
+                assert_eq!(ip_addresses, vec!["192.168.64.5".to_string()])
+            }
+            other => panic!("expected GuestInfo, got {other:?}"),
+        }
+        // Unchanged information is not sent again.
+        let calls = guest.info_calls.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(guest.info_calls.load(Ordering::SeqCst) > calls);
+        host.get_ref()
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        assert!(host.recv().is_err(), "no repeat of unchanged info");
+        drop(host);
+        session.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn ignores_features_the_engine_did_not_offer() {
+        let guest = fake();
+        let (mut host, session) = start(guest.clone());
+        recv(&mut host);
+        host.send(&Message::Hello(host_hello(&["time-sync"])), &[])
+            .unwrap();
+        host.send(
+            &Message::Shutdown {
+                mode: ShutdownMode::PowerOff,
+            },
+            &[],
+        )
+        .unwrap();
+        host.send(&Message::Ping { seq: 1 }, &[]).unwrap();
+        // No GuestInfo (not offered) and no ShutdownStarted: just the Pong.
+        assert_eq!(recv_skip_hello(&mut host), Message::Pong { seq: 1 });
+        assert!(guest.shutdowns.lock().unwrap().is_empty());
+        drop(host);
+        session.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn ends_on_protocol_version_mismatch() {
+        let (mut host, session) = start(fake());
+        recv(&mut host);
+        let mut hello = host_hello(&[]);
+        hello.protocol_version = PROTOCOL_VERSION + 1;
+        host.send(&Message::Hello(hello), &[]).unwrap();
+        assert!(matches!(
+            session.join().unwrap(),
+            Err(ProtoError::VersionMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn serve_reopens_the_port() {
+        let stop = Arc::new(StopSignal::default());
+        let opened = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = {
+            let (stop, opened) = (stop.clone(), opened.clone());
+            std::thread::spawn(move || {
+                serve(
+                    &stop,
+                    fake(),
+                    &fast(),
+                    || {
+                        opened.fetch_add(1, Ordering::SeqCst);
+                        let (host, guest) = UnixStream::pair()?;
+                        tx.send(host).unwrap();
+                        Ok(guest)
+                    },
+                    |s: UnixStream| Ok((s.try_clone()?, s)),
+                )
+            })
+        };
+        // Close the first connection: the agent opens the port again.
+        let first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        drop(first);
+        let second = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut host = Channel::new(second);
+        assert!(matches!(recv(&mut host), Message::Hello(_)));
+        stop.stop();
+        drop(host);
+        worker.join().unwrap();
+        assert!(opened.load(Ordering::SeqCst) >= 2);
+    }
+}

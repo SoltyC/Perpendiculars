@@ -41,7 +41,7 @@ enum Cmd {
     /// Show what this Mac supports and which tools Perpendiculars found.
     Info,
     /// Create a Windows 11 VM that installs itself on first start.
-    Create(CreateArgs),
+    Create(Box<CreateArgs>),
     /// Start a VM.
     Start { name: String },
     /// Shut a VM down cleanly (like the power button), or pull the plug with --force.
@@ -94,6 +94,10 @@ struct CreateArgs {
     /// virtio-win ISO; its ARM64 drivers are installed automatically.
     #[arg(long)]
     drivers: Option<PathBuf>,
+    /// Guest tools (perp-service.exe built for Windows on ARM), installed at first logon.
+    /// Default: $PERP_GUEST_TOOLS, or perp-service.exe next to perpctl.
+    #[arg(long)]
+    guest_tools: Option<PathBuf>,
     /// Number of virtual CPUs (default: chosen for this Mac).
     #[arg(long)]
     cpus: Option<u32>,
@@ -168,7 +172,7 @@ fn main() {
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Cmd::Info => info(),
-        Cmd::Create(args) => create(args),
+        Cmd::Create(args) => create(*args),
         Cmd::Start { name } => start(&name),
         Cmd::Stop {
             name,
@@ -279,6 +283,8 @@ fn create(a: CreateArgs) -> Result<()> {
         .map(|d| std::fs::canonicalize(d).with_context(|| format!("reading {}", d.display())))
         .transpose()?;
 
+    let guest_tools = find_guest_tools(a.guest_tools.as_deref())?;
+
     let options = VmOptions {
         cpus: a.cpus,
         memory_mib: a.memory.as_deref().map(parse_mib).transpose()?,
@@ -365,7 +371,7 @@ fn create(a: CreateArgs) -> Result<()> {
             &SetupMediaContents {
                 answer_xml: answer_xml.as_deref(),
                 virtio_win_iso: drivers_path.as_deref(),
-                guest_tools_msi: None,
+                guest_tools_exe: guest_tools.as_deref(),
             },
         )?;
         media::build_iso(&staging, &bundle.setup_iso_path())?;
@@ -406,6 +412,12 @@ fn create(a: CreateArgs) -> Result<()> {
             }
         }
         None => println!("  setup: manual (answer Windows Setup yourself)"),
+    }
+    match &guest_tools {
+        Some(p) => println!("  guest tools: {}", p.display()),
+        None => println!(
+            "  guest tools: not included (clean shutdown and clock sync need them; see guest/windows/service/README.md)"
+        ),
     }
     if drivers_path.is_some() {
         println!(
@@ -837,6 +849,41 @@ fn delete(name: &str, yes: bool) -> Result<()> {
     bundle.delete()?;
     println!("Deleted \"{name}\"");
     Ok(())
+}
+
+/// The guest tools to put on the setup disc: the one named, else
+/// `$PERP_GUEST_TOOLS`, else `perp-service.exe` beside this program.
+fn find_guest_tools(named: Option<&Path>) -> Result<Option<PathBuf>> {
+    let (path, explicit) = match named {
+        Some(p) => (p.to_path_buf(), true),
+        None => match std::env::var_os("PERP_GUEST_TOOLS") {
+            Some(p) => (PathBuf::from(p), true),
+            None => {
+                let beside = std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| exe.parent().map(|d| d.join(media::GUEST_TOOLS_FILE)));
+                match beside {
+                    Some(p) if p.is_file() => (p, false),
+                    _ => return Ok(None),
+                }
+            }
+        },
+    };
+    let machine =
+        media::pe_machine(&path).with_context(|| format!("reading {}", path.display()))?;
+    match machine {
+        Some(media::PeMachine::Arm64) => Ok(Some(std::fs::canonicalize(&path)?)),
+        found if explicit => bail!(
+            "{} is not a Windows on ARM program ({}); build it with \
+             cargo build --release -p perp-service --target aarch64-pc-windows-msvc",
+            path.display(),
+            match found {
+                Some(m) => format!("built for {m:?}"),
+                None => "not a Windows executable".into(),
+            }
+        ),
+        _ => Ok(None),
+    }
 }
 
 #[cfg(test)]

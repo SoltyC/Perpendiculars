@@ -60,8 +60,12 @@ cargo build --release
 ```
 
 ```bash
-./target/release/perpctl create "Windows 11" --iso ~/Downloads/Win11_ARM64.iso --drivers ~/Downloads/virtio-win.iso
+./target/release/perpctl create "Windows 11" --iso ~/Downloads/Win11_ARM64.iso --drivers ~/Downloads/virtio-win.iso --guest-tools ~/Downloads/perp-service.exe
 ```
+
+(`perp-service.exe` comes from the `perpendiculars-preview` CI artifact, see
+`guest/windows/service/README.md`. Leave `--guest-tools` out if you don't
+have it; the rows marked *tools* then don't apply.)
 
 ```bash
 ./target/release/perpctl start "Windows 11"
@@ -76,6 +80,9 @@ cargo build --release
 | Logs in by itself once, then the setup script runs (C:\Windows\Temp\perpendiculars-setup.log) | | |
 | Network works straight away (NetKVM installed from the setup disc) | | |
 | Computer name, language, keyboard and time zone are right | | |
+| *tools*: `perpctl status` shows "guest tools connected" with the Windows version and build | | |
+| *tools*: `perpctl restart` restarts Windows cleanly | | |
+| *tools*: after the Mac sleeps for a few minutes, the Windows clock is right within seconds of waking | | |
 | `perpctl stop` shuts Windows down cleanly | | |
 | `perpctl finish-setup`, then `start` boots straight into Windows | | |
 

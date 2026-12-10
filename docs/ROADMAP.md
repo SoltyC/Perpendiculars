@@ -96,9 +96,14 @@ Progress (December 2026):
   console (`engine/api`, `engine/perp-engine`).
 - [x] `perpctl`: create, start, stop, pause, resume, reset, status, list,
   set, finish-setup, logs, delete (`tools/perpctl`).
-- [x] Guest agent protocol, ready for Stage 2 (`core/proto`).
+- [x] Guest agent protocol (`core/proto`).
+- [x] Early Stage 2 work: `perp-service` for Windows (guest info, clean
+  shutdown and restart, clock sync after the Mac sleeps), put on the setup
+  disc and installed at first logon (`guest/windows/service`); the engine
+  side of the channel, with `perpctl stop`/`restart` using it.
 - [x] CI: Linux tests boot real UEFI firmware with a TPM under QEMU; macOS
-  build and probe; Windows ARM64 type-check of the guest protocol.
+  build and probe; Windows build and tests of the guest tools, with a
+  downloadable preview bundle.
 - [ ] First full unattended install on real hardware (M4 MacBook Air).
 - [ ] Bundled QEMU/EDK2/swtpm build, Secure Boot keys enrolled in our own
   firmware build.

@@ -805,8 +805,13 @@ fn answers_the_installer_prompt() {
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
     let logs = run(&["logs", "Prompt", "--lines", "400"]);
+    // Either trigger may come first: the prompt on the console, or the
+    // firmware starting the disc (Windows' own loader shows its prompt only
+    // on screen). With the key pressed, the VM can stop before the other
+    // shows up in the log.
     assert!(
-        logs.contains("installer prompt on the console: pressing a key"),
+        logs.contains("installer prompt on the console: pressing a key")
+            || logs.contains("installer disc starting: pressing a key for its prompt"),
         "{logs}"
     );
     assert!(

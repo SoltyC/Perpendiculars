@@ -12,6 +12,7 @@
 //! - [`vm`]: runs one VM: firmware variables, TPM, QEMU, QMP.
 
 pub mod args;
+pub mod image;
 pub mod platform;
 pub mod qmp;
 pub mod smb;

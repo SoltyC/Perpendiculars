@@ -405,6 +405,7 @@ dependencies = [
  "libc",
  "perp-engine-api",
  "perp-vm",
+ "png",
  "serde",
  "serde_json",
  "tempfile",

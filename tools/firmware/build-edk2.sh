@@ -40,7 +40,11 @@ jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
 mkdir -p "$work"
 if [ ! -d "$work/edk2/.git" ]; then
   git clone --quiet --depth 1 --branch "$EDK2_TAG" https://github.com/tianocore/edk2.git "$work/edk2"
-  git -C "$work/edk2" submodule update --quiet --init --depth 1 --recommend-shallow
+  # Not the unit-test frameworks: the firmware doesn't use them, and older
+  # releases point at one (subhook) whose repository is gone.
+  git -C "$work/edk2" config --file .gitmodules --get-regexp '\.path$' |
+    awk '{ print $2 }' | grep -v '^UnitTestFrameworkPkg/' |
+    xargs git -C "$work/edk2" submodule update --quiet --init --depth 1 --recommend-shallow --
 fi
 
 # A cross compiler unless this machine is arm64 already.

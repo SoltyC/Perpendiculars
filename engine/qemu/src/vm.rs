@@ -232,8 +232,9 @@ impl QemuVm {
         Ok(())
     }
 
-    /// Saves the screen to `path`; returns the format written ("png", or
-    /// "ppm" from a QEMU without PNG support).
+    /// Saves the screen to `path` as PNG; returns the format written ("png",
+    /// or "ppm" if a QEMU without PNG support wrote something we can't
+    /// convert).
     pub fn screenshot(&mut self, path: &Path) -> Result<&'static str, VmError> {
         let filename = path.to_string_lossy();
         match self.qmp.execute(
@@ -244,9 +245,18 @@ impl QemuVm {
             Err(QmpError::Command { desc, .. })
                 if desc.contains("png") || desc.contains("format") =>
             {
+                // Ours is built without libpng: it writes PPM, which we
+                // turn into PNG.
                 self.qmp
                     .execute("screendump", Some(json!({ "filename": filename })))?;
-                Ok("ppm")
+                let ppm = std::fs::read(path).map_err(io_ctx("reading the screenshot"))?;
+                match crate::image::ppm_to_png(&ppm) {
+                    Ok(png) => {
+                        std::fs::write(path, png).map_err(io_ctx("writing the screenshot"))?;
+                        Ok("png")
+                    }
+                    Err(_) => Ok("ppm"),
+                }
             }
             Err(e) => Err(e.into()),
         }

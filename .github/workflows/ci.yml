@@ -42,7 +42,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             gcc-aarch64-linux-gnu acpica-tools uuid-dev build-essential python3-venv \
-            qemu-system-arm qemu-utils swtpm swtpm-tools mtools dosfstools
+            qemu-system-arm qemu-efi-aarch64 qemu-utils swtpm swtpm-tools mtools dosfstools
       # The firmware changes only with the build script (which pins EDK2).
       - uses: actions/cache@v4
         id: cache

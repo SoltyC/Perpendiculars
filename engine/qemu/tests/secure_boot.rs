@@ -48,7 +48,7 @@ fn refuses_unsigned_bootloaders_with_microsofts_keys() {
     let tools = match QemuTools::discover() {
         Ok(t) if t.swtpm.is_some() => t,
         other => {
-            eprintln!("skipping: QEMU or swtpm missing ({other:?})");
+            eprintln!("skipping: QEMU, swtpm or system firmware missing ({other:?})");
             return;
         }
     };

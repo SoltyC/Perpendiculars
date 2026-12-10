@@ -30,6 +30,7 @@ set -euo pipefail
 # edk2-stable202611 maps only the UART and fw_cfg in its early page tables,
 # so probing the TPM on QEMU's platform bus faults (Synchronous Exception in
 # Tcg2ConfigPei). 202608 maps all of the virt machine's devices.
+# EDK2_TAG may also be a full 40-character commit id.
 EDK2_TAG="${EDK2_TAG:-edk2-stable202608}"
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
@@ -39,7 +40,15 @@ jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
 
 mkdir -p "$work"
 if [ ! -d "$work/edk2/.git" ]; then
-  git clone --quiet --depth 1 --branch "$EDK2_TAG" https://github.com/tianocore/edk2.git "$work/edk2"
+  if [[ "$EDK2_TAG" =~ ^[0-9a-f]{40}$ ]]; then
+    # A commit between releases (the firmware bisect): GitHub serves any
+    # commit by its full id.
+    git init --quiet "$work/edk2"
+    git -C "$work/edk2" fetch --quiet --depth 1 https://github.com/tianocore/edk2.git "$EDK2_TAG"
+    git -C "$work/edk2" checkout --quiet FETCH_HEAD
+  else
+    git clone --quiet --depth 1 --branch "$EDK2_TAG" https://github.com/tianocore/edk2.git "$work/edk2"
+  fi
   # Not the unit-test frameworks: the firmware doesn't use them, and older
   # releases point at one (subhook) whose repository is gone.
   git -C "$work/edk2" config --file .gitmodules --get-regexp '\.path$' |

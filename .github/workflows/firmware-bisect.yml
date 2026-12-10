@@ -1,10 +1,11 @@
 name: Firmware bisect
 
 # Our firmware (edk2-stable202608) hangs under Hypervisor.framework at
-# "Start boot option"; QEMU's own 202408 build boots. This builds every
-# EDK2 release in between exactly as tools/firmware/build-edk2.sh builds
-# ours, so a Mac can find the first release that hangs:
-#   tools/firmware/bisect-hvf.sh <the firmware-bisect download>
+# "Start boot option"; QEMU's own 202408 build boots. The first round built
+# every release from 202408 to 202608: on the M4, 202411 boots and 202502
+# hangs. This round builds commits between those two exactly as
+# tools/firmware/build-edk2.sh builds ours, so a Mac can find the commit:
+#   tools/firmware/bisect-hvf.sh --search <the firmware-bisect download>
 # Runs when these files change, or by hand (Actions > Firmware bisect).
 on:
   push:
@@ -23,24 +24,57 @@ permissions:
 
 jobs:
   build:
-    name: EDK2 ${{ matrix.tag }}
+    name: EDK2 {{ matrix.point }} {{ matrix.ref }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        # 202408 is the release QEMU's working firmware comes from, built
-        # here with our options (Secure Boot, TPM): if it hangs too, the
-        # options matter, not the release.
-        tag:
-          - edk2-stable202408
-          - edk2-stable202411
-          - edk2-stable202502
-          - edk2-stable202505
-          - edk2-stable202508
-          - edk2-stable202511
-          - edk2-stable202602
-          - edk2-stable202605
-          - edk2-stable202608
+        # The M4 found edk2-stable202411 boots and edk2-stable202502 hangs
+        # (spikes/stage0/results/m4-air-macos27.md, section 7). These are
+        # commits between them, numbered by their place in the 439 commits
+        # of `git log --first-parent edk2-stable202411..edk2-stable202502`,
+        # around the changes to the GIC, timer, CPU and MMU code. Folders
+        # are named <point>-<ref>, so they sort in history order, and
+        # `bisect-hvf.sh --search` boots about five of them.
+        include:
+          - point: "000"
+            ref: edk2-stable202411  # release: boots on the M4
+          - point: "029"
+            ref: ae8ab7190cb86b95455328870eb747f50a9bf291  # after VHE timer registers, EL2&0 MMU, PrePi
+          - point: "062"
+            ref: e8668d2dee2f001a053d9e50f431e2f1f8165b8b  # after early ID map on EL2+VHE, DxeCore
+          - point: "125"
+            ref: e8b7d7a238e89992c029d951d10c40730f0deeab  # after TimerDxe 64-bit ticks, ArmExceptionLib
+          - point: "194"
+            ref: 573057cb1d03cad6ff3f0036cd1c0e52c4460feb  # virtio keyboard
+          - point: "223"
+            ref: aaf0846fa251c9a86dfa8125cdd540c97ef1d232  # ArmGicAcknowledgeInterrupt removed
+          - point: "281"
+            ref: ea2f6c68ee92677787604cf0a9f412edbc2e599f  # just before the GIC driver rewrite
+          - point: "291"
+            ref: 8edd5fd6d3dfb21fe077427029f1e705cfbcb7a1  # GIC rewrite, halfway
+          - point: "299"
+            ref: 9d1a9b426ed109fce87e487878b1865713cf4d3e  # new GICv3 driver
+          - point: "301"
+            ref: 2d2642f4832ebc45cb7d5ba9430b933d953b94f2  # GICv3 EOImode 0
+          - point: "373"
+            ref: b64f735867ead2e1b4cc2df5d1ee8a4273ee7c39  # just before the CpuDxe/ArmGicDxe ordering changes
+          - point: "377"
+            ref: fb7497cbf9dc6c1b20976dd0abe724166c463a56  # CpuDxe: event instead of DEPEX
+          - point: "378"
+            ref: 387fcf4fa19cd0f90363683d492b5b6fb31c0844  # ArmGicDxe: DEPEX on CpuArch
+          - point: "381"
+            ref: c558a3b18b45348670e00bc3e7644d39c701fce3  # ArmGicDxe maps the GIC MMIO regions
+          - point: "383"
+            ref: 74376f0b72b9e7ca24d3892df0fb7b07aa7af6fb  # exception vector relocation dropped
+          - point: "393"
+            ref: fbe19844e08da0723e75409e7ece7202340e2220  # smaller MMIO map reverted
+          - point: "427"
+            ref: 30547859f22024fb4d24cc667e020c68a3710538  # just before ArmVirtQemu stack cookies
+          - point: "429"
+            ref: 1f1182c396466300ad6659c42b517542c61706d9  # ArmVirtQemu dynamic stack cookies
+          - point: "439"
+            ref: edk2-stable202502  # release: hangs on the M4
     steps:
       - uses: actions/checkout@v4
       - name: Install the cross compiler
@@ -48,19 +82,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             gcc-aarch64-linux-gnu acpica-tools uuid-dev build-essential python3-venv
-      - name: Build ${{ matrix.tag }}
+      - name: Build ${{ matrix.ref }}
         env:
-          EDK2_TAG: ${{ matrix.tag }}
-        run: tools/firmware/build-edk2.sh "build/firmware/${{ matrix.tag }}"
-      - run: cat "build/firmware/${{ matrix.tag }}/VERSION"
+          EDK2_TAG: ${{ matrix.ref }}
+        run: tools/firmware/build-edk2.sh "build/firmware/${{ matrix.point }}"
+      - run: cat "build/firmware/${{ matrix.point }}/VERSION"
       - uses: actions/upload-artifact@v4
         with:
-          name: firmware-${{ matrix.tag }}
-          path: build/firmware/${{ matrix.tag }}
+          name: firmware-${{ matrix.point }}-${{ matrix.ref }}
+          path: build/firmware/${{ matrix.point }}
 
-  # One download with a folder per release.
+  # One download with a folder per commit.
   all:
-    name: All releases in one download
+    name: All builds in one download
     needs: build
     if: always()
     runs-on: ubuntu-24.04
@@ -68,5 +102,5 @@ jobs:
       - uses: actions/upload-artifact/merge@v4
         with:
           name: firmware-bisect
-          pattern: firmware-edk2-*
+          pattern: firmware-*
           separate-directories: true

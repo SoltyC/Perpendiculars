@@ -53,6 +53,12 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
     public let memoryReturned: UInt64?
     /// While Windows installs: where it is up to (missing otherwise).
     public let install: InstallProgress?
+    /// The guest tools in Windows differ from those that came with the app
+    /// and can install them (`perpctl update-tools`).
+    public let guestToolsUpdate: Bool?
+
+    /// Newer guest tools can be sent to Windows now.
+    public var canUpdateGuestTools: Bool { guestToolsUpdate == true && isRunning }
 
     public var snapshotList: [SnapshotSummary] { snapshots ?? [] }
     /// Not running: shut down, or suspended.

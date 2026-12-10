@@ -23,7 +23,8 @@ use perp_proto::{
     SharedFolder, encode, feature,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, GlobalFree, HWND, LPARAM, LRESULT, NO_ERROR, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, GlobalFree, HWND, LPARAM, LRESULT, NO_ERROR,
+    WPARAM,
 };
 use windows_sys::Win32::NetworkManagement::WNet::{
     CONNECT_TEMPORARY, NETRESOURCEW, RESOURCETYPE_DISK, WNetAddConnection2W,
@@ -573,12 +574,52 @@ fn label_drive(server: &str, share: &str, label: &str) {
     };
 }
 
+/// Given to the new agent an updated one starts: the old one may still
+/// hold the logon's mutex for a moment.
+const RELAUNCHED: &str = "--relaunched";
+/// How often (in [`POLL_MS`] ticks) to look for a new `perp-agent.exe`.
+const UPDATE_CHECK_TICKS: u32 = 20;
+
+/// Takes the logon's agent mutex; false if another agent holds it. After a
+/// relaunch, waits for the old agent to let it go.
+fn single_instance(relaunched: bool) -> bool {
+    let name = wide(r"Local\PerpendicularsAgent");
+    let tries = if relaunched { 50 } else { 1 };
+    for attempt in 0..tries {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let mutex = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
+        if mutex.is_null() {
+            return false;
+        }
+        if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+            return true; // held until the process exits
+        }
+        unsafe { CloseHandle(mutex) };
+    }
+    false
+}
+
+/// Starts the new `perp-agent.exe` an update put in place of this one.
+fn relaunch(exe: &std::path::Path) -> bool {
+    match std::process::Command::new(exe).arg(RELAUNCHED).spawn() {
+        Ok(_) => {
+            log::info("the guest tools were updated: starting the new agent");
+            true
+        }
+        Err(e) => {
+            log::info(&format!("could not start the updated agent: {e}"));
+            false
+        }
+    }
+}
+
 /// Runs the agent; returns the process exit code.
 pub fn run() -> i32 {
     // One agent per logon session.
-    let name = wide(r"Local\PerpendicularsAgent");
-    let mutex = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
-    if mutex.is_null() || unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+    let relaunched = std::env::args().any(|a| a == RELAUNCHED);
+    if !single_instance(relaunched) {
         return 0;
     }
     if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
@@ -622,8 +663,22 @@ pub fn run() -> i32 {
     let mut clip = WinClipboard::new(hwnd);
     let mut sync = ClipSync::new(Role::Guest);
     let mut connected = false;
+    // The path is taken now: Windows may report a renamed one later.
+    let exe = std::env::current_exe().ok();
+    let watch = exe.clone().map(crate::update::FileWatch::new);
+    let mut ticks = 0u32;
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     while unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 {
+        if msg.message == WM_TIMER {
+            ticks += 1;
+            if ticks.is_multiple_of(UPDATE_CHECK_TICKS)
+                && let (Some(exe), Some(watch)) = (&exe, &watch)
+                && watch.changed()
+                && relaunch(exe)
+            {
+                return 0;
+            }
+        }
         if msg.message == WM_TIMER || msg.message == WM_FROM_MAC {
             pump(
                 &rx,

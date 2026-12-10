@@ -50,6 +50,9 @@ pub mod feature {
     pub const CLIPBOARD: &str = "clipboard";
     pub const CURSOR: &str = "cursor";
     pub const SHARED_FOLDERS: &str = "shared-folders";
+    /// The Mac sends new guest tools; the service installs them and
+    /// restarts ([`super::Message::ToolsFile`]).
+    pub const TOOLS_UPDATE: &str = "tools-update";
 
     /// Everything this version of the protocol knows.
     pub const ALL: &[&str] = &[
@@ -60,6 +63,7 @@ pub mod feature {
         CLIPBOARD,
         CURSOR,
         SHARED_FOLDERS,
+        TOOLS_UPDATE,
     ];
 }
 
@@ -145,6 +149,10 @@ pub enum Message {
         /// VM could boot from. Older tools do not send it.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         boot_drivers: Vec<String>,
+        /// [`tools_digest`] of the installed guest tools, so the Mac can tell
+        /// whether its own copy is different. Older tools do not send it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tools_digest: Option<String>,
     },
 
     /// Host → guest: set the clock (after the Mac wakes from sleep).
@@ -206,6 +214,26 @@ pub enum Message {
     /// Guest → host: the result of [`Message::SharedFolders`].
     SharedFoldersMapped {
         results: Vec<MappedFolder>,
+    },
+
+    /// Host → guest: one file of new guest tools (`perp-service.exe` or
+    /// `perp-agent.exe`), as the payload, with its SHA-256 (hex). The guest
+    /// keeps it until [`Message::ToolsInstall`].
+    ToolsFile {
+        name: String,
+        sha256: String,
+    },
+    /// Host → guest: install the files just sent and restart the guest
+    /// tools with them.
+    ToolsInstall {
+        /// What the Mac calls this build, for the log.
+        version: String,
+    },
+    /// Guest → host: the answer to [`Message::ToolsInstall`]. On success
+    /// the tools restart right after sending it.
+    ToolsInstalled {
+        ok: bool,
+        detail: String,
     },
 
     /// Guest → host: pointer shape, RGBA8 pixels as payload.
@@ -350,8 +378,35 @@ fn is_known_type(name: &str) -> bool {
         "cursor_shape",
         "shared_folders",
         "shared_folders_mapped",
+        "tools_file",
+        "tools_install",
+        "tools_installed",
     ];
     KNOWN.contains(&name)
+}
+
+/// SHA-256 of `data`, as lowercase hex.
+pub fn sha256_hex(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The guest tools files the Mac may replace, by name (nothing with a path).
+pub const TOOLS_FILES: &[&str] = &["perp-service.exe", "perp-agent.exe"];
+
+/// One fingerprint for a set of guest tools: `read(name)` gives each of
+/// [`TOOLS_FILES`] (`None` if it is missing). The Mac and the guest compute
+/// it the same way, so equal digests mean the same files.
+pub fn tools_digest(mut read: impl FnMut(&str) -> Option<Vec<u8>>) -> String {
+    let mut lines = String::new();
+    for name in TOOLS_FILES {
+        let hash = read(name).map_or_else(|| "-".to_string(), |data| sha256_hex(&data));
+        lines.push_str(&format!("{name}={hash}\n"));
+    }
+    sha256_hex(lines.as_bytes())
 }
 
 /// The result of a handshake.
@@ -455,6 +510,20 @@ mod tests {
     }
 
     #[test]
+    fn hashes_files() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert!(TOOLS_FILES.iter().all(|f| !f.contains(['/', '\\', ':'])));
+        let a = tools_digest(|name| Some(name.as_bytes().to_vec()));
+        let b = tools_digest(|name| (name == "perp-service.exe").then(|| name.as_bytes().to_vec()));
+        assert_eq!(a.len(), 64);
+        assert_ne!(a, b);
+        assert_eq!(a, tools_digest(|name| Some(name.as_bytes().to_vec())));
+    }
+
+    #[test]
     fn round_trip_every_message() {
         let messages = vec![
             Message::Hello(hello(Role::Host, feature::ALL)),
@@ -467,6 +536,18 @@ mod tests {
                 hostname: "WINDOWS-11".into(),
                 ip_addresses: vec!["10.0.2.15".into()],
                 boot_drivers: vec!["viostor".into()],
+                tools_digest: Some("ab".repeat(32)),
+            },
+            Message::ToolsFile {
+                name: "perp-service.exe".into(),
+                sha256: "cd".repeat(32),
+            },
+            Message::ToolsInstall {
+                version: "0.2.0".into(),
+            },
+            Message::ToolsInstalled {
+                ok: false,
+                detail: "no".into(),
             },
             Message::TimeSync {
                 unix_ms: 1_796_000_000_000,
@@ -618,10 +699,12 @@ mod tests {
             Incoming::Known(Message::GuestInfo {
                 hostname,
                 boot_drivers,
+                tools_digest,
                 ..
             }) => {
                 assert_eq!(hostname, "OLD");
                 assert!(boot_drivers.is_empty());
+                assert_eq!(tools_digest, None);
             }
             other => panic!("expected GuestInfo, got {other:?}"),
         }

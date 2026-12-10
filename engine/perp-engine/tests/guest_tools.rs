@@ -30,6 +30,7 @@ impl Guest for FakeWindows {
             hostname: "PERP-E2E".into(),
             ip_addresses: vec!["10.0.2.15".into()],
             boot_drivers: vec!["viostor".into()],
+            tools_digest: None,
         }
     }
     fn set_time(&self, unix_ms: i64) -> Result<(), String> {
@@ -186,5 +187,85 @@ fn display_requests_reach_the_agent() {
             Incoming::Unknown { .. } => {}
         }
     }
+    link.stop();
+}
+
+/// Guest tools that install updates into a folder, as Windows does.
+struct UpdatableWindows {
+    dir: std::path::PathBuf,
+    restarts: Mutex<u32>,
+}
+
+impl Guest for UpdatableWindows {
+    fn info(&self) -> GuestInfo {
+        GuestInfo {
+            tools_digest: Some(perp_service::update::installed_digest(&self.dir)),
+            ..FakeWindows::default().info()
+        }
+    }
+    fn set_time(&self, _: i64) -> Result<(), String> {
+        Ok(())
+    }
+    fn shutdown(&self, _: ShutdownMode) -> Result<(), String> {
+        Ok(())
+    }
+    fn update_tools(&self, files: &[(String, Vec<u8>)]) -> Result<(), String> {
+        perp_service::update::install(&self.dir, files)
+    }
+    fn restart_tools(&self) {
+        *self.restarts.lock().unwrap() += 1;
+    }
+}
+
+/// New guest tools from the Mac end up installed in "Windows".
+#[test]
+fn updates_the_guest_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let installed = dir.path().join("Program Files");
+    std::fs::create_dir(&installed).unwrap();
+    for name in perp_proto::TOOLS_FILES {
+        std::fs::write(installed.join(name), format!("old {name}")).unwrap();
+    }
+    let socket = dir.path().join("agent.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let link = AgentLink::start(socket, quiet);
+    let windows = Arc::new(UpdatableWindows {
+        dir: installed.clone(),
+        restarts: Mutex::new(0),
+    });
+    let timing = Timing {
+        hello_retry: Duration::from_millis(100),
+        info_refresh: Duration::from_secs(60),
+    };
+    {
+        let guest = windows.clone();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let reader = stream.try_clone().unwrap();
+            let _ = session::run(reader, stream, guest, &timing, None);
+        });
+    }
+    wait_for("guest info", || link.state().tools_digest.is_some());
+    assert!(link.has(feature::TOOLS_UPDATE));
+    let before = link.state().tools_digest.unwrap();
+
+    // Large enough to take several reads on each side.
+    let files: Vec<(String, Vec<u8>)> = perp_proto::TOOLS_FILES
+        .iter()
+        .enumerate()
+        .map(|(i, name)| (name.to_string(), vec![i as u8 + 1; 3 << 20]))
+        .collect();
+    link.update_tools(&files, "9.9.9", Duration::from_secs(10))
+        .unwrap();
+    for (name, data) in &files {
+        assert_eq!(&std::fs::read(installed.join(name)).unwrap(), data);
+    }
+    assert_eq!(*windows.restarts.lock().unwrap(), 1);
+    let after = perp_service::update::installed_digest(&installed);
+    assert_ne!(after, before);
+    assert_eq!(
+        after,
+        perp_proto::tools_digest(|n| files.iter().find(|f| f.0 == n).map(|f| f.1.clone()))
+    );
     link.stop();
 }

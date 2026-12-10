@@ -108,6 +108,15 @@ enum Cmd {
         #[arg(long)]
         scale: Option<u32>,
     },
+    /// Install this version's guest tools in a running VM's Windows,
+    /// through the guest tools already there (which then restart).
+    UpdateTools {
+        name: String,
+        /// The folder with perp-service.exe and perp-agent.exe (default:
+        /// the ones that came with perpctl).
+        #[arg(long)]
+        from: Option<PathBuf>,
+    },
     /// Save a picture of a running VM's screen (PNG).
     Screenshot {
         name: String,
@@ -449,6 +458,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Set(args) => set(args),
         Cmd::FinishSetup { name } => finish_setup(&name),
         Cmd::Screenshot { name, output } => screenshot(&name, output),
+        Cmd::UpdateTools { name, from } => update_tools(&name, from.as_deref()),
         Cmd::Resize { name, size, scale } => resize(&name, &size, scale),
         Cmd::Snapshot { command } => snapshot(command),
         Cmd::Clone { name, new_name } => clone_vm(&name, &new_name),
@@ -1046,6 +1056,80 @@ fn resize(name: &str, size: &str, scale: Option<u32>) -> Result<()> {
     Ok(())
 }
 
+/// The folder holding both guest tools files, found as `create` finds them.
+fn guest_tools_folder(named: Option<&Path>) -> Result<Option<PathBuf>> {
+    let Some(tools) = find_guest_tools(named)? else {
+        return Ok(None);
+    };
+    if tools.agent.is_none() {
+        if named.is_some() {
+            bail!(
+                "{} is not beside {}",
+                media::GUEST_AGENT_FILE,
+                tools.service.display()
+            );
+        }
+        return Ok(None);
+    }
+    Ok(tools.service.parent().map(Path::to_path_buf))
+}
+
+/// [`perp_proto::tools_digest`] of the guest tools in `dir`.
+fn local_tools_digest(dir: &Path) -> String {
+    perp_proto::tools_digest(|name| std::fs::read(dir.join(name)).ok())
+}
+
+/// The guest tools that came with perpctl differ from those in Windows,
+/// and those can install them. Worked out once per run.
+fn guest_tools_update_available(guest: &perp_engine_api::GuestStatus) -> bool {
+    static LOCAL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let Some(theirs) = &guest.tools_digest else {
+        return false;
+    };
+    if !guest.connected
+        || !guest
+            .features
+            .iter()
+            .any(|f| f == perp_proto::feature::TOOLS_UPDATE)
+    {
+        return false;
+    }
+    let ours = LOCAL.get_or_init(|| {
+        guest_tools_folder(None)
+            .ok()
+            .flatten()
+            .map(|dir| local_tools_digest(&dir))
+    });
+    ours.as_ref().is_some_and(|ours| ours != theirs)
+}
+
+fn update_tools(name: &str, from: Option<&Path>) -> Result<()> {
+    let Some(dir) = guest_tools_folder(from)? else {
+        bail!(
+            "no guest tools found beside perpctl; name the folder with --from \
+             (build them with cargo build --release -p perp-service --target aarch64-pc-windows-msvc)"
+        );
+    };
+    let bundle = find(name)?;
+    let mut client = connect(&bundle)?;
+    let status: perp_engine_api::Status = serde_json::from_value(client.call(&Request::Status)?)?;
+    let Some(guest) = status.guest.filter(|g| g.connected) else {
+        bail!("the guest tools are not running in \"{name}\"; wait for Windows to start");
+    };
+    let ours = local_tools_digest(&dir);
+    if guest.tools_digest.as_deref() == Some(ours.as_str()) {
+        println!("\"{name}\" already has these guest tools.");
+        return Ok(());
+    }
+    println!("Sending the guest tools from {} to Windows…", dir.display());
+    let reply = client.call(&Request::UpdateGuestTools {
+        dir: dir.to_string_lossy().into(),
+    })?;
+    let _: perp_engine_api::GuestToolsUpdated = serde_json::from_value(reply)?;
+    println!("Installed. The guest tools restart and reconnect in a few seconds.");
+    Ok(())
+}
+
 fn screenshot(name: &str, output: Option<PathBuf>) -> Result<()> {
     let bundle = find(name)?;
     let mut client = connect(&bundle)?;
@@ -1222,6 +1306,12 @@ fn status_one(name: &str) -> Result<()> {
             if !g.ip_addresses.is_empty() {
                 println!("  ip            {}", g.ip_addresses.join(", "));
             }
+            if guest_tools_update_available(g) {
+                println!(
+                    "  update        newer guest tools: perpctl update-tools {:?}",
+                    cfg.name
+                );
+            }
         }
         if st.state == VmState::Running && st.watching_installer_prompt {
             println!("  first boot    will answer the installer's \"press any key\" prompt");
@@ -1390,6 +1480,9 @@ struct VmSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     install: Option<perp_engine_api::InstallProgress>,
     guest: Option<perp_engine_api::GuestStatus>,
+    /// The guest tools in Windows differ from perpctl's and can install
+    /// them (`update-tools`).
+    guest_tools_update: bool,
     /// While running: the Engine API's socket, for the app's input.
     engine_socket: Option<PathBuf>,
     /// While running: the screen, as a shared-memory file.
@@ -1469,6 +1562,10 @@ fn summary(bundle: &VmBundle) -> VmSummary {
             .and_then(|_| bundle.runtime_paths().ok())
             .map(|r| r.engine_socket),
         screen: st.as_ref().and_then(|s| s.display.clone()),
+        guest_tools_update: st
+            .as_ref()
+            .and_then(|s| s.guest.as_ref())
+            .is_some_and(guest_tools_update_available),
         guest: st.and_then(|s| s.guest),
         display: cfg.display.mode.to_string(),
         display_adapter: cfg.display.adapter.as_str().into(),

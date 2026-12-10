@@ -201,7 +201,10 @@ Work:
 - Full settings UI, performance profiles (battery / balanced / max),
   handling of Mac sleep and App Nap, energy impact tuning.
 - Full-screen mode, multiple displays.
-- Sparkle auto-updates for the app, auto-update for guest tools.
+- Sparkle auto-updates for the app, auto-update for guest tools (the
+  update itself is built: `perpctl update-tools` and the app's Update
+  button send the app's tools to Windows, which installs them and
+  restarts them; not yet automatic).
 - Error reporting: readable error messages, opt-in crash reports. (The
   "collect diagnostics" button is done: `perpctl diagnose`, **Save
   Diagnostics** in the Logs sheet.)

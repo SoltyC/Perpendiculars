@@ -9,6 +9,8 @@
 //! perp-service run        run in this console until Ctrl+C (for debugging)
 //! perp-service info       print what the service would report to the Mac
 //! perp-service service    used by Windows to start the service
+//! perp-service restart-service
+//!                         restart the service (after an update)
 //! ```
 
 const USAGE: &str = "usage: perp-service <install | uninstall | run | info | service | version>";
@@ -50,6 +52,19 @@ mod platform {
             }
             "install" => report(win::service::install(), "installed and started PerpService"),
             "uninstall" => report(win::service::uninstall(), "removed PerpService"),
+            "restart-service" => {
+                let _ = log::to_file(win::log_path());
+                match win::service::restart() {
+                    Ok(()) => {
+                        log::info("restarted with the new guest tools");
+                        0
+                    }
+                    Err(e) => {
+                        log::info(&format!("could not restart the service: {e}"));
+                        1
+                    }
+                }
+            }
             "run" => {
                 let stop = Arc::new(StopSignal::default());
                 win::run_agent(stop);

@@ -428,6 +428,37 @@ impl Guest for WindowsGuest {
                 .filter(|d| boot_start(d))
                 .map(|d| d.to_string())
                 .collect(),
+            tools_digest: tools_dir().map(|dir| {
+                static DIGEST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+                DIGEST
+                    .get_or_init(|| crate::update::installed_digest(&dir))
+                    .clone()
+            }),
+        }
+    }
+
+    fn update_tools(&self, files: &[(String, Vec<u8>)]) -> Result<(), String> {
+        let dir = tools_dir().ok_or("cannot tell where the guest tools are installed")?;
+        crate::update::install(&dir, files)
+    }
+
+    fn restart_tools(&self) {
+        // The service cannot restart itself: a helper process (the new
+        // program) asks the service manager to, once this one has answered.
+        let Some(exe) = tools_dir().map(|d| d.join("perp-service.exe")) else {
+            return;
+        };
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Err(e) = std::process::Command::new(&exe)
+            .arg("restart-service")
+            .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
+            .spawn()
+        {
+            log::info(&format!(
+                "could not restart; the new tools start with Windows: {e}"
+            ));
         }
     }
 
@@ -494,6 +525,13 @@ impl Guest for WindowsGuest {
 // Running
 // ---------------------------------------------------------------------------
 
+/// The folder this program (and the rest of the guest tools) is in.
+pub fn tools_dir() -> Option<std::path::PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.to_path_buf()))
+}
+
 /// Runs the service until `stop` is signalled.
 pub fn run_agent(stop: Arc<StopSignal>) {
     // The port and pipe open right now, so a stop request can interrupt
@@ -506,6 +544,10 @@ pub fn run_agent(stop: Arc<StopSignal>) {
         session::guest_hello().software,
         port_path()
     ));
+    // Copies an update replaced while they ran.
+    if let Some(dir) = tools_dir() {
+        crate::update::remove_leftovers(&dir);
+    }
     // Grow C: into space added on the Mac, if any. Off the main path: it
     // takes a few seconds and nothing waits for it.
     std::thread::spawn(|| match crate::disk::extend_system_drive() {
@@ -723,6 +765,38 @@ pub mod service {
                 .map_err(|e| format!("starting the service: {e}"))?;
         }
         Ok(())
+    }
+
+    /// Stops the service and starts it again (after an update): run as a
+    /// separate process, which waits for the service to send its answer.
+    pub fn restart() -> Result<(), String> {
+        std::thread::sleep(Duration::from_secs(2));
+        let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+            .map_err(|e| format!("opening the service manager: {e}"))?;
+        let service = manager
+            .open_service(
+                SERVICE_NAME,
+                ServiceAccess::QUERY_STATUS | ServiceAccess::START | ServiceAccess::STOP,
+            )
+            .map_err(|e| format!("opening the service: {e}"))?;
+        let _ = service.stop();
+        let mut stopped = false;
+        for _ in 0..150 {
+            match service.query_status() {
+                Ok(s) if s.current_state == ServiceState::Stopped => {
+                    stopped = true;
+                    break;
+                }
+                Err(e) => return Err(e.to_string()),
+                _ => std::thread::sleep(Duration::from_millis(200)),
+            }
+        }
+        if !stopped {
+            return Err("the service did not stop".into());
+        }
+        service
+            .start::<&str>(&[])
+            .map_err(|e| format!("starting the service: {e}"))
     }
 
     /// Stops and removes the service and the agent's logon entry.

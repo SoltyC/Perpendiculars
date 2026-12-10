@@ -34,6 +34,8 @@ pub struct GuestInfo {
     pub ip_addresses: Vec<String>,
     /// virtio drivers Windows loads at boot (see [`BOOT_DRIVERS`]).
     pub boot_drivers: Vec<String>,
+    /// [`perp_proto::tools_digest`] of the installed tools, when known.
+    pub tools_digest: Option<String>,
 }
 
 /// virtio storage drivers whose boot-start install the engine wants to
@@ -49,6 +51,7 @@ impl GuestInfo {
             hostname: self.hostname.clone(),
             ip_addresses: self.ip_addresses.clone(),
             boot_drivers: self.boot_drivers.clone(),
+            tools_digest: self.tools_digest.clone(),
         }
     }
 }
@@ -60,10 +63,23 @@ pub trait Guest: Send + Sync + 'static {
     fn set_time(&self, unix_ms: i64) -> Result<(), String>;
     /// Starts a clean shutdown or restart and returns at once.
     fn shutdown(&self, mode: ShutdownMode) -> Result<(), String>;
+    /// Puts new guest tools (file name, contents) in place of the
+    /// installed ones; they take over at [`Guest::restart_tools`].
+    fn update_tools(&self, _files: &[(String, Vec<u8>)]) -> Result<(), String> {
+        Err("these guest tools cannot update themselves".into())
+    }
+    /// Restarts the guest tools a moment from now, once the answer to the
+    /// update has gone out.
+    fn restart_tools(&self) {}
 }
 
 /// Features the guest tools implement.
-pub const GUEST_FEATURES: &[&str] = &[feature::GUEST_INFO, feature::TIME_SYNC, feature::SHUTDOWN];
+pub const GUEST_FEATURES: &[&str] = &[
+    feature::GUEST_INFO,
+    feature::TIME_SYNC,
+    feature::SHUTDOWN,
+    feature::TOOLS_UPDATE,
+];
 
 pub fn guest_hello() -> Hello {
     guest_hello_with(None)
@@ -110,6 +126,8 @@ struct State {
     /// none does comes from an engine that is new to us (the VM was
     /// suspended and resumed): we say Hello back so it learns our features.
     hello_pending: bool,
+    /// New guest tools received so far.
+    staged: crate::update::Staged,
     done: bool,
 }
 
@@ -347,6 +365,24 @@ fn handle<W: Write>(
                 log::info(&format!("could not set the clock: {e}"));
             }
         }
+        Message::ToolsFile { name, sha256 } if shared.has(feature::TOOLS_UPDATE) => {
+            shared.state().staged.add(&name, &sha256, payload);
+        }
+        Message::ToolsInstall { version } if shared.has(feature::TOOLS_UPDATE) => {
+            let staged = shared.state().staged.take();
+            let result = staged.and_then(|files| guest.update_tools(&files));
+            match &result {
+                Ok(()) => log::info(&format!("installed guest tools {version}; restarting")),
+                Err(e) => log::info(&format!("could not install guest tools {version}: {e}")),
+            }
+            shared.send(&Message::ToolsInstalled {
+                ok: result.is_ok(),
+                detail: result.clone().err().unwrap_or_default(),
+            })?;
+            if result.is_ok() {
+                guest.restart_tools();
+            }
+        }
         Message::Shutdown { mode } if shared.has(feature::SHUTDOWN) => {
             log::info(&format!("the Mac asked for {mode:?}"));
             match guest.shutdown(mode) {
@@ -438,12 +474,17 @@ mod tests {
     use std::os::unix::net::UnixStream;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    type Files = Vec<(String, Vec<u8>)>;
+
     #[derive(Default)]
     struct FakeGuest {
         info: Mutex<GuestInfo>,
         times: Mutex<Vec<i64>>,
         shutdowns: Mutex<Vec<ShutdownMode>>,
         info_calls: AtomicUsize,
+        /// Each update's files: (name, contents).
+        updates: Mutex<Vec<Files>>,
+        restarts: AtomicUsize,
     }
 
     impl Guest for FakeGuest {
@@ -459,6 +500,13 @@ mod tests {
             self.shutdowns.lock().unwrap().push(mode);
             Ok(())
         }
+        fn update_tools(&self, files: &[(String, Vec<u8>)]) -> Result<(), String> {
+            self.updates.lock().unwrap().push(files.to_vec());
+            Ok(())
+        }
+        fn restart_tools(&self) {
+            self.restarts.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     fn fake() -> Arc<FakeGuest> {
@@ -470,6 +518,7 @@ mod tests {
             hostname: "PERP-TEST".into(),
             ip_addresses: vec!["10.0.2.15".into()],
             boot_drivers: vec!["viostor".into()],
+            tools_digest: Some("ab".repeat(32)),
         };
         Arc::new(g)
     }
@@ -566,6 +615,73 @@ mod tests {
         assert_eq!(*guest.times.lock().unwrap(), vec![1_700_000_000_000]);
         assert_eq!(*guest.shutdowns.lock().unwrap(), vec![ShutdownMode::Reboot]);
 
+        drop(host);
+        session.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn installs_new_tools_and_restarts() {
+        let guest = fake();
+        let (mut host, session) = start(guest.clone());
+        recv(&mut host);
+        host.send(&Message::Hello(host_hello(perp_proto::feature::ALL)), &[])
+            .unwrap();
+        match recv_skip_hello(&mut host) {
+            Message::GuestInfo { tools_digest, .. } => {
+                assert_eq!(tools_digest, Some("ab".repeat(32)))
+            }
+            other => panic!("expected GuestInfo, got {other:?}"),
+        }
+
+        let tools_file = |name: &str, data: &[u8], sha256: String| {
+            (
+                Message::ToolsFile {
+                    name: name.into(),
+                    sha256,
+                },
+                data.to_vec(),
+            )
+        };
+        let install = Message::ToolsInstall {
+            version: "9.9.9".into(),
+        };
+
+        // A damaged file: nothing is installed.
+        let (m, p) = tools_file("perp-agent.exe", b"agent", "00".repeat(32));
+        host.send(&m, &p).unwrap();
+        host.send(&install, &[]).unwrap();
+        match recv_skip_hello(&mut host) {
+            Message::ToolsInstalled { ok, detail } => {
+                assert!(!ok);
+                assert_eq!(detail, "perp-agent.exe arrived damaged");
+            }
+            other => panic!("expected ToolsInstalled, got {other:?}"),
+        }
+        assert!(guest.updates.lock().unwrap().is_empty());
+
+        for (name, data) in [
+            ("perp-service.exe", &b"service"[..]),
+            ("perp-agent.exe", b"agent"),
+        ] {
+            let (m, p) = tools_file(name, data, perp_proto::sha256_hex(data));
+            host.send(&m, &p).unwrap();
+        }
+        host.send(&install, &[]).unwrap();
+        assert_eq!(
+            recv_skip_hello(&mut host),
+            Message::ToolsInstalled {
+                ok: true,
+                detail: String::new()
+            }
+        );
+        assert_eq!(
+            *guest.updates.lock().unwrap(),
+            vec![vec![
+                ("perp-agent.exe".to_string(), b"agent".to_vec()),
+                ("perp-service.exe".to_string(), b"service".to_vec()),
+            ]]
+        );
+        assert_eq!(guest.restarts.load(Ordering::SeqCst), 1);
         drop(host);
         session.join().unwrap().unwrap();
     }

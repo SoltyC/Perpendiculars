@@ -537,6 +537,26 @@ can without the M4"):
     far) show it; the log says each restart and the total at the end. The
     phase names are a guess from one M4 install: check the counts on the
     next one (CHECKLIST row "Install progress").
+12. **Guest tools update themselves from the Mac.** `perpctl update-tools
+    NAME [--from DIR]` (and an **Update** button on the app's VM page when
+    `list --json` says `guest_tools_update`) sends `perp-service.exe` and
+    `perp-agent.exe` over the agent channel (new feature `tools-update`:
+    `ToolsFile` frames with the file as payload and its SHA-256, then
+    `ToolsInstall`; the guest answers `ToolsInstalled`). The service checks
+    the names and hashes, writes `<name>.new`, renames the running file to
+    `<name>.old` (Windows allows renaming a running program) and moves the
+    new one in, rolling back on any error (`guest/windows/service/src/
+    update.rs`, tested on Linux and in the Windows CI job). It then starts
+    `perp-service.exe restart-service`, which waits 2 s and has the service
+    manager restart PerpService; the agent notices its own file changed
+    (checked every 5 s) and starts the new copy with `--relaunched`, which
+    waits for the logon's mutex. `.old` files go at the next service start.
+    Guest info carries `tools_digest` (SHA-256 over both files' hashes,
+    `perp_proto::tools_digest`), so perpctl compares it with its own copy.
+    Tools installed before this have no `tools-update`: reinstall them once
+    from the setup disc (perpctl says so). An engine test sends 6 MB
+    through the real guest session into a folder. Not run on Windows:
+    CHECKLIST row "Guest tools update".
 
 Not done: the firmware bisect round 2 result. The owner ran it on the M4
 (11 December) but the output wasn't in the repository or any doc this

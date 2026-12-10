@@ -134,6 +134,8 @@ final class Library: ObservableObject {
     func resume(_ vm: VMSummary) { perform(vm.name, ["resume", vm.name]) }
     func delete(_ vm: VMSummary) { perform(vm.name, ["delete", vm.name, "--yes"]) }
     func finishSetup(_ vm: VMSummary) { perform(vm.name, ["finish-setup", vm.name]) }
+    /// Installs the app's guest tools in Windows; they restart by themselves.
+    func updateGuestTools(_ vm: VMSummary) { perform(vm.name, ["update-tools", vm.name]) }
 
     func takeSnapshot(_ vm: VMSummary, named name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)

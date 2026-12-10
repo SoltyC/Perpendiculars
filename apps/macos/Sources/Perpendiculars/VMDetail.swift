@@ -204,6 +204,18 @@ struct VMDetail: View {
                     Label(notice, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                 }
+                if vm.canUpdateGuestTools {
+                    HStack {
+                        Label("Newer guest tools came with this version of Perpendiculars.",
+                              systemImage: "arrow.down.circle")
+                            .foregroundStyle(.secondary)
+                            .font(.callout)
+                        Button("Update") { library.updateGuestTools(vm) }
+                            .controlSize(.small)
+                            .disabled(library.busy.contains(vm.name))
+                            .help("Install them in Windows. Clipboard and shared folders pause for a few seconds while they restart.")
+                    }
+                }
                 if let returned = vm.memoryReturned, vm.isRunning {
                     Label("Windows gave \(ByteCountFormatter.string(fromByteCount: Int64(returned), countStyle: .memory)) of memory back to the Mac, which was running short. It gets it back when the Mac has memory again.",
                           systemImage: "memorychip")

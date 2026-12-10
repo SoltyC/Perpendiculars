@@ -927,6 +927,7 @@ fn guest_status(agent: &AgentLink) -> Option<GuestStatus> {
         boot_drivers: a.boot_drivers,
         display_mode: a.display_mode.map(|(w, h, _)| [w, h]),
         display_scale: a.display_mode.map(|(_, _, scale)| scale),
+        tools_digest: a.tools_digest,
         shared_folders: a
             .shared_folders
             .into_iter()
@@ -1167,7 +1168,66 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
             height,
             scale_percent,
         } => set_display_size(&sh, width, height, scale_percent),
+        Request::UpdateGuestTools { dir } => {
+            let files = read_guest_tools(Path::new(&dir))?;
+            let agent = Arc::clone(&sh.agent);
+            // Sending and installing takes seconds: let status in meanwhile.
+            drop(sh);
+            update_guest_tools(&agent, &files)
+        }
     }
+}
+
+/// How long Windows may take to install new guest tools.
+const TOOLS_UPDATE_WAIT: Duration = Duration::from_secs(60);
+
+/// The guest tools files in `dir`, by name.
+fn read_guest_tools(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, ApiError> {
+    if !dir.is_absolute() {
+        return Err(ApiError::new(
+            "invalid",
+            "the guest tools folder must be an absolute path",
+        ));
+    }
+    perp_proto::TOOLS_FILES
+        .iter()
+        .map(|name| {
+            let data = std::fs::read(dir.join(name)).map_err(|e| {
+                ApiError::new(
+                    "invalid",
+                    format!("reading {}: {e}", dir.join(name).display()),
+                )
+            })?;
+            if data.len() > perp_proto::MAX_PAYLOAD {
+                return Err(ApiError::new("invalid", format!("{name} is too large")));
+            }
+            Ok((name.to_string(), data))
+        })
+        .collect()
+}
+
+fn update_guest_tools(agent: &AgentLink, files: &[(String, Vec<u8>)]) -> Result<Value, ApiError> {
+    use agent::UpdateError;
+    let version = env!("CARGO_PKG_VERSION");
+    log(format!("guest tools: sending version {version} to Windows"));
+    agent
+        .update_tools(files, version, TOOLS_UPDATE_WAIT)
+        .map_err(|e| {
+            let code = match e {
+                UpdateError::NotConnected => "no_tools",
+                UpdateError::Unsupported => "unsupported",
+                UpdateError::Failed(_) => "failed",
+                UpdateError::NoAnswer => "no_answer",
+            };
+            ApiError::new(code, e.to_string())
+        })?;
+    let digest = perp_proto::tools_digest(|name| {
+        files
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, data)| data.clone())
+    });
+    to_value(perp_engine_api::GuestToolsUpdated { digest })
 }
 
 fn usb_target(a: &perp_engine_api::UsbAttachment) -> perp_qemu::usb::Target {

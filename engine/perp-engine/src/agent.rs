@@ -49,6 +49,37 @@ pub struct AgentState {
     pub display_mode: Option<(u32, u32, u32)>,
     /// What Windows made of the shared folders.
     pub shared_folders: Vec<MappedFolder>,
+    /// [`perp_proto::tools_digest`] of the tools installed in Windows.
+    pub tools_digest: Option<String>,
+    /// The guest tools' answer to the last update: ok, and why not.
+    pub tools_answer: Option<(bool, String)>,
+}
+
+/// Why new guest tools were not installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateError {
+    /// The guest tools are not running in Windows.
+    NotConnected,
+    /// They are too old to be updated this way.
+    Unsupported,
+    /// They tried and said why it failed.
+    Failed(String),
+    /// No answer in time.
+    NoAnswer,
+}
+
+impl std::fmt::Display for UpdateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotConnected => write!(f, "the guest tools are not running in Windows"),
+            Self::Unsupported => write!(
+                f,
+                "the guest tools in Windows are too old to update themselves: install them again from the guest tools disc"
+            ),
+            Self::Failed(why) => write!(f, "Windows could not install them: {why}"),
+            Self::NoAnswer => write!(f, "the guest tools did not answer"),
+        }
+    }
 }
 
 /// Where the Mac's shared folders are served and how to log on.
@@ -109,7 +140,12 @@ pub struct AgentLink {
 /// folders and a resizable display. Only features both sides list are
 /// used, so each one the engine sends messages for must be here.
 fn host_features(clipboard: bool, shared_folders: bool, display: bool) -> Vec<String> {
-    let mut f = vec![feature::GUEST_INFO, feature::TIME_SYNC, feature::SHUTDOWN];
+    let mut f = vec![
+        feature::GUEST_INFO,
+        feature::TIME_SYNC,
+        feature::SHUTDOWN,
+        feature::TOOLS_UPDATE,
+    ];
     if clipboard {
         f.push(feature::CLIPBOARD);
     }
@@ -194,6 +230,50 @@ impl AgentLink {
             return Err("the guest tools are not running in Windows".into());
         }
         self.inner.send(message, &[])
+    }
+
+    /// Sends new guest tools (file name, contents) and has Windows install
+    /// them, waiting up to `wait` for the answer. On success the tools
+    /// restart and connect again a few seconds later.
+    pub fn update_tools(
+        &self,
+        files: &[(String, Vec<u8>)],
+        version: &str,
+        wait: Duration,
+    ) -> Result<(), UpdateError> {
+        if !self.state().connected {
+            return Err(UpdateError::NotConnected);
+        }
+        if !self.has(feature::TOOLS_UPDATE) {
+            return Err(UpdateError::Unsupported);
+        }
+        lock(&self.inner.state).tools_answer = None;
+        let lost = |_| UpdateError::NotConnected;
+        for (name, data) in files {
+            let header = Message::ToolsFile {
+                name: name.clone(),
+                sha256: perp_proto::sha256_hex(data),
+            };
+            self.inner.send(&header, data).map_err(lost)?;
+        }
+        let install = Message::ToolsInstall {
+            version: version.into(),
+        };
+        self.inner.send(&install, &[]).map_err(lost)?;
+        let deadline = std::time::Instant::now() + wait;
+        loop {
+            if let Some((ok, detail)) = lock(&self.inner.state).tools_answer.take() {
+                return if ok {
+                    Ok(())
+                } else {
+                    Err(UpdateError::Failed(detail))
+                };
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(UpdateError::NoAnswer);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// Says Hello first. After a resume the guest tools think they are
@@ -332,9 +412,11 @@ impl Inner {
                 hostname,
                 ip_addresses,
                 boot_drivers,
+                tools_digest,
             } => {
                 let mut s = lock(&self.state);
                 s.boot_drivers = boot_drivers;
+                s.tools_digest = tools_digest;
                 s.os_name = Some(os_name);
                 s.os_version = Some(os_version);
                 s.os_build = Some(os_build);
@@ -354,6 +436,14 @@ impl Inner {
                     "guest tools: Windows' screen is {width}×{height} at {scale_percent}%"
                 ));
                 lock(&self.state).display_mode = Some((width, height, scale_percent));
+            }
+            Message::ToolsInstalled { ok, detail } => {
+                if ok {
+                    log("guest tools: the new tools are installed; they restart now".into());
+                } else {
+                    log(format!("guest tools: the update failed: {detail}"));
+                }
+                lock(&self.state).tools_answer = Some((ok, detail));
             }
             Message::SharedFoldersMapped { results } => {
                 for r in &results {
@@ -442,6 +532,7 @@ mod tests {
                     hostname: "WINDOWS-11".into(),
                     ip_addresses: vec!["10.0.2.15".into()],
                     boot_drivers: vec!["viostor".into()],
+                    tools_digest: Some("ef".repeat(32)),
                 },
                 &[],
             )
@@ -450,6 +541,12 @@ mod tests {
             s.hostname.as_deref() == Some("WINDOWS-11")
         });
         assert_eq!(link.state().boot_drivers, vec!["viostor".to_string()]);
+        assert_eq!(link.state().tools_digest, Some("ef".repeat(32)));
+        assert_eq!(
+            link.update_tools(&[], "1", Duration::from_secs(1)),
+            Err(UpdateError::Unsupported),
+            "these tools did not offer updates"
+        );
 
         link.send(&Message::Shutdown {
             mode: ShutdownMode::PowerOff,
@@ -486,6 +583,83 @@ mod tests {
         wait_for(&link, "reconnection", |s| {
             s.connected && s.software.as_deref() == Some("again")
         });
+        link.stop();
+    }
+
+    #[test]
+    fn sends_new_guest_tools() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = tmp.path().join("agent.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let link = Arc::new(AgentLink::start(sock, quiet));
+        let files = vec![
+            ("perp-service.exe".to_string(), b"service".to_vec()),
+            ("perp-agent.exe".to_string(), b"agent".to_vec()),
+        ];
+        assert_eq!(
+            link.update_tools(&files, "2.0", Duration::from_secs(1)),
+            Err(UpdateError::NotConnected)
+        );
+
+        let (stream, _) = listener.accept().unwrap();
+        let mut guest = Channel::new(stream);
+        guest
+            .handshake(Hello {
+                protocol_version: PROTOCOL_VERSION,
+                role: Role::Guest,
+                software: "tools".into(),
+                features: vec![feature::TOOLS_UPDATE.into()],
+            })
+            .unwrap();
+        wait_for(&link, "connection", |s| s.connected);
+
+        for answer in [(false, "disk full"), (true, "")] {
+            let updater = {
+                let (link, files) = (link.clone(), files.clone());
+                std::thread::spawn(move || link.update_tools(&files, "2.0", Duration::from_secs(5)))
+            };
+            for (name, data) in &files {
+                let frame = guest.recv().unwrap();
+                assert_eq!(
+                    frame.message,
+                    Incoming::Known(Message::ToolsFile {
+                        name: name.clone(),
+                        sha256: perp_proto::sha256_hex(data),
+                    })
+                );
+                assert_eq!(&frame.payload, data);
+            }
+            assert_eq!(
+                guest.recv().unwrap().message,
+                Incoming::Known(Message::ToolsInstall {
+                    version: "2.0".into()
+                })
+            );
+            guest
+                .send(
+                    &Message::ToolsInstalled {
+                        ok: answer.0,
+                        detail: answer.1.into(),
+                    },
+                    &[],
+                )
+                .unwrap();
+            let result = updater.join().unwrap();
+            if answer.0 {
+                assert_eq!(result, Ok(()));
+            } else {
+                assert_eq!(result, Err(UpdateError::Failed("disk full".into())));
+            }
+        }
+
+        // No answer: the caller is not left waiting.
+        let started = Instant::now();
+        let updater = {
+            let (link, files) = (link.clone(), files.clone());
+            std::thread::spawn(move || link.update_tools(&files, "2.0", Duration::from_millis(300)))
+        };
+        assert_eq!(updater.join().unwrap(), Err(UpdateError::NoAnswer));
+        assert!(started.elapsed() < Duration::from_secs(3));
         link.stop();
     }
 

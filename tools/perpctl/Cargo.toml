@@ -23,6 +23,7 @@ clap.workspace = true
 libc.workspace = true
 perp-engine = { path = "../../engine/perp-engine" }
 perp-engine-api.workspace = true
+perp-proto.workspace = true
 perp-qemu.workspace = true
 perp-unattend.workspace = true
 perp-vm.workspace = true

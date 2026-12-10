@@ -101,6 +101,23 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scale_percent: Option<u32>,
     },
+    /// Installs the guest tools in `dir` (an absolute path holding
+    /// `perp-service.exe` and `perp-agent.exe`) in Windows, through the
+    /// running guest tools, which then restart. Waits for Windows' answer.
+    /// Returns [`GuestToolsUpdated`]. Errors: "no_tools" (not running),
+    /// "unsupported" (tools too old to update themselves), "failed",
+    /// "no_answer", "invalid" (the files).
+    UpdateGuestTools {
+        dir: String,
+    },
+}
+
+/// Result of [`Request::UpdateGuestTools`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestToolsUpdated {
+    /// The installed tools' digest once they restart, as
+    /// [`GuestStatus::tools_digest`] will show it.
+    pub digest: String,
 }
 
 /// Result of [`Request::SetDisplaySize`].
@@ -332,6 +349,10 @@ pub struct GuestStatus {
     /// Mac folders and the drives Windows mapped them to.
     #[serde(default)]
     pub shared_folders: Vec<SharedFolderStatus>,
+    /// Fingerprint of the guest tools installed in Windows, to compare with
+    /// that of the tools on the Mac. Older tools do not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

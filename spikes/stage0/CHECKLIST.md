@@ -92,6 +92,7 @@ have them; the rows marked *tools* then don't apply.)
 | Computer name, language, keyboard and time zone are right | | |
 | *tools*: `perpctl status` shows "guest tools connected" with the Windows version and build | | |
 | *tools*: `perpctl restart` restarts Windows cleanly | | |
+| *tools*: Guest tools update: with tools built from an older commit installed (they must already have `tools-update`), `perpctl status` shows "update  newer guest tools" and the app's VM page an Update button; `perpctl update-tools NAME` says "Installed"; within ~10 s status shows the tools connected again, the update line is gone, the clipboard still works (the agent restarted: `%LOCALAPPDATA%\Perpendiculars\perp-agent.log` says "starting the new agent"), and after a Windows restart no `.old` files remain in the tools folder | `perpctl`; app | |
 | *tools*: text copied on the Mac pastes in Notepad, and back | | |
 | *tools*: formatted text (a web page) and an image (Cmd-Ctrl-Shift-4) paste in WordPad/Paint, and a Snipping Tool capture pastes on the Mac | | |
 | *tools*: after the first stop, `perpctl status` lists no installer discs (removed by themselves) | | |

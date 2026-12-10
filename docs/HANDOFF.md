@@ -268,7 +268,15 @@ run on real Apple hardware yet. Everything so far is verified on Linux
     formula; every module built in, so nothing is looked up under the
     build's paths after bundling), with `patches/samba/`. CI builds it
     (cached), bundles it with `--samba PREFIX` and runs the SMB test with
-    share listing on it.
+    share listing on it. Its configure needs the Perl module Parse::Yapp,
+    pinned in `samba.pin` too (CPAN, by the SHA-256 in CPAN's CHECKSUMS).
+20. Our own swtpm and libtpms: `tools/bundle/build-swtpm.sh` fetches both
+    with git at the release tags in `swtpm.pin` (0.10.2 each) and refuses
+    to build unless each tag is the pinned commit; only the `swtpm`
+    program (no gnutls/swtpm_cert, CUSE or tests); source archives made
+    with `git archive` into the prefix for publishing. GitHub archive
+    downloads aren't served in the development container (only git reads
+    of public repositories), hence git.
 18. Windows' pointer as the Mac pointer (resizable display). Reading
     QEMU's source showed that with virtio-gpu the guest's pointer never
     reaches the screen picture: QEMU's VNC server sends it only to clients
@@ -287,11 +295,10 @@ run on real Apple hardware yet. Everything so far is verified on Linux
 
 ## Next steps, in order
 
-1. Bundling follow-up: QEMU and Samba are pinned (items 17, 19); swtpm
-   (with libtpms) and the libraries (glib, gnutls, krb5, ...) still come
-   from whatever Homebrew has that day. swtpm next; its sources are on
-   GitHub (stefanberger/swtpm, libtpms), so the environment needs
-   codeload.github.com.
+1. Bundling follow-up: QEMU, Samba and swtpm are pinned (items 17, 19,
+   20); the libraries they use (glib, gnutls, krb5, openssl, ...) still
+   come from whatever Homebrew has that day. Pinning those means building
+   a dozen libraries; worth it before 1.0, not urgent.
 2. Display follow-ups: try the screen window on the M4 (keyboard
    layouts, the Mac shortcuts, trackpad scroll speed, the hidden Mac
    pointer); zero-copy (IOSurface + Metal) if copying frames costs too

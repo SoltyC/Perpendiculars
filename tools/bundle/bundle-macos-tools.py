@@ -4,7 +4,7 @@
 """Makes QEMU, swtpm and Samba self-contained, for the app.
 
     tools/bundle/bundle-macos-tools.py [--qemu PREFIX] [--samba PREFIX]
-                                       [--with-smbclient] OUT_DIR
+                                       [--swtpm PREFIX] [--with-smbclient] OUT_DIR
 
 Copies the programs the engine runs and every library they load (except
 macOS's own) into OUT_DIR:
@@ -21,11 +21,11 @@ everything again (ad hoc), keeping QEMU's Hypervisor.framework entitlement.
 OUT_DIR goes to Perpendiculars.app/Contents/Resources/qemu, where the engine
 looks first. Needs macOS with Homebrew and `brew install swtpm samba`.
 
---qemu PREFIX and --samba PREFIX take QEMU and Samba from our own builds
-(tools/bundle/build-qemu.sh, build-samba.sh: the releases pinned in
-qemu.pin and samba.pin, with our patches); without them, from Homebrew
-(`brew install qemu samba`). The libraries they use (glib, gnutls, ...)
-come from Homebrew either way.
+--qemu, --samba and --swtpm PREFIX take QEMU, Samba and swtpm from our own
+builds (tools/bundle/build-qemu.sh, build-samba.sh, build-swtpm.sh: the
+releases pinned in the .pin files, with our patches); without them, from
+Homebrew (`brew install qemu samba swtpm`). The libraries they use (glib,
+gnutls, ...) come from Homebrew either way.
 
 QEMU and Samba are GPL: SOURCES.txt says where their sources are, and CI
 publishes the source archives beside the binaries (brew fetch, and QEMU's
@@ -128,7 +128,7 @@ def main():
     args = sys.argv[1:]
     programs = dict(PROGRAMS)
     own = {}   # package -> prefix of our own build
-    for package in ("qemu", "samba"):
+    for package in ("qemu", "samba", "swtpm"):
         flag = "--" + package
         if flag in args:
             i = args.index(flag)
@@ -266,7 +266,8 @@ def main():
     # Where it all came from, for the licences.
     info = json.loads(run("brew", "info", "--json=v2", "--installed"))
     lines = ["Built from Homebrew packages; sources at the URLs below.", ""]
-    licences = {"qemu": "GPL-2.0-only", "samba": "GPL-3.0-or-later"}
+    licences = {"qemu": "GPL-2.0-only", "samba": "GPL-3.0-or-later",
+                "swtpm": "BSD-3-Clause; libtpms BSD-3-Clause"}
     if own:
         names = " and ".join(sorted(own))
         lines = [f"Our own builds of {names}; the rest comes from Homebrew packages.",
@@ -275,8 +276,9 @@ def main():
         with open(os.path.join(base, "PERP-BUILD.txt")) as fh:
             build = dict(line.rstrip("\n").split(": ", 1) if ": " in line else ("name", line.strip())
                          for line in fh if line.strip())
+        pin = build.get("pin") or f"sha256 {build['sha256']}"
         lines.append(f"{package} {build['name'].split()[-1]} ({licences[package]}) {build['source']}"
-                     f" (sha256 {build['sha256']}; our patches: {build['patches']})")
+                     f" ({pin}; our patches: {build['patches']})")
     for f in sorted(info.get("formulae", []), key=lambda f: f["name"]):
         if f["name"] not in packages:
             continue
@@ -292,7 +294,13 @@ def main():
     os.makedirs(lic_dir)
     missing = []
     for package, base in sorted(own.items()):
-        shutil.copytree(os.path.join(base, "licenses"), os.path.join(lic_dir, package))
+        src = os.path.join(base, "licenses")
+        subdirs = [d for d in sorted(os.listdir(src)) if os.path.isdir(os.path.join(src, d))]
+        if subdirs:  # one folder per package (swtpm and libtpms)
+            for d in subdirs:
+                shutil.copytree(os.path.join(src, d), os.path.join(lic_dir, d))
+        else:
+            shutil.copytree(src, os.path.join(lic_dir, package))
     for name in sorted(packages):
         keg = os.path.realpath(os.path.join(prefix, "opt", name))
         found = [f for f in sorted(os.listdir(keg)) if licence_file.match(f)

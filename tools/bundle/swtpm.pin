@@ -1,0 +1,14 @@
+# The swtpm and libtpms releases Perpendiculars ships, built by
+# tools/bundle/build-swtpm.sh. Sourced by bash and read by
+# bundle-macos-tools.py: NAME="value" lines only.
+# Both are fetched with git at the release tag, and the build refuses to go
+# on unless the tag is the commit named here (git's content hash). To move
+# to new releases, change the tag and the commit together.
+LIBTPMS_VERSION="0.10.2"
+LIBTPMS_GIT="https://github.com/stefanberger/libtpms"
+LIBTPMS_TAG="v0.10.2"
+LIBTPMS_COMMIT="03ff2481e133540be3b3ffe3daa1483d2a73d967"
+SWTPM_VERSION="0.10.2"
+SWTPM_GIT="https://github.com/stefanberger/swtpm"
+SWTPM_TAG="v0.10.2"
+SWTPM_COMMIT="32b5a0575991a73398de9749d63cafd847008af2"

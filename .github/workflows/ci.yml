@@ -149,13 +149,16 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      # QEMU and Samba are our own builds of the releases pinned in
-      # tools/bundle/*.pin; their libraries and swtpm come from Homebrew.
-      - run: brew install ninja pkgconf glib pixman libslirp libusb gnutls krb5 bison swtpm mtools dosfstools
+      # QEMU, Samba and swtpm are our own builds of the releases pinned in
+      # tools/bundle/*.pin; their libraries come from Homebrew.
+      - run: |
+          brew install ninja pkgconf glib pixman libslirp libusb gnutls krb5 bison \
+            autoconf automake libtool openssl@3 json-glib libtasn1 mtools dosfstools
       - name: Versions of the libraries (part of the build cache keys)
         run: |
           brew list --versions glib pixman libslirp libusb | tee qemu-deps.txt
           brew list --versions gnutls krb5 | tee samba-deps.txt
+          brew list --versions glib json-glib libtasn1 openssl@3 | tee swtpm-deps.txt
       - uses: actions/cache@v4
         id: qemu-cache
         with:
@@ -174,18 +177,28 @@ jobs:
         if: steps.samba-cache.outputs.cache-hit != 'true'
         run: tools/bundle/build-samba.sh build/samba-prefix
       - run: cat build/samba-prefix/PERP-BUILD.txt
+      - uses: actions/cache@v4
+        id: swtpm-cache
+        with:
+          path: build/swtpm-prefix
+          key: swtpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/bundle/swtpm.pin', 'tools/bundle/build-swtpm.sh', 'tools/bundle/patches/libtpms/**', 'tools/bundle/patches/swtpm/**', 'swtpm-deps.txt') }}
+      - name: Build swtpm and libtpms (pinned releases, our patches)
+        if: steps.swtpm-cache.outputs.cache-hit != 'true'
+        run: tools/bundle/build-swtpm.sh build/swtpm-prefix
+      - run: cat build/swtpm-prefix/PERP-BUILD.txt
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p perp-qemu --no-run
       - name: Bundle QEMU, swtpm and Samba
         run: |
-          own="--qemu build/qemu-prefix --samba build/samba-prefix"
+          own="--qemu build/qemu-prefix --samba build/samba-prefix --swtpm build/swtpm-prefix"
           python3 tools/bundle/bundle-macos-tools.py $own build/qemu
           python3 tools/bundle/bundle-macos-tools.py $own --with-smbclient build/qemu-test
           grep -q "^qemu .*our patches" build/qemu/SOURCES.txt
           grep -q "^samba .*our patches" build/qemu/SOURCES.txt
+          grep -q "^swtpm .*our patches" build/qemu/SOURCES.txt
           ls build/qemu/licenses
-          test -d build/qemu/licenses/qemu && test -d build/qemu/licenses/samba
+          test -d build/qemu/licenses/qemu && test -d build/qemu/licenses/samba && test -d build/qemu/licenses/swtpm && test -d build/qemu/licenses/libtpms
       # The GPL wants the sources beside the binaries: QEMU's pinned archive
       # with our patches, and the archives Homebrew built the rest from.
       - name: Source archives of the bundled packages
@@ -203,6 +216,9 @@ jobs:
           done
           cp tools/bundle/patches/qemu/* sources/qemu-patches/
           cp tools/bundle/patches/samba/* sources/samba-patches/
+          cp build/swtpm-prefix/sources/*.tar.gz sources/
+          mkdir -p sources/swtpm-patches
+          cp tools/bundle/patches/swtpm/* tools/bundle/patches/libtpms/* sources/swtpm-patches/
           while read -r pkg; do
             if brew fetch --quiet --build-from-source "$pkg"; then
               cp "$(brew --cache --build-from-source "$pkg")" sources/
@@ -212,7 +228,7 @@ jobs:
           done < build/qemu/licenses/packages.txt
           cp build/qemu/SOURCES.txt sources/
           ls -la sources
-          ls sources | grep -q -i '^.*qemu-' && ls sources | grep -q -i 'samba-' && ls sources | grep -q -i 'swtpm'
+          ls sources | grep -q -i '^.*qemu-' && ls sources | grep -q -i 'samba-' && ls sources | grep -q -i 'swtpm-' && ls sources | grep -q -i 'libtpms-'
       - uses: actions/upload-artifact@v4
         with:
           name: perpendiculars-sources
@@ -223,7 +239,7 @@ jobs:
           merge-multiple: true
           path: build/firmware
       # From here on only the bundled copies exist.
-      - run: brew uninstall --ignore-dependencies swtpm glib pixman libslirp libusb gnutls krb5
+      - run: brew uninstall --ignore-dependencies glib pixman libslirp libusb gnutls krb5 json-glib libtasn1 openssl@3
       - name: The bundled programs start and load nothing from Homebrew
         run: |
           for p in qemu-system-aarch64 swtpm smbd pdbedit samba-dcerpcd; do

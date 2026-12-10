@@ -18,7 +18,9 @@ run on real Apple hardware yet. Everything so far is verified on Linux
   request, from 10 December 2026), with their GitHub no-reply address:
   `Co-Authored-By: SoltyC <142778469+SoltyC@users.noreply.github.com>`.
   Put no model names in commits or code.
-- Never ship or redistribute Windows images or product keys.
+- Never ship or redistribute Windows images or licence keys. (Microsoft's
+  public generic install keys, which activate nothing, are in the answer
+  file when the user gives no key: the owner's decision, 10 December.)
 
 ## Start here
 
@@ -530,9 +532,9 @@ session could reach; ask for it.
    way), then fix or patch our build, then check `msinfo32` shows Secure Boot **On** and
    offer to mark ADR 0001 accepted.
 2. Open issues from the M4 report:
-   - Product key page: build 26300's Setup ignores an empty
-     `<ProductKey>`. The owner decides between Microsoft's generic install
-     key for the edition (installs, never activates) and keeping the page.
+   - Product key page: decided and done. Without a key, the answer file
+     has the edition's generic install key (`Edition::generic_install_key`),
+     so Setup shouldn't stop there; check on the next M4 install.
    - Windows puts its Recovery partition after C:. The guest service now
      handles it when the disk grows: it moves Windows RE into C:
      (`reagentc /disable`), deletes that partition, extends C: and turns

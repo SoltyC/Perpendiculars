@@ -7,7 +7,9 @@ licence texts and sources are.
 
 Windows is not part of Perpendiculars: you download it from Microsoft and
 use it under Microsoft's licence. Perpendiculars never ships Windows
-images or product keys.
+images or licence keys. When you give no key, the answer file uses
+Microsoft's public generic install key for the edition, which only picks
+the edition for Setup and activates nothing.
 
 ## QEMU, swtpm, Samba and their libraries
 

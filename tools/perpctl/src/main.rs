@@ -293,7 +293,9 @@ struct CreateArgs {
     /// Create the account without a password.
     #[arg(long)]
     no_password: bool,
-    /// Your Windows product key. Leave it out to activate later in Windows Settings.
+    /// Your Windows product key. Leave it out to install with Microsoft's
+    /// generic key for the edition (not activated) and enter yours later in
+    /// Windows Settings.
     #[arg(long)]
     product_key: Option<String>,
     /// Windows language, e.g. en-GB (default: your Mac's).
@@ -772,7 +774,8 @@ fn create(a: CreateArgs) -> Result<()> {
             );
             if u.product_key.is_none() {
                 println!(
-                    "  no product key: activate later in Windows Settings > System > Activation"
+                    "  no product key: Windows installs with Microsoft's generic key for {} and is not activated; enter yours later in Windows Settings > System > Activation",
+                    u.edition.image_name()
                 );
             }
             if u.time_zone.is_none() {

@@ -193,7 +193,8 @@ product key" was clicked through the engine's input API.
    language first, e.g. en-AU → en-GB or en-US) and keeps the Mac's
    locale for formats and keyboard; it prints "language: Windows in en-US,
    formats en-AU, keyboard en-AU". The page no longer appeared.
-5. **Product key page without a key (open, owner's decision).** With an
+5. **Product key page without a key (fixed: the owner chose the generic
+   key; the answer file now carries it when no key is given).** With an
    empty `<ProductKey>` and `WillShowUI=OnError`, this Setup (build 26300)
    asks for a key. Usual fix: Microsoft's generic install key for the
    chosen edition (installs only, never activates); the handoff says never

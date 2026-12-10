@@ -85,7 +85,7 @@ have them; the rows marked *tools* then don't apply.)
 | `perpctl info` shows hvf and finds QEMU, swtpm, firmware | | |
 | `create` accepts the ISO and lists the drivers it found | | |
 | Installer starts without pressing a key (engine.log: "installer prompt on the console") | | |
-| No questions during setup (if the product-key page appears without a key, note it) | | |
+| No questions during setup, including no product-key page without `--product-key` (Microsoft's generic key is in the answer file; Settings > System > Activation then says "not activated") | | |
 | Logs in by itself once, then the setup script runs (C:\Windows\Temp\perpendiculars-setup.log) | | |
 | Network works straight away (NetKVM installed from the setup disc) | | |
 | Computer name, language, keyboard and time zone are right | | |

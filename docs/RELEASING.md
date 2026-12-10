@@ -20,7 +20,9 @@ command-line `perpendiculars-preview.tar.gz`. A tag makes them a release.
 5. Write the notes (what is new, what is known not to work), then publish.
 
 Never attach Windows images, product keys or anything else from Microsoft
-other than the public Secure Boot certificates already in the firmware.
+other than the public Secure Boot certificates already in the firmware
+(and Microsoft's generic install keys in `core/unattend`, which activate
+nothing).
 
 ## Signing and notarization
 

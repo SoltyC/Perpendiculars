@@ -47,7 +47,7 @@ struct NewVMSheet: View {
                 } header: {
                     Text("Account and licence")
                 } footer: {
-                    Text("Perpendiculars never asks for or stores a product key beyond this VM's setup.")
+                    Text("Without a key, Windows installs with Microsoft's generic key for the edition and stays unactivated until you enter yours in Windows Settings. Perpendiculars never stores a product key beyond this VM's setup.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

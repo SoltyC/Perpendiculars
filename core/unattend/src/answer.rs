@@ -59,6 +59,26 @@ impl Edition {
         }
     }
 
+    /// Microsoft's generic install key for this edition (its "default
+    /// key"): Setup installs the edition with it and asks for no key, and
+    /// Windows stays unactivated until the user enters their own in
+    /// Settings > System > Activation. It is no licence and activates
+    /// nothing. Used when the user gives no key, because Setup in build
+    /// 26300 stops at the product-key page otherwise (the M4 report, item
+    /// 5; the owner's decision, 10 December 2026).
+    pub fn generic_install_key(self) -> &'static str {
+        match self {
+            Edition::Home => "YTMG3-N6DKC-DKB77-7M9GH-8HVX7",
+            Edition::HomeN => "4CPRK-NM3K3-X6XXQ-RXX86-WXCHW",
+            Edition::Pro => "VK7JG-NPHTM-C97JM-9MPGT-3V66T",
+            Edition::ProN => "2B87N-8KFHP-DKV6R-Y2C8J-PKCKT",
+            Edition::Education => "YNMGQ-8RYV3-4PGQ3-C8XTP-7CFBY",
+            Edition::EducationN => "84NGF-MHBT6-FXBX8-QWJK7-DRR8H",
+            Edition::ProEducation => "8PTT6-RNW4C-6V7J2-C2D3X-MHBPB",
+            Edition::ProForWorkstations => "DXG7C-N36C4-C4HTG-X4T3X-2YV77",
+        }
+    }
+
     pub fn from_slug(s: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -157,9 +177,9 @@ impl Default for Locale {
 #[derive(Debug, Clone)]
 pub struct UnattendOptions {
     pub edition: Edition,
-    /// `None`: Windows installs unactivated; the user activates later in
-    /// Settings. Setup may stop at the product-key page, where "I don't have
-    /// a product key" continues.
+    /// `None`: Windows installs with the edition's generic install key
+    /// ([`Edition::generic_install_key`]) and stays unactivated; the user
+    /// activates later in Settings.
     pub product_key: Option<ProductKey>,
     pub account: LocalAccount,
     pub computer_name: String,
@@ -272,9 +292,11 @@ impl UnattendOptions {
             "        <AcceptEula>true</AcceptEula>\n",
             "        <ProductKey>\n",
         ));
-        if let Some(key) = &self.product_key {
-            let _ = writeln!(w, "          <Key>{}</Key>", esc(key.as_str()));
-        }
+        let key = self
+            .product_key
+            .as_ref()
+            .map_or(self.edition.generic_install_key(), ProductKey::as_str);
+        let _ = writeln!(w, "          <Key>{}</Key>", esc(key));
         w.push_str(concat!(
             "          <WillShowUI>OnError</WillShowUI>\n",
             "        </ProductKey>\n",
@@ -582,7 +604,11 @@ mod tests {
         assert_eq!(texts(&xml, "MetaData/Value"), vec!["Windows 11 Pro"]);
         assert_eq!(texts(&xml, "LocalAccount/Name"), vec!["Ada"]);
         assert_eq!(texts(&xml, "ComputerName"), vec!["WINDOWS-11"]);
-        assert!(texts(&xml, "ProductKey/Key").is_empty());
+        // No key given: Pro's generic install key, so Setup asks nothing.
+        assert_eq!(
+            texts(&xml, "ProductKey/Key"),
+            vec!["VK7JG-NPHTM-C97JM-9MPGT-3V66T"]
+        );
         assert_eq!(texts(&xml, "AutoLogon/LogonCount"), vec!["1"]);
         let cmd = texts(&xml, "SynchronousCommand/CommandLine");
         assert_eq!(cmd.len(), 1);
@@ -590,6 +616,22 @@ mod tests {
         // The password never appears in plain text.
         assert!(!xml.contains("p<&>"));
         assert!(!xml.contains("p&lt;&amp;"));
+    }
+
+    #[test]
+    fn every_edition_has_a_generic_install_key() {
+        let mut keys = Vec::new();
+        for e in Edition::ALL {
+            let key = e.generic_install_key();
+            assert_eq!(ProductKey::parse(key).unwrap().as_str(), key, "{e:?}");
+            let mut o = options();
+            o.edition = e;
+            assert_eq!(texts(&o.to_xml().unwrap(), "ProductKey/Key"), vec![key]);
+            keys.push(key);
+        }
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), Edition::ALL.len());
     }
 
     #[test]

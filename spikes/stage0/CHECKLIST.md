@@ -56,6 +56,14 @@ cargo build --release
 ```
 
 ```bash
+./target/release/perpctl doctor
+```
+
+`doctor` checks everything a VM needs (Apple silicon, macOS, the hypervisor,
+QEMU, the firmware, swtpm, Samba, the guest tools, free space) and prints a
+fix for anything missing. Paste its output into your results file.
+
+```bash
 ./target/release/perpctl info
 ```
 
@@ -73,6 +81,7 @@ have them; the rows marked *tools* then don't apply.)
 
 | Check | Result | Notes |
 | --- | --- | --- |
+| `perpctl doctor` ends with "Ready to run Windows VMs." (note any "note" lines) | | |
 | `perpctl info` shows hvf and finds QEMU, swtpm, firmware | | |
 | `create` accepts the ISO and lists the drivers it found | | |
 | Installer starts without pressing a key (engine.log: "installer prompt on the console") | | |
@@ -92,6 +101,7 @@ have them; the rows marked *tools* then don't apply.)
 | Snapshots: with the VM stopped, `perpctl snapshot take "Windows 11" "Clean install"` is instant and `du -sh` of the bundle barely grows | | |
 | Make a change in Windows (a file on the desktop), stop, `perpctl snapshot restore "Windows 11" "Clean install"`: the change is gone and Windows boots without a BitLocker recovery prompt | | |
 | `perpctl clone "Windows 11" "Copy"` is instant; the copy boots (Windows may ask to be activated again) | | |
+| `perpctl doctor` finds Samba after `brew install samba` (Homebrew calls it `samba-dot-org-smbd`) | | |
 | *tools*: `brew install samba`, stopped, `perpctl share add "Windows 11" ~`, start: File Explorer shows "Mac Home" as a drive; a file saved there appears in Finder, and back | | |
 | *tools*: `perpctl status` lists the shared folder with its drive letter | | |
 | *tools*: stopped, `perpctl set "Windows 11" --disk 160G`, start: File Explorer shows C: about 32 GB bigger (log: "extended C:") | | |
@@ -115,6 +125,8 @@ From the `perpendiculars-preview` CI download (`Perpendiculars.zip`), after
 | Check | Result | Notes |
 | --- | --- | --- |
 | The app opens and lists the VM with its state | | |
+| Perpendiculars → Check Setup… lists the same checks as `perpctl doctor`; with QEMU uninstalled (`brew uninstall qemu`, reinstall after), a "Setup isn't finished" banner appears under the VM list and goes away on its own after `brew install qemu` | | |
+| Logs… on a VM shows the engine, QEMU and TPM logs; Copy All and Show in Finder work | | |
 | The screen preview updates while Windows runs | | |
 | Shut Down, Start, Restart and Pause/Resume work from the window and from the menu-bar menu | | |
 | New Windows VM: a second VM can be created and starts installing | | |
@@ -123,6 +135,7 @@ From the `perpendiculars-preview` CI download (`Perpendiculars.zip`), after
 | Clone… and Rename… work on a stopped VM | | |
 | Settings…: processors, memory, disk size, window and a port forward save and apply on the next start | | |
 | Settings…: Add Folder… and Read-only for a shared folder; it shows in Windows after a restart | | |
+| The first time Windows opens Desktop, Documents or Downloads through "Mac Home", macOS asks whether `samba-dot-org-smbd` may access them (note what it asks and whether allowing it sticks) | | |
 
 ## 4. In Windows
 

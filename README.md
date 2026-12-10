@@ -34,6 +34,8 @@ You need an Apple silicon Mac with macOS 14 or later and
 brew install qemu swtpm
 ```
 
+Shared folders also need Samba: `brew install samba`.
+
 **The app.** Each green CI run (the repository's **Actions** tab) offers a
 `perpendiculars-preview` download with `Perpendiculars.zip`: the app with
 `perpctl`, the engine and the Windows guest tools inside. It is not
@@ -55,8 +57,13 @@ cargo build --release
 ```
 
 ```bash
-./target/release/perpctl info
+./target/release/perpctl doctor
 ```
+
+`doctor` checks that this Mac has everything a VM needs (QEMU, firmware,
+swtpm, Samba, the guest tools, free space) and prints the command that fixes
+anything missing. The app shows the same checks in **Perpendiculars →
+Check Setup…**, with a banner while something is missing.
 
 Download the Windows 11 ARM64 ISO from Microsoft ("Download Windows 11 for
 Arm-based PCs") and, for network and other drivers, `virtio-win.iso` from the
@@ -86,9 +93,14 @@ setup disc, which holds your password in reversible form):
 ./target/release/perpctl stop "Windows 11" && ./target/release/perpctl finish-setup "Windows 11"
 ```
 
+With the guest tools installed, the setup discs are removed by themselves
+the first time you stop the VM after Windows is installed.
+
 `perpctl --help` lists the other commands (`status`, `list`, `pause`,
 `resume`, `restart`, `screenshot`, `set`, `share`, `snapshot`, `clone`, `rename`,
-`logs`, `delete`, ...).
+`logs`, `delete`, ...). When something goes wrong, `perpctl logs "Windows 11"`
+(or **Logs…** on the VM in the app) shows the engine, QEMU, TPM and firmware
+logs.
 
 Shared folders put Mac folders in Windows as drives ("Mac Home"). They need
 Samba (`brew install samba`) and the guest tools:
@@ -106,9 +118,7 @@ instant and use space only for what changes afterwards:
 
 ```bash
 ./target/release/perpctl snapshot restore "Windows 11" "Clean install"
-``` With the
-guest tools installed, the setup discs are removed by themselves the first
-time you stop the VM after Windows is installed.
+```
 
 ## Documents
 

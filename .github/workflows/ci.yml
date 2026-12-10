@@ -50,7 +50,6 @@ jobs:
           PERP_TEST_PASTEBOARD: "1"
         run: cargo test -p perp-engine pasteboard -- --nocapture
       - name: Shared folders with Homebrew's Samba
-        continue-on-error: true
         run: |
           brew install samba
           ls "$(brew --prefix)/sbin" "$(brew --prefix)/bin" | grep -i -E 'smb|pdbedit' || true

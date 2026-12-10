@@ -167,9 +167,18 @@ impl Qmp {
     /// Reads one JSON line. `Ok(None)` on timeout; a partial line is kept for
     /// the next call.
     fn read_message(&mut self, timeout: Option<Duration>) -> Result<Option<Value>, QmpError> {
-        self.reader
+        if let Err(e) = self
+            .reader
             .get_ref()
-            .set_read_timeout(timeout.map(|t| t.max(Duration::from_millis(1))))?;
+            .set_read_timeout(timeout.map(|t| t.max(Duration::from_millis(1))))
+        {
+            // macOS refuses socket options (EINVAL) once the peer has hung up.
+            return Err(if e.kind() == io::ErrorKind::InvalidInput {
+                QmpError::Closed
+            } else {
+                e.into()
+            });
+        }
         loop {
             match self.reader.read_line(&mut self.partial) {
                 Ok(0) => return Err(QmpError::Closed),
@@ -266,10 +275,8 @@ mod tests {
         }
         // The fake QEMU hangs up after its script, which must surface as Closed.
         server.join().unwrap();
-        assert!(matches!(
-            qmp.next_event(Duration::from_millis(500)),
-            Err(QmpError::Closed)
-        ));
+        let end = qmp.next_event(Duration::from_millis(500));
+        assert!(matches!(end, Err(QmpError::Closed)), "got {end:?}");
     }
 
     #[test]

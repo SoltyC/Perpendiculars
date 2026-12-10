@@ -590,18 +590,33 @@ mod tests {
         assert!(!ok);
 
         // Listing the shares, as Explorer does for \\10.0.2.4: an RPC call.
-        let out = Command::new(smbclient)
-            .args(["-L", "//127.0.0.1", "-p", &port.to_string()])
-            .arg("-U")
-            .arg(format!("{}%{}", server.user, server.password))
-            .args(["-m", "SMB3", "--client-protection=sign"])
-            .output()
-            .unwrap();
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+        // samba-dcerpcd's pipe can exist a moment before its share service
+        // answers with the shares (CI once got an empty list), so try for a
+        // few seconds as Explorer would.
+        let list = || {
+            let out = Command::new(smbclient)
+                .args(["-L", "//127.0.0.1", "-p", &port.to_string()])
+                .arg("-U")
+                .arg(format!("{}%{}", server.user, server.password))
+                .args(["-m", "SMB3", "--client-protection=sign"])
+                .output()
+                .unwrap();
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            (out, text)
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let (out, text) = loop {
+            let (out, text) = list();
+            let listed = text.contains("Home") && text.contains("Old Stuff");
+            if listed || tools.rpc.is_none() || std::time::Instant::now() > deadline {
+                break (out, text);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        };
         let logs = || {
             format!(
                 "{}\n{}",

@@ -102,7 +102,7 @@ run_qemu() {
         -drive "if=pflash,format=raw,file=$VARS" \
         -chardev "socket,id=chrtpm,path=$TPM_SOCK" \
         -tpmdev "emulator,id=tpm0,chardev=chrtpm" \
-        -device "tpm-tis-device,tpmdev=tpm0" \
+        -device "tpm-tis-device,tpmdev=tpm0,ppi=off" \
         -drive "if=none,id=nvme0,file=$DISK,format=raw,discard=unmap,detect-zeroes=unmap" \
         -device "nvme,drive=nvme0,serial=PERP0001,bootindex=1" \
         -device qemu-xhci \

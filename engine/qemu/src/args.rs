@@ -95,7 +95,10 @@ pub fn build(spec: &LaunchSpec<'_>) -> Vec<String> {
             &format!("socket,id=tpmchr,path={}", p(&spec.runtime.tpm_socket)),
         ]);
         push(&["-tpmdev", "emulator,id=tpm0,chardev=tpmchr"]);
-        push(&["-device", "tpm-tis-device,tpmdev=tpm0"]);
+        // No PPI: its 1 KiB RAM region isn't page aligned, and QEMU 11's HVF
+        // aborts unmapping it (HV_BAD_ARGUMENT). Windows only loses asking
+        // the firmware to clear the TPM at the next boot.
+        push(&["-device", "tpm-tis-device,tpmdev=tpm0,ppi=off"]);
     }
 
     // Boot disk.
@@ -338,7 +341,7 @@ mod tests {
             "usb-kbd,bus=xhci.0",
             "usb-tablet,bus=xhci.0",
             "ramfb",
-            "tpm-tis-device,tpmdev=tpm0",
+            "tpm-tis-device,tpmdev=tpm0,ppi=off",
         ] {
             assert!(devices.contains(&needed), "missing {needed}: {devices:?}");
         }

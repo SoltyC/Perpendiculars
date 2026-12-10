@@ -115,6 +115,7 @@ fn shows_the_screen_and_takes_keys() {
     })
     .unwrap_or_else(|| panic!("no picture; last frame {:?}\n{}", reader.size(), qemu_log()));
     eprintln!("first picture: {}×{}", first.width, first.height);
+    save(&first, "1-first-picture");
     assert!(
         first.width >= 640 && first.height >= 480,
         "{}×{}",
@@ -137,6 +138,7 @@ fn shows_the_screen_and_takes_keys() {
         // Let the screen settle, then type.
         std::thread::sleep(Duration::from_secs(2));
         let before = reader.frame().unwrap();
+        save(&before, "2-shell-prompt");
         let deadline = Instant::now() + Duration::from_secs(10);
         for &key in TYPED {
             let xt = mac_to_xt(key).unwrap();
@@ -166,6 +168,9 @@ fn shows_the_screen_and_takes_keys() {
             reader.frame().filter(|f| f.pixels != before.pixels)
         });
         assert!(after.is_some(), "typing did not change the screen");
+        // The typing and the shell's answer, once it has drawn them.
+        std::thread::sleep(Duration::from_secs(1));
+        save(&reader.frame().unwrap(), "3-typed-through-vnc");
     }
 
     stop.store(true, Ordering::Release);
@@ -174,10 +179,26 @@ fn shows_the_screen_and_takes_keys() {
     reading.join().unwrap().unwrap();
 }
 
+/// With PERP_TEST_SCREENSHOTS set to a folder, saves `frame` there as a
+/// PPM picture (exactly what the app would draw).
+fn save(frame: &Frame, name: &str) {
+    let Some(dir) = std::env::var_os("PERP_TEST_SCREENSHOTS").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ppm = format!("P6\n{} {}\n255\n", frame.width, frame.height).into_bytes();
+    for px in frame.pixels.as_chunks::<4>().0 {
+        ppm.extend_from_slice(&[px[2], px[1], px[0]]);
+    }
+    std::fs::write(dir.join(format!("{name}.ppm")), ppm).unwrap();
+}
+
 /// How many pixels are not black.
 fn lit(f: &Frame) -> usize {
     f.pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|p| p[0] > 16 || p[1] > 16 || p[2] > 16)
         .count()
 }

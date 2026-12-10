@@ -7,6 +7,9 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject private var library: Library
     @State private var selection: String?
+    @Environment(\.openWindow) private var openWindow
+    /// VMs already running when the app opened get their windows once.
+    @State private var openedRunningVMs = false
 
     var body: some View {
         NavigationSplitView {
@@ -63,6 +66,12 @@ struct ContentView: View {
         .onChange(of: library.vms) { _, vms in
             if selection == nil || !vms.contains(where: { $0.name == selection }) {
                 selection = vms.first?.name
+            }
+            if !openedRunningVMs && !vms.isEmpty {
+                openedRunningVMs = true
+                for vm in vms where vm.isRunning || vm.isPaused {
+                    openWindow(id: "screen", value: vm.name)
+                }
             }
         }
     }

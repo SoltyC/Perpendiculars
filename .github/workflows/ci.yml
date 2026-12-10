@@ -60,9 +60,12 @@ jobs:
       - name: Fetch a Microsoft-signed arm64 bootloader
         run: |
           pool=http://ports.ubuntu.com/ubuntu-ports/pool/main/s/shim-signed
-          deb=$(curl -fsSL "$pool/" | grep -o 'shim-signed_[^"]*_arm64\.deb' | sort -uV | tail -n 1)
+          get() { curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors "$@"; }
+          # The newest one, or the one known to work if the listing fails.
+          deb=$(get "$pool/" | grep -o 'shim-signed_[^"]*_arm64\.deb' | sort -uV | tail -n 1) || true
+          deb=${deb:-shim-signed_1.59+15.8-0ubuntu2_arm64.deb}
           echo "using $deb"
-          curl -fsSLo shim.deb "$pool/$deb"
+          get -o shim.deb "$pool/$deb"
           dpkg-deb -x shim.deb shim
           find shim -name '*.efi*'
           shim=$(find shim -name 'shimaa64.efi.signed*' ! -name '*.previous' | sort | head -n 1)
@@ -71,6 +74,7 @@ jobs:
       - name: Secure Boot refuses unsigned bootloaders and starts signed ones; the app's screen takes keys
         env:
           PERP_TEST_FIRMWARE_DIR: ${{ github.workspace }}/build/firmware
+          PERP_TEST_SCREENSHOTS: ${{ github.workspace }}/screenshots
         run: |
           cargo test -p perp-qemu --test secure_boot -- --nocapture 2>&1 | tee sb-test.log
           # Without --nocapture, so its notes do not split the "... ok" line.
@@ -78,6 +82,29 @@ jobs:
           grep -q "refuses_unsigned_bootloaders_with_microsofts_keys ... ok" sb-test.log
           grep -q "shows_the_screen_and_takes_keys ... ok" sb-test.log
           if grep -q -E "skipping|not checking" sb-test.log; then exit 1; fi
+      - name: What the app's screen showed (from the framebuffer file)
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import pathlib, zlib, struct
+          # PPM to PNG with the standard library only.
+          for ppm in pathlib.Path("screenshots").glob("*.ppm"):
+              data = ppm.read_bytes()
+              magic, size, depth, pixels = data.split(b"\n", 3)
+              w, h = map(int, size.split())
+              rows = b"".join(b"\0" + pixels[y * w * 3:(y + 1) * w * 3] for y in range(h))
+              chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+              png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) \
+                  + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b"")
+              ppm.with_suffix(".png").write_bytes(png)
+              ppm.unlink()
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screen-through-vnc
+          path: screenshots/
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: perp-firmware
@@ -249,6 +276,36 @@ jobs:
           codesign -d --entitlements - --xml Perpendiculars.app/Contents/Resources/qemu/bin/qemu-system-aarch64 | grep -q com.apple.security.hypervisor
           codesign --verify --deep --strict Perpendiculars.app
           ditto -c -k --keepParent Perpendiculars.app Perpendiculars.zip
+      # Best effort: GitHub's Macs cannot use Hypervisor.framework, so the VM
+      # is emulated and only gets as far as the firmware.
+      - name: Screenshots of the app with a running VM
+        continue-on-error: true
+        env:
+          PERP_ACCEL: tcg
+        run: |
+          brew install xorriso
+          mkdir -p shots iso/efi/boot iso/sources
+          echo x > iso/efi/boot/bootaa64.efi
+          echo x > iso/sources/install.wim
+          xorriso -as mkisofs -quiet -J -R -o Win11_ARM64.iso iso
+          perpctl="$PWD/Perpendiculars.app/Contents/MacOS/perpctl"
+          "$perpctl" create "Windows 11" --iso Win11_ARM64.iso --no-password --headless
+          "$perpctl" start "Windows 11"
+          open "$PWD/Perpendiculars.app"
+          sleep 60
+          screencapture -x shots/app-1.png
+          osascript -e 'tell application "Perpendiculars" to activate' || true
+          sleep 60
+          screencapture -x shots/app-2.png
+          "$perpctl" status "Windows 11"
+          "$perpctl" logs "Windows 11" | tail -n 40 || true
+          "$perpctl" stop "Windows 11" --force || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-screenshots
+          path: shots/
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: perpendiculars-preview

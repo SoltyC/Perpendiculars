@@ -25,7 +25,11 @@ pub fn unc(server: &str, share: &str) -> String {
 /// (case-insensitive, as Windows compares them).
 pub fn share_of(server: &str, remote: &str) -> Option<String> {
     let prefix = format!(r"\\{server}\");
-    if remote.len() > prefix.len() && remote[..prefix.len()].eq_ignore_ascii_case(&prefix) {
+    // By bytes, not chars: a drive mapped to a server with a non-ASCII
+    // name must not split a character.
+    let head = remote.as_bytes().get(..prefix.len())?;
+    if remote.len() > prefix.len() && head.eq_ignore_ascii_case(prefix.as_bytes()) {
+        // The prefix is ASCII and matched, so this is a char boundary.
         Some(remote[prefix.len()..].trim_end_matches('\\').to_string())
     } else {
         None
@@ -132,6 +136,10 @@ mod tests {
         assert_eq!(share_of("10.0.2.4", r"\\10.0.2.40\Home"), None);
         assert_eq!(share_of("10.0.2.4", r"\\other\Home"), None);
         assert_eq!(share_of("10.0.2.4", r"\\10.0.2.4\"), None);
+        // Other drives the user mapped, with non-ASCII server names.
+        assert_eq!(share_of("10.0.2.4", r"\\NAS-Zürich\Home"), None);
+        assert_eq!(share_of("10.0.2.4", r"\\server-Zür\Home"), None);
+        assert_eq!(share_of("10.0.2.4", "ü"), None);
         assert_eq!(
             label_key("10.0.2.4", "Home"),
             r"Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2\##10.0.2.4#Home"

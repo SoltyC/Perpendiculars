@@ -291,10 +291,15 @@ fn pipe_loop(events: Sender<Event>, writer: Writer, hwnd: usize) {
         };
         waiting_logged = false;
         let Ok((mut reader, w)) = port.split() else {
+            std::thread::sleep(Duration::from_secs(2));
             continue;
         };
         *writer.lock().unwrap_or_else(|e| e.into_inner()) = Some(w);
         if !send(&writer, &Message::Hello(agent_hello()), &[]) {
+            // Close our end: the service has a single pipe instance, which
+            // it recreates only once this connection is gone.
+            *writer.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            std::thread::sleep(Duration::from_secs(2));
             continue;
         }
         log::info("connected to PerpService");

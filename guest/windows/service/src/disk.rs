@@ -30,8 +30,10 @@ $moved = ''
 if ($max -le $part.Size + MIN) {
   # Space past a Recovery partition right after C: (Windows Setup puts one there).
   $disk = Get-Disk -Number $part.DiskNumber
-  $next = Get-Partition -DiskNumber $part.DiskNumber | Where-Object { $_.Offset -gt $part.Offset } | Sort-Object Offset | Select-Object -First 1
-  if ($next -and $next.GptType -eq 'RECOVERY' -and $next.Offset -le $part.Offset + $part.Size + MIN -and $disk.Size - ($next.Offset + $next.Size) -gt MIN) {
+  $after = @(Get-Partition -DiskNumber $part.DiskNumber | Where-Object { $_.Offset -gt $part.Offset } | Sort-Object Offset)
+  $next = $after | Select-Object -First 1
+  # Only the last partition: with another after it, deleting it gains nothing.
+  if ($after.Count -eq 1 -and $next.GptType -eq 'RECOVERY' -and $next.Offset -le $part.Offset + $part.Size + MIN -and $disk.Size - ($next.Offset + $next.Size) -gt MIN) {
     # Through cmd: PowerShell 5 stops on a program's stderr under 'Stop'.
     $out = cmd.exe /c 'reagentc.exe /disable 2>&1'
     if ($LASTEXITCODE -ne 0) { throw "reagentc /disable: $out" }
@@ -58,6 +60,28 @@ if ($max -gt $part.Size + MIN) {
     .replace("RECOVERY", RECOVERY_GPT_TYPE)
 }
 
+/// `-EncodedCommand`'s argument: the script as UTF-16LE in base64, so no
+/// quote or line break in it depends on how the command line is parsed.
+pub fn encoded_command(script: &str) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() {
+                ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
 /// Runs [`extend_script`]; returns its output or why it failed.
 #[cfg(windows)]
 pub fn extend_system_drive() -> Result<String, String> {
@@ -71,8 +95,8 @@ pub fn extend_system_drive() -> Result<String, String> {
             "-NonInteractive",
             "-ExecutionPolicy",
             "Bypass",
-            "-Command",
-            &extend_script(),
+            "-EncodedCommand",
+            &encoded_command(&extend_script()),
         ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -115,6 +139,17 @@ mod tests {
         assert!(disable < throw && throw < remove && remove < enable);
         assert!(!s.contains("& reagentc"));
         assert!(s.contains("-Confirm:$false"));
+        // Only when Recovery is the last partition.
+        assert!(s.contains("$after.Count -eq 1 -and $next.GptType"));
+    }
+
+    #[test]
+    fn encodes_for_powershell() {
+        // PowerShell's own example: [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('dir'))
+        assert_eq!(encoded_command("dir"), "ZABpAHIA");
+        assert_eq!(encoded_command("a"), "YQA=");
+        assert_eq!(encoded_command("ab"), "YQBiAA==");
+        assert_eq!(encoded_command(""), "");
     }
 
     /// PowerShell's own parser accepts the script (it is not run).

@@ -22,7 +22,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use perp_engine_api::framebuffer::{FramebufferWriter, Rect};
+use perp_engine_api::framebuffer::{FramebufferWriter, MAX_CURSOR, Rect};
 
 const ENC_RAW: i32 = 0;
 const ENC_COPY_RECT: i32 = 1;
@@ -304,11 +304,7 @@ impl VncClient {
                     height: h.into(),
                 };
                 match encoding {
-                    ENC_RAW => {
-                        pixels.resize(w as usize * h as usize * 4, 0);
-                        self.reader.read_exact(pixels)?;
-                        fb.write(rect, pixels);
-                    }
+                    ENC_RAW => self.read_raw(fb, rect, pixels)?,
                     ENC_COPY_RECT => {
                         let sx = read_u16(&mut self.reader)?;
                         let sy = read_u16(&mut self.reader)?;
@@ -337,9 +333,16 @@ impl VncClient {
                         if how != ENC_RAW {
                             return Err(bad(&format!("pointer pixels as encoding {how}")));
                         }
-                        pixels.resize(w as usize * h as usize * 4, 0);
-                        self.reader.read_exact(pixels)?;
-                        fb.set_cursor(w.into(), h.into(), x.into(), y.into(), pixels);
+                        let len = w as usize * h as usize * 4;
+                        if u32::from(w) > MAX_CURSOR || u32::from(h) > MAX_CURSOR {
+                            // Too big to show (the file has no room): the
+                            // Mac keeps the last pointer.
+                            skip(&mut self.reader, len)?;
+                        } else {
+                            pixels.resize(len, 0);
+                            self.reader.read_exact(pixels)?;
+                            fb.set_cursor(w.into(), h.into(), x.into(), y.into(), pixels);
+                        }
                     }
                     other => return Err(bad(&format!("unexpected VNC encoding {other}"))),
                 }
@@ -352,12 +355,47 @@ impl VncClient {
 }
 
 impl VncClient {
+    /// A raw rectangle, read a band of rows at a time: its size comes from
+    /// the stream, so it is never allocated whole (65535 × 65535 would be
+    /// 16 GiB). The framebuffer clips what lies outside the screen.
+    fn read_raw(
+        &mut self,
+        fb: &mut FramebufferWriter,
+        rect: Rect,
+        pixels: &mut Vec<u8>,
+    ) -> io::Result<()> {
+        let row_bytes = rect.width as usize * 4;
+        if row_bytes == 0 || rect.height == 0 {
+            return Ok(());
+        }
+        let band = (RAW_BAND_BYTES / row_bytes).max(1) as u32;
+        let mut row = 0;
+        while row < rect.height {
+            let rows = band.min(rect.height - row);
+            pixels.resize(rows as usize * row_bytes, 0);
+            self.reader.read_exact(pixels)?;
+            fb.write(
+                Rect {
+                    y: rect.y + row,
+                    height: rows,
+                    ..rect
+                },
+                pixels,
+            );
+            row += rows;
+        }
+        Ok(())
+    }
+
     fn resized(&mut self, fb: &mut FramebufferWriter, w: u16, h: u16) {
         self.width = w;
         self.height = h;
         fb.resize(w.into(), h.into());
     }
 }
+
+/// The most pixel data held at once for a raw rectangle (a band of rows).
+const RAW_BAND_BYTES: usize = 4 << 20;
 
 fn update_request(incremental: bool, width: u16, height: u16) -> Vec<u8> {
     let mut m = vec![3u8, u8::from(incremental), 0, 0, 0, 0];
@@ -640,5 +678,141 @@ mod tests {
         assert_eq!(&f.pixels[20..28], &[1, 2, 3, 0, 4, 5, 6, 0]); // raw at (1,1)
         drop(vnc);
         let _ = server.join();
+    }
+
+    /// Runs the client against a server that does the handshake (a 4 × 2
+    /// screen), sends `stream` and hangs up. Returns how `run` ended.
+    fn run_against(fb: &mut FramebufferWriter, stream: Vec<u8>) -> io::Result<()> {
+        let (client, server) = UnixStream::pair().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut s = server;
+            let _ = (|| -> io::Result<()> {
+                s.write_all(b"RFB 003.008\n")?;
+                let mut v = [0u8; 12];
+                s.read_exact(&mut v)?;
+                s.write_all(&[1, 1])?;
+                read_u8(&mut s)?;
+                s.write_all(&0u32.to_be_bytes())?;
+                read_u8(&mut s)?;
+                let mut init = vec![0, 4, 0, 2];
+                init.extend_from_slice(&[0u8; 16]);
+                init.extend_from_slice(&0u32.to_be_bytes());
+                s.write_all(&init)?;
+                s.write_all(&stream)?;
+                s.shutdown(std::net::Shutdown::Write)?;
+                // Until the client hangs up.
+                io::copy(&mut s, &mut io::sink())?;
+                Ok(())
+            })();
+        });
+        let result =
+            VncClient::handshake(client).and_then(|mut vnc| vnc.run(fb, &AtomicBool::new(false)));
+        server.join().unwrap();
+        result
+    }
+
+    fn rect(x: u16, y: u16, w: u16, h: u16, enc: i32) -> Vec<u8> {
+        let mut r = vec![];
+        for v in [x, y, w, h] {
+            r.extend_from_slice(&v.to_be_bytes());
+        }
+        r.extend_from_slice(&enc.to_be_bytes());
+        r
+    }
+
+    fn update(rects: &[Vec<u8>]) -> Vec<u8> {
+        let mut up = vec![0u8, 0];
+        up.extend_from_slice(&(rects.len() as u16).to_be_bytes());
+        for r in rects {
+            up.extend_from_slice(r);
+        }
+        up
+    }
+
+    /// Sizes come from the stream: a rectangle or pointer of 65535 × 65535
+    /// (16 GiB of pixels) must not be allocated up front. Here the stream
+    /// ends right after the claim; the client gives up without trying.
+    #[test]
+    fn huge_sizes_are_not_allocated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut fb = FramebufferWriter::create(&tmp.path().join("screen.fb")).unwrap();
+        let raw = update(&[rect(0, 0, 65535, 65535, ENC_RAW)]);
+        let e = run_against(&mut fb, raw).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
+
+        let mut cursor = update(&[rect(0, 0, 65535, 65535, ENC_ALPHA_CURSOR)]);
+        cursor.extend_from_slice(&ENC_RAW.to_be_bytes());
+        let e = run_against(&mut fb, cursor).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
+
+        // A pointer too big to show is skipped, and what follows still
+        // arrives: a raw rectangle bigger than the screen, clipped.
+        let mut stream = update(&[rect(0, 0, 300, 1, ENC_ALPHA_CURSOR)]);
+        stream.extend_from_slice(&ENC_RAW.to_be_bytes());
+        stream.extend(vec![7u8; 300 * 4]);
+        stream.extend(update(&[rect(2, 1, 3, 2, ENC_RAW)]));
+        stream.extend((0..3 * 2 * 4).map(|i| i as u8));
+        run_against(&mut fb, stream).unwrap();
+        let tmp_reader = FramebufferReader::open(&tmp.path().join("screen.fb")).unwrap();
+        let f = tmp_reader.frame().unwrap();
+        // Row 1, columns 2 and 3: the first two pixels of the rectangle.
+        assert_eq!(
+            &f.pixels[(4 + 2) * 4..(4 + 4) * 4],
+            &[0, 1, 2, 3, 4, 5, 6, 7]
+        );
+        assert!(tmp_reader.cursor().is_none());
+    }
+
+    /// Damaged streams (bytes changed, cut short, inserted) end the
+    /// client with an error or cleanly, never a panic or a hang.
+    #[test]
+    fn survives_damaged_streams() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut fb = FramebufferWriter::create(&tmp.path().join("screen.fb")).unwrap();
+        let mut good = update(&[
+            rect(0, 0, 0, 0, ENC_QEMU_EXT_KEY),
+            rect(1, 1, 2, 1, ENC_RAW),
+        ]);
+        good.extend_from_slice(&[1, 2, 3, 0, 4, 5, 6, 0]);
+        let mut copy = rect(0, 0, 2, 1, ENC_COPY_RECT);
+        copy.extend_from_slice(&[0, 1, 0, 1]);
+        good.extend(update(&[copy]));
+        good.extend_from_slice(&[2]);
+        good.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 2, b'h', b'i']);
+        good.extend_from_slice(&[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+        good.extend(update(&[rect(0, 0, 8, 6, ENC_DESKTOP_SIZE)]));
+        let mut ext = rect(0, 0, 6, 4, ENC_EXT_DESKTOP_SIZE);
+        ext.extend_from_slice(&[1, 0, 0, 0]);
+        ext.extend_from_slice(&[0u8; 16]);
+        good.extend(update(&[ext]));
+        let mut cursor = rect(1, 0, 2, 1, ENC_ALPHA_CURSOR);
+        cursor.extend_from_slice(&ENC_RAW.to_be_bytes());
+        cursor.extend_from_slice(&[10, 20, 30, 255, 0, 0, 0, 0]);
+        good.extend(update(&[cursor]));
+        run_against(&mut fb, good.clone()).unwrap();
+
+        // xorshift: the same streams every run.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..1500 {
+            let mut s = good.clone();
+            for _ in 0..1 + next() % 4 {
+                let at = next() as usize % s.len();
+                match next() % 3 {
+                    0 => s[at] = next() as u8,
+                    1 => s.truncate(at),
+                    _ => s.insert(at, next() as u8),
+                }
+                if s.is_empty() {
+                    break;
+                }
+            }
+            let _ = run_against(&mut fb, s);
+        }
     }
 }

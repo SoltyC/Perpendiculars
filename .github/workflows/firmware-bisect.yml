@@ -1,0 +1,71 @@
+name: Firmware bisect
+
+# Our firmware (edk2-stable202608) hangs under Hypervisor.framework at
+# "Start boot option"; QEMU's own 202408 build boots. This builds every
+# EDK2 release in between exactly as tools/firmware/build-edk2.sh builds
+# ours, so a Mac can find the first release that hangs:
+#   tools/firmware/bisect-hvf.sh <the firmware-bisect download>
+# Runs when these files change, or by hand (Actions > Firmware bisect).
+on:
+  push:
+    paths:
+      - .github/workflows/firmware-bisect.yml
+      - tools/firmware/bisect-hvf.sh
+  workflow_dispatch:
+
+concurrency:
+  group: firmware-bisect-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: EDK2 ${{ matrix.tag }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # 202408 is the release QEMU's working firmware comes from, built
+        # here with our options (Secure Boot, TPM): if it hangs too, the
+        # options matter, not the release.
+        tag:
+          - edk2-stable202408
+          - edk2-stable202411
+          - edk2-stable202502
+          - edk2-stable202505
+          - edk2-stable202508
+          - edk2-stable202511
+          - edk2-stable202602
+          - edk2-stable202605
+          - edk2-stable202608
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the cross compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu acpica-tools uuid-dev build-essential python3-venv
+      - name: Build ${{ matrix.tag }}
+        env:
+          EDK2_TAG: ${{ matrix.tag }}
+        run: tools/firmware/build-edk2.sh "build/firmware/${{ matrix.tag }}"
+      - run: cat "build/firmware/${{ matrix.tag }}/VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.tag }}
+          path: build/firmware/${{ matrix.tag }}
+
+  # One download with a folder per release.
+  all:
+    name: All releases in one download
+    needs: build
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/upload-artifact/merge@v4
+        with:
+          name: firmware-bisect
+          pattern: firmware-edk2-*
+          separate-directories: true

@@ -16,20 +16,32 @@ run on real Apple hardware yet. Everything so far is verified on Linux
 
 ## Start here
 
-- **State:** everything listed below builds and passes CI: run
-  48494952176 on ab404ad passed every job, the preview bundle included
-  (only the draft release is skipped, as on every push without a `v*`
-  tag). Later commits only change Markdown, which CI skips. Nothing has run
-  on a real Mac with Windows yet; that is the next milestone.
-- **The owner, on the M4:** download `perpendiculars-preview` from the
-  latest green CI run (Actions tab), then work through
-  `spikes/stage0/CHECKLIST.md`. When anything goes wrong, run
-  `perpctl diagnose "Windows 11"` (or **Save Diagnostics** in the app's
-  Logs sheet), read the file it puts on the Desktop, and send it.
+- **State:** Windows 11 ARM64 installs unattended and runs on the owner's
+  M4 MacBook Air under Hypervisor.framework (10 and 11 December 2026): about
+  27 minutes to install, under a minute to boot, near-native CPU, 3.1 GB/s
+  disk, network and sound working. Full results:
+  `spikes/stage0/results/m4-air-macos27.md` and the owner's "Perpendiculars
+  M4 test report" doc. Six bugs found there are fixed (commits bbcff72,
+  2445f77, 6940473, 090ce1e, a075b6a, b6d293e).
+- **The blocker:** our own EDK2 202608 firmware hangs at "Start boot
+  option" under HVF (it never gets a timer interrupt; QEMU's stock 202408
+  build does), so Windows ran without Secure Boot, with Setup's check
+  bypassed. To find the release that broke it: Actions > Firmware bisect
+  builds every EDK2 release from 202408 to 202608 with our options; on the
+  M4, `tools/firmware/bisect-hvf.sh <its firmware-bisect download>` boots
+  each one and prints which hang. Between those releases the timer driver
+  only gained GICv5 interrupt numbers (ruled out on the M4) and the GIC
+  driver was rewritten (about 30 commits, e.g. "Use EOImode 0x0 on
+  GICv3"), so the GIC driver is the first suspect.
+- **The owner, on the M4:** after the bisect, a fresh install from the
+  latest green CI preview to test the guest tools (they never started:
+  fixed by a075b6a), then the rest of `spikes/stage0/CHECKLIST.md` (the
+  app, snapshots, suspend, USB). When anything goes wrong, `perpctl
+  diagnose "Windows 11"` (or **Save Diagnostics** in the app's Logs sheet)
+  writes one file to send.
 - **The next development session:** read this file, then
-  `docs/ARCHITECTURE.md`; work from "Next steps" below and from whatever
-  the M4 diagnostics show. Run the checks in "Environment notes" before
-  each push.
+  `docs/ARCHITECTURE.md`; work from "Next steps" below. Run the checks in
+  "Environment notes" before each push.
 
 ## Where things are
 
@@ -45,7 +57,7 @@ run on real Apple hardware yet. Everything so far is verified on Linux
 | Windows guest tools | `guest/windows/service` | `perp-service.exe` (SYSTEM service) + `perp-agent.exe` (per-user: clipboard, drive mapping) |
 | Mac app (SwiftUI) | `apps/macos` | Drives `perpctl --json`; `build-app.sh` makes `Perpendiculars.app` (`--guest-tools`, `--firmware`) |
 | Bundled QEMU, swtpm, Samba | `tools/bundle/bundle-macos-tools.py`, `build-qemu.sh`, `build-samba.sh`, `build-swtpm.sh`, `*.pin`, `patches/` | Our own builds of QEMU, Samba and swtpm/libtpms (pinned releases + our patches) and Homebrew's libraries made self-contained (`@rpath`, ad-hoc signed, QEMU keeps the hypervisor entitlement) |
-| UEFI firmware | `tools/firmware/build-edk2.sh` | EDK2 `edk2-stable202608` ArmVirtQemu with Secure Boot + TPM 2.0; Microsoft keys enrolled with `virt-fw-vars` |
+| UEFI firmware | `tools/firmware/build-edk2.sh`, `bisect-hvf.sh`, `.github/workflows/firmware-bisect.yml` | EDK2 `edk2-stable202608` ArmVirtQemu with Secure Boot + TPM 2.0; Microsoft keys enrolled with `virt-fw-vars` |
 | Docs | `README.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/decisions/0001–0004` | ADR 0001 (HVF + QEMU first) is still "Proposed"; ADR 0004 is SMB shared folders |
 | Hardware test list | `spikes/stage0/CHECKLIST.md` | What the owner runs on the M4 |
 
@@ -303,7 +315,12 @@ run on real Apple hardware yet. Everything so far is verified on Linux
     (cached), bundles it with `--samba PREFIX` and runs the SMB test with
     share listing on it. Its configure needs the Perl module Parse::Yapp,
     pinned in `samba.pin` too (CPAN, by the SHA-256 in CPAN's CHECKSUMS).
-    On CI it builds in under 5 minutes (then cached).
+    On CI it builds in under 5 minutes (then cached). waf's install left
+    one program (`rpcd_winreg`) linked to a library in the build folder,
+    which the first CI run hid (the folder was still there) and the first
+    run from the cache exposed; the script now relinks such references to
+    the installed library and fails if any remain, and the bundle script
+    refuses libraries from outside Homebrew and our own builds (fed5b07).
 20. Our own swtpm and libtpms: `tools/bundle/build-swtpm.sh` fetches both
     with git at the release tags in `swtpm.pin` (0.10.2 each) and refuses
     to build unless each tag is the pinned commit; only the `swtpm`
@@ -327,31 +344,43 @@ run on real Apple hardware yet. Everything so far is verified on Linux
 
 ## Next steps, in order
 
-1. Bundling follow-up: QEMU, Samba and swtpm are pinned (items 17, 19,
+1. The firmware hang under HVF (see "Start here"): bisect, then fix or
+   patch our build, then check `msinfo32` shows Secure Boot **On** and
+   offer to mark ADR 0001 accepted.
+2. Open issues from the M4 report:
+   - Product key page: build 26300's Setup ignores an empty
+     `<ProductKey>`. The owner decides between Microsoft's generic install
+     key for the edition (installs, never activates) and keeping the page.
+   - Windows puts its Recovery partition after C:, so `perpctl set --disk`
+     can't grow C:. Change the answer file's partition layout.
+   - Windows' Display settings list no resolutions on virtio-gpu; check
+     viogpudo's EDID and mode list, and the guest tools' resize path.
+   - QEMU's reported memory is about 1.8× the VM's (7.2 GB for 4 GiB);
+     measure a long session to tell double counting from a leak. The
+     first night swap filled the disk with Xcode open.
+   - `perpctl screenshot` writes PPM (our QEMU has no PNG support):
+     convert in perpctl.
+   - Microphone: "Can not open 'adc'", probably macOS's permission for
+     QEMU started from Terminal; check from the app.
+3. Bundling follow-up: QEMU, Samba and swtpm are pinned (items 17, 19,
    20); the libraries they use (glib, gnutls, krb5, openssl, ...) still
    come from whatever Homebrew has that day. Pinning those means building
    a dozen libraries; worth it before 1.0, not urgent.
-2. Display follow-ups: try the screen window on the M4 (keyboard
-   layouts, the Mac shortcuts, trackpad scroll speed, the hidden Mac
-   pointer); zero-copy (IOSurface + Metal) if copying frames costs too
-   much.
-3. Display follow-ups after the M4 tests of resizing: Retina (ask for
-   pixel sizes and set Windows' scale, which needs the undocumented
-   `DisplayConfigSetDeviceInfo` DPI call), and making the resizable display
-   the default for installed VMs if viogpudo proves reliable.
-4. Once `--fast-disk` installs and the `set --fast-disk` switch are proven
+4. Display follow-ups: try the app's screen window on the M4 (the M4 run
+   used QEMU's own window); Retina (ask for pixel sizes and set Windows'
+   scale, which needs the undocumented `DisplayConfigSetDeviceInfo` DPI
+   call); zero-copy (IOSurface + Metal) if copying frames costs too much.
+5. Once `--fast-disk` installs and the `set --fast-disk` switch are proven
    on the M4, make the virtio disk the default.
-5. After the M4 tests (including `msinfo32` showing Secure Boot **On**),
-   offer to mark ADR 0001 accepted.
 
-## Not verified anywhere yet (needs the M4)
+## Not verified yet on the M4
 
-These are all in `spikes/stage0/CHECKLIST.md`:
+These are all in `spikes/stage0/CHECKLIST.md`. The unattended install,
+HVF with the bundled, re-signed QEMU, the virtio drivers, network and
+sound passed on the M4.
 
-- **Install:** HVF boot, the full unattended Windows 11 install, NetKVM
-  drivers, and Windows booting with our firmware with Secure Boot on (only
-  tested with an unsigned bootloader under TCG; never with Windows' own
-  Microsoft-signed boot manager).
+- **Secure Boot:** Windows booting with our firmware with Secure Boot on
+  (blocked by the firmware hang).
 - **Guest tools on real Windows:**
   - service install and the agent at logon;
   - clipboard with real apps;
@@ -361,8 +390,6 @@ These are all in `spikes/stage0/CHECKLIST.md`:
   - SMB drive mapping (Windows 11 signing/NTLM against Samba, labels in
     Explorer).
 - **macOS pasteboard:** works in CI only as an opt-in round-trip test.
-- **Bundled programs on a real Mac:** HVF with the re-signed QEMU (CI can
-  only use TCG), the Cocoa window and Core Audio from the bundled QEMU.
 - **App UI behaviour:** it has been compiled and unit-tested, but nobody has
   clicked through it, including the new Screen window (keyboard, mouse,
   scrolling).

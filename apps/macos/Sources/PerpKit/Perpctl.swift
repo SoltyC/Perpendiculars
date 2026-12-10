@@ -7,6 +7,10 @@ import Foundation
 public struct PerpctlError: LocalizedError, Equatable {
     public let message: String
     public var errorDescription: String? { message }
+
+    public init(message: String) {
+        self.message = message
+    }
 }
 
 /// Runs `perpctl`, which does the real work: the app is a face for it.

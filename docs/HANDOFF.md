@@ -324,6 +324,15 @@ run on real Apple hardware yet. Everything so far is verified on Linux
     run from the cache exposed; the script now relinks such references to
     the installed library and fails if any remain, and the bundle script
     refuses libraries from outside Homebrew and our own builds (fed5b07).
+    In fact waf left about 40 programs pointing into the build folder,
+    the four `rpcd_*` services among them; all are relinked, and CI (green
+    on a525983) checks that each bundled `rpcd_*` service starts and
+    loads nothing from Homebrew. The share-listing test failed once (on
+    b90dd7c, same Samba): `smbclient -L` hung for about 40 s and got no
+    shares, then passed on the next run in 1.6 s. It is intermittent; if
+    it recurs, the "Crash reports" step prints macOS crash reports and
+    what each service says. Collecting Homebrew source archives falls back
+    to GNU's mirrors when gmplib.org times out (it did once, for 13 min).
 20. Our own swtpm and libtpms: `tools/bundle/build-swtpm.sh` fetches both
     with git at the release tags in `swtpm.pin` (0.10.2 each) and refuses
     to build unless each tag is the pinned commit; only the `swtpm`

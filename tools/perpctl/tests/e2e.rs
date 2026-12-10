@@ -233,6 +233,34 @@ fn create_start_control_stop_delete() {
     assert!(text.contains("is running"), "{text}");
     assert!(text.contains("First boot"), "{text}");
     let logs = env.ok(&["logs", "Test VM", "--lines", "200"], None);
+
+    // One file with what is needed to understand a problem.
+    let report = env.home.join("report.txt");
+    let out = env.ok(
+        &[
+            "diagnose",
+            "Test VM",
+            "--json",
+            "--output",
+            report.to_str().unwrap(),
+        ],
+        None,
+    );
+    let saved: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(saved["path"], report.to_str().unwrap());
+    let text = std::fs::read_to_string(&report).unwrap();
+    for part in [
+        "Perpendiculars diagnostics: Test VM\n",
+        "## Setup checks",
+        "\"state\": \"running\"",
+        "## Files in the bundle",
+        "\nconfig.json  ",
+        "## Engine log (last",
+        "## QEMU log (last",
+    ] {
+        assert!(text.contains(part), "no {part:?} in\n{text}");
+    }
+
     let samba = perp_qemu::smb::SmbTools::discover();
     if let Some(tools) = &samba {
         assert!(logs.contains("sharing Mac Docs"), "{logs}");

@@ -13,6 +13,8 @@ struct LogsSheet: View {
     let vm: VMSummary
     @State private var text = ""
     @State private var loading = false
+    @State private var savingDiagnostics = false
+    @State private var diagnosticsError: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -45,6 +47,13 @@ struct LogsSheet: View {
                     let logs = URL(fileURLWithPath: vm.bundle).appendingPathComponent("logs")
                     NSWorkspace.shared.activateFileViewerSelecting([logs])
                 }
+                Button {
+                    Task { await saveDiagnostics() }
+                } label: {
+                    Label("Save Diagnostics", systemImage: "stethoscope")
+                }
+                .disabled(savingDiagnostics)
+                .help("Saves one text file on your Desktop to send with a problem report: versions, setup checks, this VM's settings, its files' names and sizes, and the end of each log. Never the disk or passwords. Read it before sending it.")
                 Spacer()
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.defaultAction)
@@ -53,6 +62,26 @@ struct LogsSheet: View {
         }
         .frame(minWidth: 720, minHeight: 480)
         .task { await load() }
+        .alert(
+            "Could not save diagnostics",
+            isPresented: Binding(get: { diagnosticsError != nil }, set: { if !$0 { diagnosticsError = nil } })
+        ) {
+            Button("OK") { diagnosticsError = nil }
+        } message: {
+            Text(diagnosticsError ?? "")
+        }
+    }
+
+    private func saveDiagnostics() async {
+        guard let perpctl = library.perpctl else { return }
+        savingDiagnostics = true
+        defer { savingDiagnostics = false }
+        do {
+            let url = try await perpctl.diagnose(vm.name)
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } catch {
+            diagnosticsError = error.localizedDescription
+        }
     }
 
     private func load() async {

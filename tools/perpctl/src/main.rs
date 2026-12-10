@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+mod diagnose;
 mod doctor;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -96,10 +97,10 @@ enum Cmd {
     Set(SetArgs),
     /// After Windows is installed: detach the installer discs and delete the setup disc.
     FinishSetup { name: String },
-    /// Save a picture of a running VM's screen (PNG).
     /// Ask Windows for a screen size, e.g. 1920x1080 (VMs with a resizable
     /// display; the app does this when its window changes size).
     Resize { name: String, size: String },
+    /// Save a picture of a running VM's screen (PNG).
     Screenshot {
         name: String,
         /// Where to save it (default: "<name> <time>.png" in this folder).
@@ -135,6 +136,18 @@ enum Cmd {
         name: String,
         #[arg(long, default_value_t = 30)]
         lines: usize,
+    },
+    /// Write one text file with what is needed to understand a problem with
+    /// a VM: versions, setup checks, settings, file sizes and the end of each
+    /// log. Never the disk or passwords; read it before sending it.
+    Diagnose {
+        name: String,
+        /// Where to save it (default: a dated file on the Desktop).
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+        /// Print {"path": ...} instead of a message (for the app).
+        #[arg(long)]
+        json: bool,
     },
     /// Delete a VM and its disk. This cannot be undone.
     Delete {
@@ -428,6 +441,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Share { command } => share(command),
         Cmd::Usb { command } => usb(command),
         Cmd::Logs { name, lines } => logs(&name, lines),
+        Cmd::Diagnose { name, output, json } => diagnose_vm(&name, output, json),
         Cmd::Delete { name, yes } => delete(&name, yes),
     }
 }
@@ -439,59 +453,78 @@ fn find(name: &str) -> Result<VmBundle> {
 // ---------------------------------------------------------------- info
 
 fn info() -> Result<()> {
+    print!("{}", info_text()?);
+    Ok(())
+}
+
+/// What `info` shows: this Mac, new-VM defaults, the tools found, where
+/// things live.
+fn info_text() -> Result<String> {
+    use std::fmt::Write as _;
+    let mut out = String::new();
     let host = HostInfo::detect();
     let platform = perp_qemu::Platform::detect();
-    println!("Mac");
-    println!("  chip           {}", host.chip);
-    println!(
+    writeln!(out, "Mac")?;
+    writeln!(out, "  chip           {}", host.chip)?;
+    writeln!(
+        out,
         "  cores          {} ({} performance, {} efficiency)",
         host.total_cores, host.performance_cores, host.efficiency_cores
-    );
-    println!("  memory         {}", format_size(host.memory_bytes));
-    println!("  accelerator    {}", platform.accelerator);
-    println!("New VM defaults");
-    println!("  cpus           {}", perp_vm::config::default_cpus(&host));
-    println!(
+    )?;
+    writeln!(out, "  memory         {}", format_size(host.memory_bytes))?;
+    writeln!(out, "  accelerator    {}", platform.accelerator)?;
+    writeln!(out, "New VM defaults")?;
+    writeln!(
+        out,
+        "  cpus           {}",
+        perp_vm::config::default_cpus(&host)
+    )?;
+    writeln!(
+        out,
         "  memory         {}",
         format_size(perp_vm::config::default_memory_mib(&host) * MIB)
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "  disk           {} (sparse)",
         format_size(perp_vm::config::DEFAULT_DISK_BYTES)
-    );
-    println!("Tools");
+    )?;
+    writeln!(out, "Tools")?;
     match perp_qemu::QemuTools::discover() {
         Ok(t) => {
-            println!("  qemu           {}", t.qemu.display());
-            println!(
+            writeln!(out, "  qemu           {}", t.qemu.display())?;
+            writeln!(
+                out,
                 "  swtpm          {}",
                 t.swtpm
                     .as_ref()
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|| "NOT FOUND (brew install swtpm)".into())
-            );
-            println!("  firmware       {}", t.firmware.code.display());
-            println!(
+            )?;
+            writeln!(out, "  firmware       {}", t.firmware.code.display())?;
+            writeln!(
+                out,
                 "  secure boot    {}",
                 if t.firmware.secure_boot_keys {
                     "Microsoft keys enrolled"
                 } else {
                     "available, no keys enrolled (off)"
                 }
-            );
+            )?;
         }
-        Err(e) => println!("  {e}"),
+        Err(e) => writeln!(out, "  {e}")?,
     }
-    println!(
+    writeln!(
+        out,
         "  samba          {}",
         perp_qemu::smb::SmbTools::discover()
             .map(|t| t.smbd.display().to_string())
             .unwrap_or_else(|| "not found (brew install samba, for shared folders)".into())
-    );
-    println!("Locations");
-    println!("  VMs            {}", paths::library_dir().display());
-    println!("  runtime        {}", paths::runtime_dir()?.display());
-    Ok(())
+    )?;
+    writeln!(out, "Locations")?;
+    writeln!(out, "  VMs            {}", paths::library_dir().display())?;
+    writeln!(out, "  runtime        {}", paths::runtime_dir()?.display())?;
+    Ok(out)
 }
 
 #[derive(serde::Serialize)]
@@ -1683,6 +1716,142 @@ fn logs(name: &str, lines: usize) -> Result<()> {
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------- diagnose
+
+fn diagnose_vm(name: &str, output: Option<PathBuf>, json: bool) -> Result<()> {
+    use diagnose::{Part, log_part};
+    let bundle = find(name)?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let utc = format_utc(secs);
+    let os = if cfg!(target_os = "macos") {
+        command_text("sw_vers", &[])
+    } else {
+        command_text("uname", &["-srm"])
+    };
+    let mut parts = vec![
+        Part::new(
+            "About",
+            format!("perpctl {}\nwritten {utc}\n{os}", env!("CARGO_PKG_VERSION")),
+        ),
+        Part::new(
+            "This Mac and the tools found",
+            info_text().unwrap_or_else(|e| format!("{e:#}")),
+        ),
+        Part::new("Tool versions", tool_versions()),
+    ];
+    if let Some(sources) = perp_qemu::QemuTools::discover()
+        .ok()
+        .and_then(|t| Some(t.qemu.parent()?.parent()?.join("SOURCES.txt")))
+        .and_then(|p| std::fs::read_to_string(p).ok())
+    {
+        parts.push(Part::new("Bundled tools (SOURCES.txt)", sources));
+    }
+    let found = find_guest_tools(None).ok().flatten().is_some();
+    parts.push(Part::new(
+        "Setup checks",
+        doctor::render(&doctor::run(found)).0,
+    ));
+    parts.push(Part::new(
+        "VM",
+        serde_json::to_string_pretty(&summary(&bundle))?,
+    ));
+    parts.push(Part::new(
+        "config.json",
+        std::fs::read_to_string(bundle.root().join("config.json"))
+            .unwrap_or_else(|e| format!("(could not read: {e})")),
+    ));
+    parts.push(Part::new(
+        "Files in the bundle",
+        diagnose::file_list(bundle.root()),
+    ));
+    for (title, file) in [
+        ("Engine log", "engine.log"),
+        ("QEMU log", "qemu.log"),
+        ("TPM log", "swtpm.log"),
+        ("Serial console", "serial.log"),
+    ] {
+        parts.push(log_part(title, &bundle.logs_dir().join(file)));
+    }
+    // Shared folders' server, while the VM runs.
+    if let Ok(rt) = bundle.runtime_paths() {
+        let smb = rt.dir.join("smb");
+        if smb.is_dir() {
+            parts.push(log_part("Samba log", &smb.join("smbd.log")));
+            parts.push(log_part("Samba RPC log", &smb.join("dcerpcd.stderr")));
+        }
+    }
+
+    let home = std::env::var("HOME").ok();
+    let text = diagnose::render(
+        &format!("Perpendiculars diagnostics: {}", bundle.config().name),
+        &parts,
+        home.as_deref(),
+    );
+    let path = match output {
+        Some(p) => p,
+        None => {
+            let desktop = home.map(|h| PathBuf::from(h).join("Desktop"));
+            let dir = match desktop {
+                Some(d) if d.is_dir() => d,
+                _ => std::env::current_dir()?,
+            };
+            dir.join(diagnose::file_name(&bundle.config().name, &utc))
+        }
+    };
+    std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
+    if json {
+        return print_json(&serde_json::json!({ "path": path }));
+    }
+    println!("Saved {}", path.display());
+    println!(
+        "It holds versions, settings, file names and sizes, and the end of each log. Read it before sending it."
+    );
+    Ok(())
+}
+
+/// Each tool's path and what its `--version` says.
+fn tool_versions() -> String {
+    let mut tools: Vec<(&str, Option<PathBuf>)> = Vec::new();
+    match perp_qemu::QemuTools::discover() {
+        Ok(t) => {
+            tools.push(("qemu", Some(t.qemu)));
+            tools.push(("swtpm", t.swtpm));
+        }
+        Err(_) => tools.push(("qemu", None)),
+    }
+    tools.push(("smbd", perp_qemu::smb::SmbTools::discover().map(|t| t.smbd)));
+    tools
+        .into_iter()
+        .map(|(name, path)| match path {
+            None => format!("{name}: not found"),
+            Some(p) => {
+                let version = command_text(&p.to_string_lossy(), &["--version"]);
+                let first = version.lines().next().unwrap_or("").to_string();
+                format!("{name}: {}\n  {first}", p.display())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// What a command prints (out and err), or why it could not run.
+fn command_text(program: &str, args: &[&str]) -> String {
+    match Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+    {
+        Ok(out) => {
+            let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&out.stderr));
+            text.trim().to_string()
+        }
+        Err(e) => format!("(could not run {program}: {e})"),
+    }
 }
 
 /// Asks a yes/no question on the terminal. `yes` answers it in advance;

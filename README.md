@@ -106,9 +106,12 @@ the first time you stop the VM after Windows is installed.
 
 `perpctl --help` lists the other commands (`status`, `list`, `pause`,
 `resume`, `restart`, `suspend`, `resize`, `screenshot`, `set`, `share`, `usb`, `snapshot`, `clone`,
-`rename`, `logs`, `delete`, ...). When something goes wrong, `perpctl logs "Windows 11"`
+`rename`, `logs`, `diagnose`, `delete`, ...). When something goes wrong, `perpctl logs "Windows 11"`
 (or **Logs…** on the VM in the app) shows the engine, QEMU, TPM and firmware
-logs.
+logs, and `perpctl diagnose "Windows 11"` (**Save Diagnostics** in the app)
+saves them with versions, settings and setup checks in one text file to
+send with a problem report. It holds no disk contents or passwords; read it
+before sending it.
 
 Shared folders put Mac folders in Windows as drives ("Mac Home"). They need
 Samba (in the app, or `brew install samba`) and the guest tools:

@@ -346,27 +346,36 @@ fn free_space(path: &Path) -> Option<u64> {
 
 /// Prints the checks; returns whether VMs can start.
 pub fn print(checks: &[Check]) -> bool {
+    let (text, ready) = render(checks);
+    print!("{text}");
+    ready
+}
+
+/// The checks as `print` shows them, and whether nothing needs fixing.
+pub fn render(checks: &[Check]) -> (String, bool) {
+    use std::fmt::Write as _;
+    let mut out = String::new();
     for c in checks {
         let mark = match c.status {
             Status::Ok => "ok  ",
             Status::Warning => "note",
             Status::Missing => "FIX ",
         };
-        println!("{mark} {:<24} {}", c.title, c.detail);
+        let _ = writeln!(out, "{mark} {:<24} {}", c.title, c.detail);
         if let Some(fix) = &c.fix
             && c.status != Status::Ok
         {
-            println!("     {:<24} → {fix}", "");
+            let _ = writeln!(out, "     {:<24} → {fix}", "");
         }
     }
     let ready = checks.iter().all(|c| c.status != Status::Missing);
-    println!();
-    if ready {
-        println!("Ready to run Windows VMs.");
+    out.push('\n');
+    out.push_str(if ready {
+        "Ready to run Windows VMs.\n"
     } else {
-        println!("Fix the items marked FIX, then run perpctl doctor again.");
-    }
-    ready
+        "Fix the items marked FIX, then run perpctl doctor again.\n"
+    });
+    (out, ready)
 }
 
 #[cfg(test)]

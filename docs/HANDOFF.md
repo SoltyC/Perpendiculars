@@ -292,6 +292,15 @@ run on real Apple hardware yet. Everything so far is verified on Linux
     tests against real QEMU. Not tested with Windows: whether viogpudo's
     pointer alpha is straight (assumed) or premultiplied, and what shows
     while Windows hides its pointer (QEMU doesn't tell VNC clients).
+21. `perpctl diagnose NAME` (and **Save Diagnostics** in the app's Logs
+    sheet) writes one text file, by default on the Desktop: versions
+    (perpctl, macOS, each tool's `--version`, the bundle's SOURCES.txt),
+    `info`, the setup checks, the VM summary, config.json, every file in
+    the bundle with its size (names only: never the disk, the TPM state
+    or the setup disc, which holds the Windows password), and the last
+    400 lines of each log, Samba's included while the VM runs. The Mac
+    user's home folder is written as `~`. When a test on the M4 goes
+    wrong, this one file is what to send.
 
 ## Next steps, in order
 

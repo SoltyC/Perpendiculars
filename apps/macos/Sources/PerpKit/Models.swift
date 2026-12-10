@@ -368,6 +368,15 @@ public struct VMSettings: Equatable, Sendable {
     }
 }
 
+/// A file perpctl wrote (`perpctl diagnose --json`).
+public struct SavedFile: Codable, Hashable, Sendable {
+    public let path: String
+
+    public init(path: String) {
+        self.path = path
+    }
+}
+
 /// `perpctl usb list --json`: the Mac's USB devices and those the VM has.
 public struct UsbDevices: Codable, Hashable, Sendable {
     public let devices: [UsbDevice]

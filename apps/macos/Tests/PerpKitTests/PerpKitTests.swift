@@ -55,6 +55,12 @@ final class PerpKitTests: XCTestCase {
     ]
     """
 
+    func testDecodesTheSavedDiagnosticsPath() throws {
+        let json = #"{"path": "/Users/me/Desktop/Perpendiculars diagnostics - Win - 202612100705.txt"}"#
+        let saved = try PerpJSON.decoder().decode(SavedFile.self, from: Data(json.utf8))
+        XCTAssertEqual(saved.path, "/Users/me/Desktop/Perpendiculars diagnostics - Win - 202612100705.txt")
+    }
+
     func testDecodesPerpctlJSON() throws {
         let vms = try PerpJSON.decoder().decode([VMSummary].self, from: Data(sample.utf8))
         XCTAssertEqual(vms.count, 2)

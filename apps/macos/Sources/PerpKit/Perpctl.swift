@@ -127,6 +127,16 @@ public final class Perpctl: @unchecked Sendable {
         return try PerpJSON.decoder().decode(UsbDevices.self, from: Data(json.utf8))
     }
 
+    /// Writes a diagnostics report for the VM (`perpctl diagnose`) and
+    /// returns where: `url`, or a dated file on the Desktop.
+    public func diagnose(_ name: String, to url: URL? = nil) async throws -> URL {
+        var arguments = ["diagnose", name, "--json"]
+        if let url { arguments += ["--output", url.path] }
+        let json = try await run(arguments)
+        let saved = try PerpJSON.decoder().decode(SavedFile.self, from: Data(json.utf8))
+        return URL(fileURLWithPath: saved.path)
+    }
+
     /// Saves the VM's screen as a PNG at `url`.
     public func screenshot(_ name: String, to url: URL) async throws {
         _ = try await run(["screenshot", name, "-o", url.path])

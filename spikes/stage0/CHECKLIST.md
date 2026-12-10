@@ -113,7 +113,9 @@ have them; the rows marked *tools* then don't apply.)
 | *tools*: stopped, `perpctl set "Windows 11" --disk 160G`, start: File Explorer shows C: about 32 GB bigger (log: "extended C:") | | |
 
 If something fails, `perpctl logs "Windows 11" --lines 100` shows the
-engine, QEMU, TPM and firmware console logs.
+engine, QEMU, TPM and firmware console logs, and `perpctl diagnose
+"Windows 11"` saves everything needed to look into it (logs, versions,
+settings, setup checks) as one text file on the Desktop: send that.
 
 Optional: boot test on real hardware (UEFI firmware + TPM under
 Hypervisor.framework, about a second):

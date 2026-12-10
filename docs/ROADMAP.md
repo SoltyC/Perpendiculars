@@ -193,8 +193,9 @@ Work:
   handling of Mac sleep and App Nap, energy impact tuning.
 - Full-screen mode, multiple displays.
 - Sparkle auto-updates for the app, auto-update for guest tools.
-- Error reporting: readable error messages, opt-in crash reports, a "collect
-  diagnostics" button.
+- Error reporting: readable error messages, opt-in crash reports. (The
+  "collect diagnostics" button is done: `perpctl diagnose`, **Save
+  Diagnostics** in the Logs sheet.)
 - Accessibility (VoiceOver for the host UI), localisation framework.
 - Mac test farm running the nightly install-and-test suite on every chip.
 - Website, user guide, troubleshooting docs, Homebrew cask.

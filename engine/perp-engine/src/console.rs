@@ -15,6 +15,12 @@ use std::path::PathBuf;
 
 pub const INSTALLER_PROMPT: &str = "press any key to boot from cd";
 
+/// The firmware starting a boot option. On the first boot the empty disk
+/// fails to load, so the first option started is the installer disc.
+/// Windows 11 ARM64's loader draws its prompt on the screen only, not on
+/// the serial console (seen on an M4), so this line is the cue instead.
+pub const DISC_BOOT_STARTED: &str = "bdsdxe: starting boot";
+
 pub struct ConsoleWatcher {
     path: PathBuf,
     offset: u64,
@@ -34,34 +40,37 @@ impl ConsoleWatcher {
         }
     }
 
-    /// Reads new console output; true if `needle` (lower case) appeared in it.
-    /// A match is consumed, so the same prompt is reported once.
-    pub fn poll(&mut self, needle: &str) -> bool {
-        let Ok(mut f) = File::open(&self.path) else {
-            return false;
-        };
+    /// Reads new console output and returns the first of `needles` (lower
+    /// case) that appeared in it. A match is consumed, so the same text is
+    /// reported once.
+    pub fn poll_any<'a>(&mut self, needles: &[&'a str]) -> Option<&'a str> {
+        let mut f = File::open(&self.path).ok()?;
         let len = f.metadata().map(|m| m.len()).unwrap_or(0);
         if len < self.offset {
             self.offset = 0; // log was truncated
         }
         if len == self.offset || f.seek(SeekFrom::Start(self.offset)).is_err() {
-            return false;
+            return None;
         }
         let mut bytes = Vec::new();
         if f.take(256 * 1024).read_to_end(&mut bytes).is_err() {
-            return false;
+            return None;
         }
         self.offset += bytes.len() as u64;
         self.window.push_str(&clean(&bytes));
-        let found = self.window.find(needle).map(|i| i + needle.len());
+        let found = needles
+            .iter()
+            .filter_map(|n| self.window.find(n).map(|i| (i, *n)))
+            .min_by_key(|(i, _)| *i);
         match found {
-            Some(end) => {
-                self.window.drain(..end);
-                true
+            Some((i, needle)) => {
+                self.window.drain(..i + needle.len());
+                Some(needle)
             }
             None => {
                 // Keep just enough to match a needle split across reads.
-                let keep = needle.len().saturating_sub(1);
+                let longest = needles.iter().map(|n| n.len()).max().unwrap_or(0);
+                let keep = longest.saturating_sub(1);
                 if self.window.len() > keep {
                     let mut cut = self.window.len() - keep;
                     while !self.window.is_char_boundary(cut) {
@@ -69,7 +78,7 @@ impl ConsoleWatcher {
                     }
                     self.window.drain(..cut);
                 }
-                false
+                None
             }
         }
     }
@@ -110,7 +119,7 @@ mod tests {
         std::fs::write(&path, "old run: Press any key to boot from CD or DVD\r\n").unwrap();
         let mut w = ConsoleWatcher::new(path.clone());
         assert!(
-            !w.poll(INSTALLER_PROMPT),
+            w.poll_any(&[INSTALLER_PROMPT]).is_none(),
             "text from before the watcher started is ignored"
         );
 
@@ -124,16 +133,39 @@ mod tests {
         )
         .unwrap();
         f.flush().unwrap();
-        assert!(!w.poll(INSTALLER_PROMPT));
+        assert!(w.poll_any(&[INSTALLER_PROMPT]).is_none());
         write!(f, "ot from CD \x1b[1mor DVD..").unwrap();
         f.flush().unwrap();
-        assert!(w.poll(INSTALLER_PROMPT));
-        assert!(!w.poll(INSTALLER_PROMPT), "a prompt is reported once");
+        assert!(w.poll_any(&[INSTALLER_PROMPT]).is_some());
+        assert!(
+            w.poll_any(&[INSTALLER_PROMPT]).is_none(),
+            "a prompt is reported once"
+        );
+    }
+
+    #[test]
+    fn reports_which_text_appeared() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("serial.log");
+        std::fs::write(&path, "").unwrap();
+        let mut w = ConsoleWatcher::new(path.clone());
+        let needles = [INSTALLER_PROMPT, DISC_BOOT_STARTED];
+
+        // As the firmware logs it on an M4, just before Windows' loader
+        // shows its prompt on the screen only.
+        std::fs::write(
+            &path,
+            "BdsDxe: failed to load Boot0002 \"UEFI QEMU NVMe Ctrl PERP1\" from PciRoot(0x0): Not Found\r\n\
+             BdsDxe: starting Boot0001 \"UEFI QEMU QEMU USB HARDDRIVE 1-0000:00:02.0-3\" from PciRoot(0x0)/Pci(0x2,0x0)/USB(0x2,0x0)\r\n",
+        )
+        .unwrap();
+        assert_eq!(w.poll_any(&needles), Some(DISC_BOOT_STARTED));
+        assert_eq!(w.poll_any(&needles), None, "reported once");
     }
 
     #[test]
     fn missing_file_is_quiet() {
         let mut w = ConsoleWatcher::new("/nonexistent/serial.log".into());
-        assert!(!w.poll(INSTALLER_PROMPT));
+        assert!(w.poll_any(&[INSTALLER_PROMPT]).is_none());
     }
 }

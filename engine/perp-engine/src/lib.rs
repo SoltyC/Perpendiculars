@@ -36,8 +36,11 @@ use display::Display;
 /// Windows installer's "Press any key to boot from CD or DVD" prompt.
 /// Without a key press the installer never starts.
 const INSTALLER_PROMPT_WINDOW: Duration = Duration::from_secs(180);
-/// Key presses sent when the prompt appears.
-const PROMPT_PRESSES: u32 = 3;
+/// Key presses sent when the prompt (or the disc starting) appears: one
+/// every `PROMPT_PRESS_INTERVAL`, so they cover the seconds before the
+/// loader draws its prompt.
+const PROMPT_PRESSES: u32 = 12;
+const PROMPT_PRESS_INTERVAL: Duration = Duration::from_millis(500);
 /// After SIGTERM/SIGINT, how long Windows gets to shut down cleanly.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(90);
 /// A wall-clock jump this large between two loop iterations means the Mac
@@ -511,14 +514,21 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
 
             if let Some(until) = prompt_until.filter(|_| sh.watching_installer_prompt) {
                 let now = Instant::now();
-                if console.poll(console::INSTALLER_PROMPT) {
-                    log("installer prompt on the console: pressing a key");
-                    presses_left = PROMPT_PRESSES;
+                match console.poll_any(&[console::INSTALLER_PROMPT, console::DISC_BOOT_STARTED]) {
+                    Some(console::INSTALLER_PROMPT) => {
+                        log("installer prompt on the console: pressing a key");
+                        presses_left = PROMPT_PRESSES;
+                    }
+                    Some(_) => {
+                        log("installer disc starting: pressing a key for its prompt");
+                        presses_left = PROMPT_PRESSES;
+                    }
+                    None => {}
                 }
                 if presses_left > 0 && now >= next_press {
                     let _ = sh.vm.send_key("ret");
                     presses_left -= 1;
-                    next_press = now + Duration::from_millis(250);
+                    next_press = now + PROMPT_PRESS_INTERVAL;
                 }
                 if now >= until && presses_left == 0 {
                     sh.watching_installer_prompt = false;

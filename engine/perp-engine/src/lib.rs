@@ -402,6 +402,7 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
         agent::AgentOptions {
             clipboard: host_clipboard(),
             shared_folders: shared_folders.as_ref().map(|sharing| sharing.offer.clone()),
+            display: display.as_ref().is_some_and(|d| d.resizable()),
         },
     ));
     let shared = Arc::new(Mutex::new(Shared {

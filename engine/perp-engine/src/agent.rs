@@ -75,6 +75,9 @@ impl SharedFolders {
 pub struct AgentOptions {
     pub clipboard: Option<Box<dyn LocalClipboard + Send>>,
     pub shared_folders: Option<SharedFolders>,
+    /// The display follows the Mac window's size (virtio-gpu): the guest
+    /// tools may be asked to set Windows' resolution.
+    pub display: bool,
 }
 
 /// The clipboard being shared and its sync state.
@@ -88,6 +91,7 @@ struct Inner {
     writer: Mutex<Option<UnixStream>>,
     clip: Option<Mutex<Clip>>,
     shares: Option<SharedFolders>,
+    display: bool,
     stop: AtomicBool,
     log: fn(String),
 }
@@ -100,9 +104,10 @@ pub struct AgentLink {
     inner: Arc<Inner>,
 }
 
-/// Features the engine implements, with or without a clipboard and shared
-/// folders.
-fn host_features(clipboard: bool, shared_folders: bool) -> Vec<String> {
+/// Features the engine implements, with or without a clipboard, shared
+/// folders and a resizable display. Only features both sides list are
+/// used, so each one the engine sends messages for must be here.
+fn host_features(clipboard: bool, shared_folders: bool, display: bool) -> Vec<String> {
     let mut f = vec![feature::GUEST_INFO, feature::TIME_SYNC, feature::SHUTDOWN];
     if clipboard {
         f.push(feature::CLIPBOARD);
@@ -110,15 +115,18 @@ fn host_features(clipboard: bool, shared_folders: bool) -> Vec<String> {
     if shared_folders {
         f.push(feature::SHARED_FOLDERS);
     }
+    if display {
+        f.push(feature::DISPLAY);
+    }
     f.into_iter().map(String::from).collect()
 }
 
-pub fn host_hello(clipboard: bool, shared_folders: bool) -> Hello {
+pub fn host_hello(clipboard: bool, shared_folders: bool, display: bool) -> Hello {
     Hello {
         protocol_version: PROTOCOL_VERSION,
         role: Role::Host,
         software: format!("Perpendiculars engine {}", env!("CARGO_PKG_VERSION")),
-        features: host_features(clipboard, shared_folders),
+        features: host_features(clipboard, shared_folders, display),
     }
 }
 
@@ -140,6 +148,7 @@ impl AgentLink {
             AgentOptions {
                 clipboard,
                 shared_folders: None,
+                display: false,
             },
         )
     }
@@ -156,6 +165,7 @@ impl AgentLink {
                 })
             }),
             shares: options.shared_folders,
+            display: options.display,
             stop: AtomicBool::new(false),
             log,
         });
@@ -189,7 +199,7 @@ impl AgentLink {
     /// still connected and wait; a Hello they did not ask for makes them
     /// say Hello back.
     pub fn greet(&self) {
-        let ours = host_hello(self.inner.clip.is_some(), self.inner.shares.is_some());
+        let ours = self.inner.hello();
         let _ = self.inner.send(&Message::Hello(ours), &[]);
     }
 
@@ -208,6 +218,10 @@ impl AgentLink {
 }
 
 impl Inner {
+    fn hello(&self) -> Hello {
+        host_hello(self.clip.is_some(), self.shares.is_some(), self.display)
+    }
+
     fn has(&self, feature: &str) -> bool {
         let s = lock(&self.state);
         s.connected && s.features.iter().any(|f| f == feature)
@@ -275,7 +289,7 @@ impl Inner {
         }
         match message {
             Message::Hello(theirs) => {
-                let ours = host_hello(self.clip.is_some(), self.shares.is_some());
+                let ours = self.hello();
                 match negotiate(&ours, &theirs) {
                     Ok(n) => {
                         if self.send(&Message::Hello(ours), &[]).is_ok() {
@@ -489,6 +503,7 @@ mod tests {
             AgentOptions {
                 clipboard: None,
                 shared_folders: Some(offer.clone()),
+                display: false,
             },
         );
         let (stream, _) = listener.accept().unwrap();

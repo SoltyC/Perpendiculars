@@ -199,7 +199,9 @@ Work:
   NVMe VMs switch with `set --fast-disk`); snapshots and clones with APFS
   `clonefile()`;
   snapshot manager UI.
-- Full settings UI, performance profiles (battery / balanced / max),
+- Full settings UI, performance profiles (battery / balanced / max) (built:
+  balanced, battery: efficiency cores on battery power, performance: no
+  idle sleep),
   handling of Mac sleep and App Nap, energy impact tuning.
 - Full-screen mode, multiple displays.
 - Sparkle auto-updates for the app, auto-update for guest tools (the

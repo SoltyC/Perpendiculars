@@ -56,6 +56,10 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
     /// The guest tools in Windows differ from those that came with the app
     /// and can install them (`perpctl update-tools`).
     public let guestToolsUpdate: Bool?
+    /// balanced, battery or performance (missing from older perpctl).
+    public let power: String?
+    /// The battery profile has Windows on the efficiency cores now.
+    public let powerSaving: Bool?
 
     /// Newer guest tools can be sent to Windows now.
     public var canUpdateGuestTools: Bool { guestToolsUpdate == true && isRunning }
@@ -384,6 +388,31 @@ public enum DisplayChoice: String, CaseIterable, Identifiable, Sendable {
     public var flag: String { "--\(rawValue)" }
 }
 
+/// How a VM trades speed against the battery and sleep (`perpctl set --power`).
+public enum PowerChoice: String, CaseIterable, Identifiable, Sendable {
+    case balanced
+    case battery
+    case performance
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .balanced: return "Balanced"
+        case .battery: return "Save battery"
+        case .performance: return "Keep the Mac awake"
+        }
+    }
+
+    public var explanation: String {
+        switch self {
+        case .balanced: return "macOS runs Windows like any other app."
+        case .battery: return "On battery power, Windows runs on the efficiency cores and reads the disk more slowly: slower, but the battery lasts longer. On the power adapter it runs at full speed."
+        case .performance: return "The Mac does not go to sleep by itself while Windows runs, so long jobs carry on. The display can still turn off."
+        }
+    }
+}
+
 public struct VMSettings: Equatable, Sendable {
     public static let gib: UInt64 = 1024 * 1024 * 1024
 
@@ -397,6 +426,7 @@ public struct VMSettings: Equatable, Sendable {
     public var fastDisk: Bool
     /// virtio-gpu: Windows follows the window's size.
     public var resizableDisplay: Bool
+    public var power: PowerChoice
 
     public init(_ vm: VMSummary) {
         cpus = vm.cpus
@@ -407,6 +437,7 @@ public struct VMSettings: Equatable, Sendable {
         sharedFolders = vm.sharedFolders ?? []
         fastDisk = vm.wantsFastDisk
         resizableDisplay = vm.resizableDisplay
+        power = PowerChoice(rawValue: vm.power ?? "") ?? .balanced
     }
 
     /// Arguments for `perpctl` that change `original` into these settings,
@@ -431,6 +462,7 @@ public struct VMSettings: Equatable, Sendable {
         if resizableDisplay != original.resizableDisplay {
             args.append(resizableDisplay ? "--resizable-display" : "--fixed-display")
         }
+        if power != original.power { args += ["--power", power.rawValue] }
         return args.isEmpty ? nil : ["set", name] + args
     }
 }

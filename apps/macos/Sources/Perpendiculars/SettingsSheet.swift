@@ -87,6 +87,17 @@ struct SettingsSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 Section {
+                    Picker("Power", selection: $settings.power) {
+                        ForEach(PowerChoice.allCases) { Text($0.label).tag($0) }
+                    }
+                } header: {
+                    Text("Battery and sleep")
+                } footer: {
+                    Text(settings.power.explanation)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Section {
                     Picker("Show Windows", selection: $settings.display) {
                         ForEach(DisplayChoice.allCases) { Text($0.label).tag($0) }
                     }

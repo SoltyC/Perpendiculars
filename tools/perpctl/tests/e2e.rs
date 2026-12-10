@@ -30,6 +30,8 @@ impl Env {
             .env("PERP_MAC_KEYBOARD", "com.apple.keylayout.Swiss German")
             // A Mac short of memory: the engine asks Windows for some back.
             .env("PERP_MEMORY_PRESSURE", "critical")
+            // On battery: the battery profile slows Windows down.
+            .env("PERP_POWER_SOURCE", "battery")
             .stdin(if stdin.is_some() {
                 Stdio::piped()
             } else {
@@ -241,6 +243,11 @@ fn create_start_control_stop_delete() {
         "{list}"
     );
 
+    // Saving battery.
+    let out = env.perpctl(&["set", "Test VM", "--power", "max"], None);
+    assert!(!out.status.success(), "max is not a profile");
+    env.ok(&["set", "Test VM", "--power", "battery"], None);
+
     // Start, control, stop.
     let text = env.ok(&["start", "Test VM"], None);
     assert!(text.contains("is running"), "{text}");
@@ -263,6 +270,22 @@ fn create_start_control_stop_delete() {
     }
     let status = env.ok(&["status", "Test VM"], None);
     assert!(!status.contains("given back"), "{status}");
+
+    // On battery (PERP_POWER_SOURCE) with the battery profile: QEMU is
+    // moved to the background at the engine's first look.
+    let power_logs = env.ok(&["logs", "Test VM", "--lines", "300"], None);
+    assert!(
+        power_logs.contains("power: on battery: Windows runs on the efficiency cores"),
+        "{power_logs}"
+    );
+    assert!(
+        status.contains("power         battery (on battery"),
+        "{status}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&env.ok(&["status", "Test VM", "--json"], None)).unwrap();
+    assert_eq!(json["power"], "battery");
+    assert_eq!(json["power_saving"], true);
 
     // One file with what is needed to understand a problem.
     let report = env.home.join("report.txt");

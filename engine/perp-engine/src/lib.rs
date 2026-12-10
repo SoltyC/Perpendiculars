@@ -28,6 +28,7 @@ mod console;
 mod display;
 mod install;
 mod memory;
+mod power;
 pub use display::fit_size;
 #[cfg(target_os = "macos")]
 pub mod pasteboard;
@@ -87,6 +88,8 @@ struct Shared {
     /// BALLOON_CHANGE events): less while it has given some back to macOS.
     ram: u64,
     balloon_actual: Option<u64>,
+    /// QEMU is in macOS's background band (the `battery` profile).
+    power_saving: bool,
     /// While Windows installs: where it is up to.
     install: Option<InstallTracker>,
 }
@@ -504,6 +507,7 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
         notice: None,
         ram: bundle.config().memory_mib << 20,
         balloon_actual: None,
+        power_saving: false,
         // Not known after a resume: the install's progress was in the
         // earlier run.
         install: (install_pending && !resuming).then(|| InstallTracker::new(Instant::now())),
@@ -557,6 +561,20 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
     let mut low_disk_armed = true;
     let mut balloon = memory::enabled().then(|| memory::Balloon::new(lock(&shared).ram));
     let mut next_memory_check = Instant::now();
+    let power_profile = bundle.config().power;
+    let mut next_power_check = Instant::now();
+    // Lives as long as the engine: caffeinate watches this process.
+    let _awake = match (power_profile, power::keep_awake()) {
+        (perp_vm::config::PowerProfile::Performance, Some(Ok(child))) => {
+            log("power: keeping the Mac awake while the VM runs (performance profile)");
+            Some(child)
+        }
+        (perp_vm::config::PowerProfile::Performance, Some(Err(e))) => {
+            log(format!("power: could not keep the Mac awake: {e}"));
+            None
+        }
+        _ => None,
+    };
 
     loop {
         match listener.accept() {
@@ -763,6 +781,27 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
                         sh.notice = None;
                     }
                     LowDisk::Nothing => {}
+                }
+            }
+        }
+
+        if power_profile == perp_vm::config::PowerProfile::Battery
+            && Instant::now() >= next_power_check
+        {
+            next_power_check = Instant::now() + power::CHECK_INTERVAL;
+            let want = power::wants_background(power_profile, power::source());
+            let mut sh = lock(&shared);
+            if want != sh.power_saving {
+                match power::set_background(sh.vm.pid(), want) {
+                    Ok(()) => {
+                        sh.power_saving = want;
+                        log(if want {
+                            "power: on battery: Windows runs on the efficiency cores to save it"
+                        } else {
+                            "power: on the power adapter: Windows runs at full speed"
+                        });
+                    }
+                    Err(e) => log(format!("power: could not change QEMU's priority: {e}")),
                 }
             }
         }
@@ -990,6 +1029,7 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
             uptime_secs: sh.started.elapsed().as_secs(),
             watching_installer_prompt: sh.watching_installer_prompt,
             notice: sh.notice.clone(),
+            power_saving: sh.power_saving,
             memory_returned: sh
                 .balloon_actual
                 .map(|actual| sh.ram.saturating_sub(actual))

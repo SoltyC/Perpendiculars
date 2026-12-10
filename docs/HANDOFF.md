@@ -569,6 +569,19 @@ can without the M4"):
     time paused. The setup script turns the display timeout off before
     installing the tools, so a blank screen should not trip it; check on
     the M4 (CHECKLIST row "Stuck install").
+14. **Power profiles** (`engine/perp-engine/src/power.rs`; `power` in
+    config.json, written only when not `balanced`). `perpctl set NAME
+    --power balanced|battery|performance`, and Settings > Battery and sleep
+    in the app. `battery`: every 30 s the engine reads `pmset -g ps`; on
+    battery power it puts QEMU in macOS's background band
+    (`setpriority(PRIO_DARWIN_PROCESS, pid, PRIO_DARWIN_BG)`: efficiency
+    cores, throttled disk), and takes it out again on the adapter; status
+    has `power_saving`. `performance`: the engine starts `caffeinate -i -w
+    <engine pid>` so the Mac does not idle-sleep while the VM runs.
+    `PERP_POWER_SOURCE=battery|ac` stands in for pmset (the e2e test runs
+    on "battery"). Whether HVF's vCPU threads really move to the E-cores in
+    the background band is the thing to check on the M4 (CHECKLIST row
+    "Power profiles").
 
 Not done: the firmware bisect round 2 result. The owner ran it on the M4
 (11 December) but the output wasn't in the repository or any doc this
@@ -576,6 +589,14 @@ session could reach; ask for it.
 
 ## Where CI stands at handoff
 
+- 42743e4 (install progress, on top of the quit handler a030084): run
+  48670572679 green for Linux, Windows, firmware and the bundled tools,
+  but GitHub never found a macOS arm64 runner for the app build ("not
+  acquired … capacity constraints"), so the quit handler's and install
+  progress' Swift has not been compiled by that run. The push with guest
+  tools update, stuck installs and power profiles is the next chance:
+  check its "macOS (Apple silicon build)" job first; if it is cancelled
+  the same way, re-run it.
 - 3a36554 (microphone, on top of Retina c10c929 and keyboard 6dc2b5f):
   run 48663344328 all green: Linux, Windows, firmware, the macOS app
   build (so the Retina and keyboard Swift compiles), bundled tools (our

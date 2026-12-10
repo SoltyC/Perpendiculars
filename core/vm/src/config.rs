@@ -49,6 +49,51 @@ pub struct VmConfig {
     /// Mac folders Windows sees as drives.
     #[serde(default, skip_serializing_if = "SharingConfig::is_empty")]
     pub sharing: SharingConfig,
+    /// How the VM trades speed for battery and sleep.
+    #[serde(default, skip_serializing_if = "PowerProfile::is_default")]
+    pub power: PowerProfile,
+}
+
+/// How a VM trades speed against the Mac's battery and sleep.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PowerProfile {
+    /// macOS schedules Windows like any app.
+    #[default]
+    Balanced,
+    /// On battery power, Windows runs in macOS's background band: the
+    /// efficiency cores and slower disk access, for a longer battery life.
+    Battery,
+    /// The Mac does not go to sleep by itself while the VM runs, so long
+    /// jobs in Windows carry on (the display may still turn off).
+    Performance,
+}
+
+impl PowerProfile {
+    pub const ALL: [Self; 3] = [Self::Balanced, Self::Battery, Self::Performance];
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::Balanced
+    }
+
+    /// As written in config.json and `perpctl --json`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Balanced => "balanced",
+            Self::Battery => "battery",
+            Self::Performance => "performance",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.as_str() == s)
+    }
+}
+
+impl std::fmt::Display for PowerProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -409,6 +454,7 @@ impl VmConfig {
                 install_pending: true,
             },
             sharing: SharingConfig::default(),
+            power: PowerProfile::default(),
         };
         config.validate(host)?;
         Ok(config)
@@ -664,6 +710,21 @@ mod tests {
             VmConfig::from_json(&future),
             Err(ConfigError::UnsupportedSchema(99))
         );
+    }
+
+    #[test]
+    fn power_profile() {
+        let h = host(4, 4, 16);
+        let mut cfg = VmConfig::new_windows("Win", &h, &VmOptions::default()).unwrap();
+        // The default is not written, so older perpctl versions still read it.
+        assert!(!cfg.to_json().contains("power"));
+        cfg.power = PowerProfile::Battery;
+        assert!(cfg.to_json().contains("\"power\": \"battery\""));
+        assert_eq!(VmConfig::from_json(&cfg.to_json()).unwrap(), cfg);
+        for p in PowerProfile::ALL {
+            assert_eq!(PowerProfile::parse(p.as_str()), Some(p));
+        }
+        assert_eq!(PowerProfile::parse("max"), None);
     }
 
     #[test]

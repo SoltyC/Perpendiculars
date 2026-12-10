@@ -14,6 +14,7 @@ final class PerpKitTests: XCTestCase {
         "notice": "paused: only 1.5 GiB left on the Mac's disk. Free some space, then resume.",
         "memory_returned": 2147483648,
         "guest_tools_update": true,
+        "power_saving": true,
         "install": {"phase": "setting_up", "restarts": 1, "elapsed_secs": 754, "stuck": "screen_still"},
         "bundle": "/Users/me/Library/Application Support/Perpendiculars/VMs/Windows 11.perpvm",
         "cpus": 4,
@@ -75,6 +76,7 @@ final class PerpKitTests: XCTestCase {
         XCTAssertEqual(win.memoryReturned, 2 << 30)
         XCTAssertNil(vms[1].memoryReturned)
         XCTAssertTrue(win.canUpdateGuestTools)
+        XCTAssertEqual(win.powerSaving, true)
         XCTAssertFalse(vms[1].canUpdateGuestTools)
         XCTAssertEqual(win.install?.step, 3)
         XCTAssertEqual(win.install?.restarts, 1)
@@ -181,6 +183,12 @@ final class PerpKitTests: XCTestCase {
             "set", "Windows 11", "--cpus", "6", "--memory", "12G", "--disk", "256G", "--headless",
             "--clear-forwards", "--forward", "tcp:8080:80",
         ])
+
+        // The power profile: missing (older perpctl) means balanced.
+        XCTAssertEqual(win.power, .balanced)
+        var battery = win
+        battery.power = .battery
+        XCTAssertEqual(battery.arguments(name: "Windows 11", from: win), ["set", "Windows 11", "--power", "battery"])
 
         // Shared folders are replaced as a whole.
         var shared = win

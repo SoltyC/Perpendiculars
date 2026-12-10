@@ -25,8 +25,8 @@ use perp_unattend::iso::{self, WindowsIsoKind};
 use perp_unattend::media::{self, SetupMediaContents};
 use perp_unattend::timezone;
 use perp_vm::config::{
-    DiskInterface, DisplayAdapter, DisplayMode, Media, MediaKind, PortForward, Protocol,
-    ScreenSize, VmOptions,
+    DiskInterface, DisplayAdapter, DisplayMode, Media, MediaKind, PortForward, PowerProfile,
+    Protocol, ScreenSize, VmOptions,
 };
 use perp_vm::size::{MIB, format_size, parse_size};
 use perp_vm::snapshot::format_utc;
@@ -397,6 +397,11 @@ struct SetArgs {
     /// guest tools.
     #[arg(long, value_name = "WxH")]
     display_size: Option<String>,
+    /// balanced (the default); battery: on battery power, Windows runs on
+    /// the efficiency cores; performance: the Mac does not go to sleep by
+    /// itself while the VM runs.
+    #[arg(long, value_name = "PROFILE")]
+    power: Option<String>,
 }
 
 fn main() {
@@ -1326,6 +1331,18 @@ fn status_one(name: &str) -> Result<()> {
     }
     println!("  cpus          {}", cfg.cpu.count);
     println!("  memory        {}", format_size(cfg.memory_mib * MIB));
+    let saving = st.as_ref().is_some_and(|s| s.power_saving);
+    if !cfg.power.is_default() || saving {
+        println!(
+            "  power         {}{}",
+            cfg.power,
+            if saving {
+                " (on battery: Windows is on the efficiency cores)"
+            } else {
+                ""
+            }
+        );
+    }
     let used = disk_usage(&bundle.disk_path());
     println!(
         "  disk          {} ({} used), {}",
@@ -1500,6 +1517,11 @@ struct VmSummary {
     display: String,
     /// ramfb (fixed size) or virtio-gpu (follows the window)
     display_adapter: String,
+    /// balanced, battery or performance
+    power: String,
+    /// While running: the battery profile has Windows on the efficiency
+    /// cores (the Mac is on battery).
+    power_saving: bool,
     port_forwards: Vec<PortForward>,
 }
 
@@ -1573,9 +1595,11 @@ fn summary(bundle: &VmBundle) -> VmSummary {
             .as_ref()
             .and_then(|s| s.guest.as_ref())
             .is_some_and(guest_tools_update_available),
+        power_saving: st.as_ref().is_some_and(|s| s.power_saving),
         guest: st.and_then(|s| s.guest),
         display: cfg.display.mode.to_string(),
         display_adapter: cfg.display.adapter.as_str().into(),
+        power: cfg.power.to_string(),
         port_forwards: cfg.network.port_forwards.clone(),
         shared_folders: cfg.sharing.folders.clone(),
         snapshots: bundle
@@ -1807,6 +1831,11 @@ fn set(a: SetArgs) -> Result<()> {
             let (width, height) = parse_screen_size(size)?;
             let (width, height) = perp_engine::fit_size(width, height);
             cfg.display.start_size = Some(ScreenSize { width, height });
+        }
+        if let Some(p) = &a.power {
+            cfg.power = PowerProfile::parse(p).ok_or_else(|| {
+                anyhow!("unknown power profile \"{p}\": use balanced, battery or performance")
+            })?;
         }
         if a.nvme {
             cfg.disk.interface = DiskInterface::Nvme;

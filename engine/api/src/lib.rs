@@ -356,6 +356,10 @@ pub struct Status {
     /// driver, because the Mac ran short. Absent when none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_returned: Option<u64>,
+    /// The `battery` power profile has Windows on the efficiency cores now
+    /// (the Mac runs on battery).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub power_saving: bool,
     /// While Windows installs (first boot until the guest tools connect).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install: Option<InstallProgress>,
@@ -683,6 +687,7 @@ mod tests {
                     watching_installer_prompt: false,
                     notice: None,
                     memory_returned: None,
+                    power_saving: false,
                     install: None,
                     guest: None,
                     display: None,

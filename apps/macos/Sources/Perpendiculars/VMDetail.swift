@@ -216,6 +216,12 @@ struct VMDetail: View {
                             .help("Install them in Windows. Clipboard and shared folders pause for a few seconds while they restart.")
                     }
                 }
+                if vm.powerSaving == true, vm.isRunning {
+                    Label("Saving battery: Windows runs on the efficiency cores while the Mac is on battery.",
+                          systemImage: "battery.75percent")
+                        .foregroundStyle(.secondary)
+                        .font(.callout)
+                }
                 if let returned = vm.memoryReturned, vm.isRunning {
                     Label("Windows gave \(ByteCountFormatter.string(fromByteCount: Int64(returned), countStyle: .memory)) of memory back to the Mac, which was running short. It gets it back when the Mac has memory again.",
                           systemImage: "memorychip")

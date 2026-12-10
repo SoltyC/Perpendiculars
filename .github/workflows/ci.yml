@@ -43,6 +43,12 @@ jobs:
       # Tests that boot VMs skip here: hosted runners are VMs without nested
       # virtualization, so Hypervisor.framework cannot start a guest.
       - run: cargo test --workspace
+      # The real pasteboard; hosted runners may not allow it, so this only informs.
+      - name: Pasteboard round trip
+        continue-on-error: true
+        env:
+          PERP_TEST_PASTEBOARD: "1"
+        run: cargo test -p perp-engine pasteboard -- --nocapture
       - name: Build and run perp-probe
         run: |
           ./tools/perp-probe/build.sh

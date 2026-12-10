@@ -6,19 +6,26 @@
 //! QEMU exposes the virtio-serial port `org.perpendiculars.agent.0` as a Unix
 //! socket. A background thread keeps a connection to it and speaks
 //! [`perp_proto`]. The guest tools always speak first (a `Hello` each time
-//! they open the port, e.g. after Windows restarts); the engine answers with
-//! its own `Hello`. Speaking only in reply means nothing stale sits in the
-//! channel while Windows is not listening.
+//! they open the port, e.g. after Windows restarts, or when what they can do
+//! changes); the engine answers with its own `Hello`. Speaking only in reply
+//! means nothing stale sits in the channel while Windows is not listening.
+//!
+//! With a clipboard (the Mac's pasteboard), a second thread shares it with
+//! Windows through [`perp_clipboard::ClipSync`].
 
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use perp_clipboard::{ClipSync, LocalClipboard, is_clipboard_message};
 use perp_proto::{
     Channel, Hello, Incoming, Message, PROTOCOL_VERSION, Role, encode, feature, negotiate,
 };
+
+/// How often the Mac's clipboard is checked for changes.
+const CLIPBOARD_POLL: Duration = Duration::from_millis(250);
 
 /// What the engine knows about the guest tools.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -33,62 +40,86 @@ pub struct AgentState {
     pub ip_addresses: Vec<String>,
 }
 
-pub struct AgentLink {
-    state: Arc<Mutex<AgentState>>,
-    writer: Arc<Mutex<Option<UnixStream>>>,
-    stop: Arc<AtomicBool>,
+/// The clipboard being shared and its sync state.
+struct Clip {
+    sync: ClipSync,
+    local: Box<dyn LocalClipboard + Send>,
 }
 
-/// Features the engine implements on the host side.
-const HOST_FEATURES: &[&str] = &[feature::GUEST_INFO, feature::TIME_SYNC, feature::SHUTDOWN];
+struct Inner {
+    state: Mutex<AgentState>,
+    writer: Mutex<Option<UnixStream>>,
+    clip: Option<Mutex<Clip>>,
+    stop: AtomicBool,
+    log: fn(String),
+}
 
-pub fn host_hello() -> Hello {
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub struct AgentLink {
+    inner: Arc<Inner>,
+}
+
+/// Features the engine implements, without and with a clipboard.
+fn host_features(clipboard: bool) -> Vec<String> {
+    let mut f = vec![feature::GUEST_INFO, feature::TIME_SYNC, feature::SHUTDOWN];
+    if clipboard {
+        f.push(feature::CLIPBOARD);
+    }
+    f.into_iter().map(String::from).collect()
+}
+
+pub fn host_hello(clipboard: bool) -> Hello {
     Hello {
         protocol_version: PROTOCOL_VERSION,
         role: Role::Host,
         software: format!("Perpendiculars engine {}", env!("CARGO_PKG_VERSION")),
-        features: HOST_FEATURES.iter().map(|s| s.to_string()).collect(),
+        features: host_features(clipboard),
     }
 }
 
 impl AgentLink {
     /// Starts the background thread that (re)connects to `socket`.
     pub fn start(socket: PathBuf, log: fn(String)) -> Self {
-        let link = Self {
-            state: Arc::default(),
-            writer: Arc::default(),
-            stop: Arc::new(AtomicBool::new(false)),
-        };
-        let (state, writer, stop) = (link.state.clone(), link.writer.clone(), link.stop.clone());
-        std::thread::spawn(move || {
-            while !stop.load(Ordering::SeqCst) {
-                let Ok(stream) = UnixStream::connect(&socket) else {
-                    std::thread::sleep(Duration::from_millis(500));
-                    continue;
-                };
-                if let Ok(w) = stream.try_clone() {
-                    *writer.lock().unwrap_or_else(|e| e.into_inner()) = Some(w);
-                }
-                let mut channel = Channel::new(stream);
-                while let Ok(frame) = channel.recv() {
-                    handle(&state, &writer, frame.message, log);
-                }
-                *writer.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                state.lock().unwrap_or_else(|e| e.into_inner()).connected = false;
-                std::thread::sleep(Duration::from_millis(200));
-            }
+        Self::start_with_clipboard(socket, log, None)
+    }
+
+    /// Like [`AgentLink::start`], also sharing `clipboard` with Windows.
+    pub fn start_with_clipboard(
+        socket: PathBuf,
+        log: fn(String),
+        clipboard: Option<Box<dyn LocalClipboard + Send>>,
+    ) -> Self {
+        let inner = Arc::new(Inner {
+            state: Mutex::default(),
+            writer: Mutex::default(),
+            clip: clipboard.map(|local| {
+                Mutex::new(Clip {
+                    sync: ClipSync::new(Role::Host),
+                    local,
+                })
+            }),
+            stop: AtomicBool::new(false),
+            log,
         });
-        link
+        let reader = inner.clone();
+        std::thread::spawn(move || reader.connect_loop(&socket));
+        if inner.clip.is_some() {
+            let poller = inner.clone();
+            std::thread::spawn(move || poller.clipboard_loop());
+        }
+        Self { inner }
     }
 
     pub fn state(&self) -> AgentState {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        lock(&self.inner.state).clone()
     }
 
     /// True when the guest tools are connected and both sides support `feature`.
     pub fn has(&self, feature: &str) -> bool {
-        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.connected && s.features.iter().any(|f| f == feature)
+        self.inner.has(feature)
     }
 
     /// Sends a message to the guest tools, if they are connected.
@@ -96,85 +127,138 @@ impl AgentLink {
         if !self.state().connected {
             return Err("the guest tools are not running in Windows".into());
         }
-        send_raw(&self.writer, message)
+        self.inner.send(message, &[])
     }
 
     /// Windows closed the port (QMP `VSERPORT_CHANGE` with `open: false`):
     /// the tools stopped or Windows is restarting.
     pub fn guest_port_closed(&self) {
-        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.connected = false;
+        lock(&self.inner.state).connected = false;
     }
 
     pub fn stop(&self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(w) = self
-            .writer
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-        {
+        self.inner.stop.store(true, Ordering::SeqCst);
+        if let Some(w) = lock(&self.inner.writer).as_ref() {
             let _ = w.shutdown(std::net::Shutdown::Both);
         }
     }
 }
 
-fn send_raw(writer: &Mutex<Option<UnixStream>>, message: &Message) -> Result<(), String> {
-    use std::io::Write;
-    let bytes = encode(message, &[]).map_err(|e| e.to_string())?;
-    let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
-    let w = guard.as_mut().ok_or("not connected to the guest channel")?;
-    w.write_all(&bytes).map_err(|e| e.to_string())
-}
+impl Inner {
+    fn has(&self, feature: &str) -> bool {
+        let s = lock(&self.state);
+        s.connected && s.features.iter().any(|f| f == feature)
+    }
 
-fn handle(
-    state: &Mutex<AgentState>,
-    writer: &Mutex<Option<UnixStream>>,
-    message: Incoming,
-    log: fn(String),
-) {
-    let Incoming::Known(message) = message else {
-        return;
-    };
-    match message {
-        Message::Hello(theirs) => match negotiate(&host_hello(), &theirs) {
-            Ok(n) => {
-                if send_raw(writer, &Message::Hello(host_hello())).is_ok() {
-                    log(format!(
-                        "guest tools connected: {} ({})",
-                        theirs.software,
-                        n.features.join(", ")
-                    ));
-                    let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-                    *s = AgentState {
-                        connected: true,
-                        software: Some(theirs.software),
-                        features: n.features,
-                        ..AgentState::default()
-                    };
+    fn send(&self, message: &Message, payload: &[u8]) -> Result<(), String> {
+        use std::io::Write;
+        let bytes = encode(message, payload).map_err(|e| e.to_string())?;
+        let mut guard = lock(&self.writer);
+        let w = guard.as_mut().ok_or("not connected to the guest channel")?;
+        w.write_all(&bytes).map_err(|e| e.to_string())
+    }
+
+    fn connect_loop(&self, socket: &std::path::Path) {
+        while !self.stop.load(Ordering::SeqCst) {
+            let Ok(stream) = UnixStream::connect(socket) else {
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            };
+            if let Ok(w) = stream.try_clone() {
+                *lock(&self.writer) = Some(w);
+            }
+            let mut channel = Channel::new(stream);
+            while let Ok(frame) = channel.recv() {
+                self.handle(frame.message, &frame.payload);
+            }
+            *lock(&self.writer) = None;
+            lock(&self.state).connected = false;
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    fn clipboard_loop(&self) {
+        while !self.stop.load(Ordering::SeqCst) {
+            std::thread::sleep(CLIPBOARD_POLL);
+            if !self.has(feature::CLIPBOARD) {
+                continue;
+            }
+            if let Some(clip) = &self.clip {
+                let mut c = lock(clip);
+                let Clip { sync, local } = &mut *c;
+                for out in sync.poll(local.as_mut()) {
+                    let _ = self.send(&out.message, &out.payload);
                 }
             }
-            Err(e) => log(format!("guest tools refused: {e}")),
-        },
-        Message::GuestInfo {
-            os_name,
-            os_version,
-            os_build,
-            hostname,
-            ip_addresses,
-        } => {
-            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-            s.os_name = Some(os_name);
-            s.os_version = Some(os_version);
-            s.os_build = Some(os_build);
-            s.hostname = Some(hostname);
-            s.ip_addresses = ip_addresses;
         }
-        Message::Ping { seq } => {
-            let _ = send_raw(writer, &Message::Pong { seq });
+    }
+
+    fn handle(&self, message: Incoming, payload: &[u8]) {
+        let log = self.log;
+        let Incoming::Known(message) = message else {
+            return;
+        };
+        if is_clipboard_message(&message) {
+            if self.has(feature::CLIPBOARD)
+                && let Some(clip) = &self.clip
+            {
+                let mut c = lock(clip);
+                let Clip { sync, local } = &mut *c;
+                for out in sync.handle(local.as_mut(), &message, payload) {
+                    let _ = self.send(&out.message, &out.payload);
+                }
+            }
+            return;
         }
-        Message::ShutdownStarted => log("guest tools: Windows is shutting down".into()),
-        _ => {}
+        match message {
+            Message::Hello(theirs) => {
+                let ours = host_hello(self.clip.is_some());
+                match negotiate(&ours, &theirs) {
+                    Ok(n) => {
+                        if self.send(&Message::Hello(ours), &[]).is_ok() {
+                            log(format!(
+                                "guest tools connected: {} ({})",
+                                theirs.software,
+                                n.features.join(", ")
+                            ));
+                            if let Some(clip) = &self.clip {
+                                lock(clip).sync.reset();
+                            }
+                            let mut s = lock(&self.state);
+                            // A repeated Hello (the tools' features changed)
+                            // keeps what they reported before.
+                            let previous = std::mem::take(&mut *s);
+                            *s = AgentState {
+                                connected: true,
+                                software: Some(theirs.software),
+                                features: n.features,
+                                ..previous
+                            };
+                        }
+                    }
+                    Err(e) => log(format!("guest tools refused: {e}")),
+                }
+            }
+            Message::GuestInfo {
+                os_name,
+                os_version,
+                os_build,
+                hostname,
+                ip_addresses,
+            } => {
+                let mut s = lock(&self.state);
+                s.os_name = Some(os_name);
+                s.os_version = Some(os_version);
+                s.os_build = Some(os_build);
+                s.hostname = Some(hostname);
+                s.ip_addresses = ip_addresses;
+            }
+            Message::Ping { seq } => {
+                let _ = self.send(&Message::Pong { seq }, &[]);
+            }
+            Message::ShutdownStarted => log("guest tools: Windows is shutting down".into()),
+            _ => {}
+        }
     }
 }
 
@@ -236,7 +320,7 @@ mod tests {
         assert!(link.has(feature::SHUTDOWN));
         assert!(
             !link.has(feature::CLIPBOARD),
-            "not implemented on the host yet"
+            "no clipboard was given to share"
         );
 
         guest
@@ -314,6 +398,118 @@ mod tests {
             .unwrap();
         std::thread::sleep(Duration::from_millis(200));
         assert!(!link.state().connected);
+        link.stop();
+    }
+
+    /// A pasteboard in memory, shared with the test.
+    #[derive(Clone, Default)]
+    struct FakePasteboard(Arc<Mutex<(u64, perp_clipboard::ClipData)>>);
+
+    impl LocalClipboard for FakePasteboard {
+        fn change_count(&mut self) -> Option<u64> {
+            Some(self.0.lock().unwrap().0)
+        }
+        fn read(&mut self) -> Result<perp_clipboard::ClipData, String> {
+            Ok(self.0.lock().unwrap().1.clone())
+        }
+        fn write(&mut self, data: &perp_clipboard::ClipData) -> Result<(), String> {
+            let mut g = self.0.lock().unwrap();
+            g.0 += 1;
+            g.1 = data.clone();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn shares_the_clipboard_both_ways() {
+        use perp_proto::ClipFormat;
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = tmp.path().join("agent.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let pasteboard = FakePasteboard::default();
+        *pasteboard.0.lock().unwrap() = (
+            1,
+            perp_clipboard::ClipData::from([(ClipFormat::Text, b"copied on the Mac".to_vec())]),
+        );
+        let link = AgentLink::start_with_clipboard(sock, quiet, Some(Box::new(pasteboard.clone())));
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut guest = Channel::new(stream);
+        let n = guest
+            .handshake(Hello {
+                protocol_version: PROTOCOL_VERSION,
+                role: Role::Guest,
+                software: "tools with an agent".into(),
+                features: vec![feature::CLIPBOARD.into()],
+            })
+            .unwrap();
+        assert!(n.has(feature::CLIPBOARD));
+
+        // The Mac announces its clipboard; Windows fetches it.
+        let Incoming::Known(Message::ClipboardGrab { serial, formats }) =
+            guest.recv().unwrap().message
+        else {
+            panic!("expected the Mac's clipboard to be announced")
+        };
+        assert_eq!(formats, vec![ClipFormat::Text]);
+        guest
+            .send(
+                &Message::ClipboardRequest {
+                    serial,
+                    format: ClipFormat::Text,
+                },
+                &[],
+            )
+            .unwrap();
+        let frame = guest.recv().unwrap();
+        assert_eq!(frame.payload, b"copied on the Mac");
+
+        // Windows copies something; the Mac asks for it and stores it.
+        guest
+            .send(
+                &Message::ClipboardGrab {
+                    serial: 1,
+                    formats: vec![ClipFormat::Html],
+                },
+                &[],
+            )
+            .unwrap();
+        assert_eq!(
+            guest.recv().unwrap().message,
+            Incoming::Known(Message::ClipboardRequest {
+                serial: 1,
+                format: ClipFormat::Html
+            })
+        );
+        guest
+            .send(
+                &Message::ClipboardData {
+                    serial: 1,
+                    format: ClipFormat::Html,
+                },
+                b"<b>hi</b>",
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pasteboard
+            .0
+            .lock()
+            .unwrap()
+            .1
+            .contains_key(&ClipFormat::Html)
+        {
+            assert!(Instant::now() < deadline, "the Mac never stored the copy");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // ...and does not announce it back.
+        std::thread::sleep(CLIPBOARD_POLL * 3);
+        guest
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        assert!(guest.recv().is_err(), "the Mac echoed Windows' copy back");
         link.stop();
     }
 }

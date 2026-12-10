@@ -25,6 +25,8 @@ use serde_json::Value;
 
 pub mod agent;
 mod console;
+#[cfg(target_os = "macos")]
+pub mod pasteboard;
 use agent::AgentLink;
 use console::ConsoleWatcher;
 
@@ -111,6 +113,18 @@ pub fn run(bundle_path: &Path) -> Result<()> {
     result.map(|_| ())
 }
 
+/// The Mac's clipboard, to share with Windows (none on other hosts, or
+/// with `PERP_NO_CLIPBOARD` set).
+fn host_clipboard() -> Option<Box<dyn perp_clipboard::LocalClipboard + Send>> {
+    if std::env::var_os("PERP_NO_CLIPBOARD").is_some() {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    return Some(Box::new(pasteboard::MacPasteboard));
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 /// How a run ended.
 struct Outcome {
     /// The guest tools spoke during the first boot: Windows is installed and
@@ -135,7 +149,11 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
     log(format!("QEMU running, pid {}", vm.pid()));
 
     let install_pending = bundle.config().setup.install_pending;
-    let agent = Arc::new(AgentLink::start(runtime.agent_socket.clone(), log_string));
+    let agent = Arc::new(AgentLink::start_with_clipboard(
+        runtime.agent_socket.clone(),
+        log_string,
+        host_clipboard(),
+    ));
     let shared = Arc::new(Mutex::new(Shared {
         vm,
         state: VmState::Running,

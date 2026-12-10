@@ -4,6 +4,7 @@ members = [
     "core/vm",
     "core/unattend",
     "core/proto",
+    "core/clipboard",
     "engine/api",
     "engine/qemu",
     "engine/perp-engine",
@@ -23,6 +24,7 @@ authors = ["The Perpendiculars Authors"]
 perp-vm = { path = "core/vm" }
 perp-unattend = { path = "core/unattend" }
 perp-proto = { path = "core/proto" }
+perp-clipboard = { path = "core/clipboard" }
 perp-engine-api = { path = "engine/api" }
 perp-qemu = { path = "engine/qemu" }
 perp-service = { path = "guest/windows/service" }

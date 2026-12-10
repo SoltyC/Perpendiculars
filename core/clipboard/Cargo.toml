@@ -1,0 +1,12 @@
+[package]
+name = "perp-clipboard"
+description = "Perpendiculars clipboard sharing: the sync logic both the Mac and Windows sides run"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+perp-proto.workspace = true

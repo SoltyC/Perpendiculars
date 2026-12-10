@@ -12,6 +12,7 @@ authors.workspace = true
 anyhow.workspace = true
 libc.workspace = true
 perp-engine-api.workspace = true
+perp-clipboard.workspace = true
 perp-proto.workspace = true
 perp-qemu.workspace = true
 perp-vm.workspace = true
@@ -21,3 +22,8 @@ serde_json.workspace = true
 [dev-dependencies]
 perp-service.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSBitmapImageRep", "NSImageRep", "NSPasteboard"] }

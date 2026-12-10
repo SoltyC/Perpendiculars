@@ -79,7 +79,7 @@ pub enum ShutdownMode {
 
 /// Clipboard formats, named after what they carry rather than any one OS's
 /// clipboard identifiers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClipFormat {
     /// UTF-8 text.

@@ -1,0 +1,93 @@
+// Copyright 2026 The Perpendiculars Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import AppKit
+import PerpKit
+import SwiftUI
+
+/// The app's view of the VMs, kept fresh by asking perpctl every two seconds.
+@MainActor
+final class Library: ObservableObject {
+    @Published private(set) var vms: [VMSummary] = []
+    @Published var lastError: String?
+    /// VMs with an action under way.
+    @Published private(set) var busy: Set<String> = []
+    @Published private(set) var screens: [String: NSImage] = [:]
+    @Published var showingNewVM = false
+
+    let perpctl: Perpctl?
+    private var timer: Timer?
+
+    init() {
+        perpctl = Perpctl.locate()
+        if perpctl == nil {
+            lastError = "perpctl was not found. Install Perpendiculars.app again, or put perpctl on your PATH."
+        }
+        Task { await refresh() }
+        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.refresh() }
+        }
+    }
+
+    func refresh() async {
+        guard let perpctl else { return }
+        do {
+            let fresh = try await perpctl.list()
+            if fresh != vms { vms = fresh }
+        } catch {
+            // A refresh failing now and then is not worth an alert.
+        }
+    }
+
+    /// Guest tools shipped inside the app, if any.
+    var bundledGuestTools: URL? {
+        guard let url = Bundle.main.resourceURL?.appendingPathComponent("GuestTools") else { return nil }
+        let service = url.appendingPathComponent("perp-service.exe")
+        return FileManager.default.fileExists(atPath: service.path) ? url : nil
+    }
+
+    private func perform(_ name: String, _ arguments: [String]) {
+        guard let perpctl else { return }
+        busy.insert(name)
+        Task {
+            defer { busy.remove(name) }
+            do {
+                _ = try await perpctl.run(arguments)
+            } catch {
+                lastError = error.localizedDescription
+            }
+            await refresh()
+        }
+    }
+
+    func start(_ vm: VMSummary) { perform(vm.name, ["start", vm.name]) }
+    func shutDown(_ vm: VMSummary) { perform(vm.name, ["stop", vm.name]) }
+    func forceStop(_ vm: VMSummary) { perform(vm.name, ["stop", vm.name, "--force"]) }
+    func restart(_ vm: VMSummary) { perform(vm.name, ["restart", vm.name]) }
+    func pause(_ vm: VMSummary) { perform(vm.name, ["pause", vm.name]) }
+    func resume(_ vm: VMSummary) { perform(vm.name, ["resume", vm.name]) }
+    func delete(_ vm: VMSummary) { perform(vm.name, ["delete", vm.name, "--yes"]) }
+    func finishSetup(_ vm: VMSummary) { perform(vm.name, ["finish-setup", vm.name]) }
+
+    func create(_ request: CreateRequest) async throws {
+        guard let perpctl else { throw PerpctlError(message: "perpctl was not found") }
+        var request = request
+        if request.guestTools == nil { request.guestTools = bundledGuestTools }
+        _ = try await perpctl.create(request)
+        await refresh()
+    }
+
+    /// Takes a fresh picture of a running VM's screen.
+    func refreshScreen(_ vm: VMSummary) async {
+        guard let perpctl, vm.isRunning || vm.isPaused else { return }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("perpendiculars-screen-\(UUID().uuidString).png")
+        do {
+            try await perpctl.screenshot(vm.name, to: url)
+            if let image = NSImage(contentsOf: url) { screens[vm.name] = image }
+            try? FileManager.default.removeItem(at: url)
+        } catch {
+            // The VM may have stopped meanwhile.
+        }
+    }
+}

@@ -54,12 +54,20 @@ jobs:
           ./tools/perp-probe/build.sh
           ./tools/perp-probe/build/perp-probe
       - run: ./target/release/perpctl info
-      # A tarball keeps the executable bits that artifact zips drop.
-      - run: tar -czf perpctl-macos-arm64.tar.gz -C target/release perpctl perp-engine
+      - name: Mac app (Swift)
+        run: |
+          swift test --package-path apps/macos
+          apps/macos/build-app.sh --skip-cargo --out build
+      # Tarballs keep the executable bits and signatures that artifact zips drop.
+      - run: |
+          tar -czf perpctl-macos-arm64.tar.gz -C target/release perpctl perp-engine
+          tar -czf Perpendiculars-app.tar.gz -C build Perpendiculars.app
       - uses: actions/upload-artifact@v4
         with:
           name: perpctl-macos-arm64
-          path: perpctl-macos-arm64.tar.gz
+          path: |
+            perpctl-macos-arm64.tar.gz
+            Perpendiculars-app.tar.gz
 
   windows-guest:
     name: Windows (guest tools)
@@ -91,16 +99,25 @@ jobs:
   preview:
     name: Developer preview bundle
     needs: [macos, windows-guest]
-    runs-on: ubuntu-24.04
+    runs-on: macos-15
     steps:
       - uses: actions/download-artifact@v4
-      - name: Put the guest tools beside perpctl
+      - name: Command-line tools with the guest tools beside them
         run: |
           mkdir perpendiculars-preview
           tar -xzf perpctl-macos-arm64/perpctl-macos-arm64.tar.gz -C perpendiculars-preview
           cp perp-service-windows-arm64/perp-service.exe perp-service-windows-arm64/perp-agent.exe perpendiculars-preview/
           tar -czf perpendiculars-preview.tar.gz perpendiculars-preview
+      - name: The app, with the guest tools inside
+        run: |
+          tar -xzf perpctl-macos-arm64/Perpendiculars-app.tar.gz
+          mkdir -p Perpendiculars.app/Contents/Resources/GuestTools
+          cp perp-service-windows-arm64/*.exe Perpendiculars.app/Contents/Resources/GuestTools/
+          codesign --force --deep --sign - Perpendiculars.app
+          ditto -c -k --keepParent Perpendiculars.app Perpendiculars.zip
       - uses: actions/upload-artifact@v4
         with:
           name: perpendiculars-preview
-          path: perpendiculars-preview.tar.gz
+          path: |
+            perpendiculars-preview.tar.gz
+            Perpendiculars.zip

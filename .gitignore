@@ -4,3 +4,4 @@ build/
 *.img
 *.fd
 /target/
+/apps/macos/.build/

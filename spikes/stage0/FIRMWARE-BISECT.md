@@ -17,6 +17,9 @@ minute; one that hangs gives up after about 3 minutes.
   missing: install it from https://rustup.rs.
 - QEMU and swtpm: Homebrew's (`brew install qemu swtpm`), or the ones
   inside Perpendiculars.app (step 3).
+- `mkfs.vfat`, `mmd` and `mcopy`, which the test uses to make the disk with
+  the UEFI shell: `brew install dosfstools mtools`. Without them every
+  release "fails another way" in 0 s.
 - No Windows VM running, so the test has the memory it needs.
 
 ## 1. Update the checkout
@@ -55,6 +58,15 @@ is):
 ```bash
 export PERP_QEMU=/Applications/Perpendiculars.app/Contents/Resources/qemu/bin/qemu-system-aarch64
 export PERP_SWTPM=/Applications/Perpendiculars.app/Contents/Resources/qemu/bin/swtpm
+```
+
+Without Homebrew's QEMU there is no firmware beside it either, and the test
+then skips (`FirmwareNotFound`). Name any of the downloaded ones; each
+release still boots its own files:
+
+```bash
+export PERP_FIRMWARE_CODE=~/Downloads/firmware-bisect/firmware-edk2-stable202408/perp-aarch64-code.fd
+export PERP_FIRMWARE_VARS=~/Downloads/firmware-bisect/firmware-edk2-stable202408/perp-aarch64-vars.fd
 ```
 
 ## 4. Run it

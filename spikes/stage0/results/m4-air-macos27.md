@@ -198,14 +198,15 @@ product key" was clicked through the engine's input API.
    asks for a key. Usual fix: Microsoft's generic install key for the
    chosen edition (installs only, never activates); the handoff says never
    to ship keys, so it's not done.
-6. **Guest tools can't start on a fresh Windows (fixed, needs CI).**
+6. **Guest tools can't start on a fresh Windows (fixed, a075b6a).**
    System event log: "perp-service.exe - System Error: The code execution
    cannot proceed because VCRUNTIME140.dll was not found" (and the same
    for perp-agent.exe); both import it (`objdump -p`). So the service was
    never registered and nothing guest-side could work. New
    `.cargo/config.toml` links the C runtime statically
-   (`+crt-static`) for MSVC targets; CI's Windows job will show whether
-   the imports are gone. Worth a CI check on the import table.
+   (`+crt-static`) for MSVC targets; CI's Windows job builds with it
+   (run 48628217434). Not yet tried on Windows; worth a CI check on the
+   import table.
 7. **The Mac ran out of disk; QEMU used 10 GB for a 5 GiB VM (open).**
    About 70 minutes in, with the Mac asleep for part of it, QEMU stopped
    answering QMP. `top` showed QEMU's footprint at 10 GB, swap at 31 GB
@@ -214,16 +215,30 @@ product key" was clicked through the engine's input API.
    engine, or guest RAM counted twice; next run should log QEMU's
    footprint over time (`footprint` or `vmmap --summary`). `perpctl doctor`
    should probably refuse below the needed space, not just note it.
-8. **`perpctl screenshot` writes PPM (open).** Our QEMU build has no PNG
+8. **`perpctl screenshot` writes PPM (fixed by 5bd5f57, PNG from our QEMU).** Our QEMU build has no PNG
    support, so `-o shot.png` saves `shot.ppm`. perpctl could convert it
    (or say so).
-9. **Microphone (note).** `qemu.log` repeats `audio: Can not open 'adc'
+9. **Microphone (handled by a525983: no microphone where QEMU's audio driver can't record).** `qemu.log` repeats `audio: Can not open 'adc'
    (no host audio driver)`: probably macOS microphone permission for
    qemu-system-aarch64 started from Terminal. Not checked in Windows.
-10. **Partitions (note).** Windows Setup put a 900 MB Windows Recovery
+10. **Partitions (handled by 4d5ebf9: the guest tools grow C: past the Recovery partition).** Windows Setup put a 900 MB Windows Recovery
     partition **after** C: (EFI, MSR, C:, Recovery), although the answer
     file makes C: the last partition. Growing the disk can't extend C:
     with that layout; check `perpctl set --disk` on a real install.
+
+11. **The screen stays small (worked round, b6d293e).** ramfb is fixed at
+    800×600. On virtio-gpu (`perpctl set --resizable-display`, after
+    `finish-setup` since the guest tools never reported the install)
+    Windows started at the hardcoded 1280×800, later 1360×768, and its
+    Display settings showed no monitor: the Scale, Display resolution and
+    Orientation lists were empty. `perpctl resize` reached QEMU ("passed
+    the size to Windows' display driver") but nothing applies it without
+    the guest tools. New `perpctl set --display-size 2560x1600` makes
+    virtio-gpu start at that size: Windows came up at 2560×1600, full
+    screen with QEMU's Zoom To Fit, custom scaling in Windows.
+12. **QEMU's TPM fix broke CI (fixed, 2445f77).** Ubuntu's QEMU has no
+    `ppi` option on `tpm-tis-device` (QEMU 11.1 added the region and the
+    option together), so `ppi=off` now goes only to QEMU 11.1 and newer.
 
 ## 3c. The app
 
@@ -237,8 +252,18 @@ Not run (Secure Boot state would be Off with the stock firmware).
 
 | Check | Result |
 | --- | --- |
-| Install, start to desktop (stock firmware, NVMe, 4 vCPUs) | about 25 min |
-| Rest | not run |
+| Install, start to desktop (stock firmware, NVMe, 4 vCPUs, 5 GiB) | about 27 min (Setup's progress screen 21:21, first-logon script 21:48) |
+| Boot to desktop (automatic sign-in) | under 1 min (57 s and about 45 s) |
+| SHA-256 of 1 GB in Windows (`certutil -hashfile`, timed with `Measure-Command`) | 0.97 s, file read and certutil start included |
+| Same on macOS (`dd if=/dev/zero bs=1m count=1024 \| openssl dgst -sha256`) | 0.69 s |
+| WinSAT disk, sequential read / write | 3,131 / 2,705 MB/s (scores 9.3 / 9.2) |
+| WinSAT disk, random 16 KB read | 397 MB/s (8.2) |
+| WinSAT CPU | not usable on ARM64: 4.5 MB/s LZW, 47 MB/s AES, about 100× below the hash above |
+| WinSAT memory | printed no result |
+| QEMU CPU on the Mac, Windows idle / YouTube in Edge | 4–9% / 87% of one core (40–170%) |
+| QEMU memory, 4 GiB VM | footprint levels off at 7.0–7.2 GB, resident 5.5–6.9 GB; swap stayed at 0.6 GB |
+| Video and sound | YouTube plays with sound in Edge |
+| Geekbench, graphics, x64 apps under Prism | not run |
 
 ## 6. Notes
 
@@ -248,3 +273,47 @@ Not run (Secure Boot state would be Off with the stock firmware).
   logs when the guest tools are down.
 - Typing through the engine works but needs about 0.1 s between keys;
   faster keys were dropped while Windows was busy.
+
+## 7. Firmware bisect (11 December)
+
+`tools/firmware/bisect-hvf.sh` with the Firmware bisect run's download
+(b90dd7c), our bundled QEMU 11.1.3 and swtpm, headless:
+
+| EDK2 release | Under HVF |
+| --- | --- |
+| edk2-stable202408 | boots (15 s) |
+| edk2-stable202411 | boots (16 s) |
+| edk2-stable202502 | **HANGS** (no shell prompt) |
+| edk2-stable202505 … 202608 (5 releases) | HANGS |
+
+**The change is between edk2-stable202411 (tagged 17 November 2024) and
+edk2-stable202502 (21 February 2025).** Commits in that window in the code
+the timer interrupt goes through:
+
+| Commit | Date | Title |
+| --- | --- | --- |
+| 2d2642f483 | 2025-01-17 | ArmPkg/ArmGicDxe: Use EOImode 0x0 on GICv3 |
+| 387fcf4fa1 | 2025-01-30 | ArmPkg/ArmGicDxe: Replace CpuArch registration event with DEPEX |
+| e68e784649 | 2025-01-30 | ArmPkg/ArmGicDxe: Avoid pointless repeated iteration over GIC frames |
+| 3c4c7a0fc9 | 2025-01-30 | ArmPkg/ArmGicDxe: Remove pointless passing around of MMIO addresses |
+| c558a3b18b | 2025-01-30 | ArmPkg/ArmGicDxe: Map GIC MMIO regions before use |
+| fb7497cbf9 | 2025-01-30 | ArmPkg/CpuDxe: Replace DEPEX on h/w protocol with event notification |
+| 0422dd0669 | 2025-01-30 | ArmPkg/CpuDxe: Remove rudimentary vector handoff logic |
+| 74376f0b72 | 2025-01-30 | ArmPkg,ArmPkg/ArmExceptionLib: drop vector relocation variant/support |
+| 77d32b1796 | 2024-12-11 | ArmPkg: TimerDxe: Use 64bit operation for timer ticks |
+| 31ff325228 | 2024-11-26 | ArmPkg/ArmLib: Use VHE alternatives for timer system registers |
+
+31ff325228 only changes anything at EL2 with VHE; under HVF the firmware
+runs at EL1 (`info registers` showed EL1h), so it is unlikely. The hang also
+happened with QEMU's own GIC (`-accel hvf,kernel-irqchip=off`), so whatever
+changed fails with both GICs; it works under TCG. ArmVirtPkg had 22 commits
+in the window too. Next: build edk2 at commits inside the window (CI's
+firmware-bisect workflow, by commit instead of by release) and run the same
+script.
+
+Not in FIRMWARE-BISECT.md and needed on this Mac: `brew install dosfstools
+mtools` (the test builds the shell disk with `mkfs.vfat`, `mmd`, `mcopy`;
+without them every release "fails another way" in 0 s), and, without
+Homebrew's QEMU, `PERP_FIRMWARE_CODE`/`PERP_FIRMWARE_VARS` set to any
+firmware (else the test skips with `FirmwareNotFound`; each release then uses
+its own files).

@@ -32,10 +32,14 @@ run on real Apple hardware yet. Everything so far is verified on Linux
   builds every EDK2 release from 202408 to 202608 with our options; on the
   M4, `tools/firmware/bisect-hvf.sh <its firmware-bisect download>` boots
   each one and prints which hang (step by step:
-  `spikes/stage0/FIRMWARE-BISECT.md`). Between those releases the timer driver
-  only gained GICv5 interrupt numbers (ruled out on the M4) and the GIC
-  driver was rewritten (about 30 commits, e.g. "Use EOImode 0x0 on
-  GICv3"), so the GIC driver is the first suspect.
+  `spikes/stage0/FIRMWARE-BISECT.md`). **Result on the M4 (11 December):
+  edk2-stable202411 boots, edk2-stable202502 and every later release
+  hang.** The window (17 November 2024 to 21 February 2025) holds the GIC
+  driver changes ("Use EOImode 0x0 on GICv3", "Map GIC MMIO regions
+  before use", DEPEX/event-order changes in ArmGicDxe and CpuDxe, all
+  January 2025); the list, and why the VHE timer-register change is
+  unlikely, is in `spikes/stage0/results/m4-air-macos27.md` section 7.
+  Next: build EDK2 at commits inside the window and run the same script.
 - **The owner, on the M4:** after the bisect, a fresh install from the
   latest green CI preview to test the guest tools (they never started:
   fixed by a075b6a), then the rest of `spikes/stage0/CHECKLIST.md` (the

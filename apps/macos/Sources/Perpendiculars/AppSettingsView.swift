@@ -6,14 +6,25 @@ import SwiftUI
 /// Keys of the app's own preferences (UserDefaults).
 enum AppSettings {
     static let macShortcuts = "macShortcuts"
+    static let retina = "retinaResolution"
 }
 
 /// Perpendiculars › Settings… (Command-comma): preferences for every VM.
 struct AppSettingsView: View {
     @AppStorage(AppSettings.macShortcuts) private var macShortcuts = true
+    @AppStorage(AppSettings.retina) private var retina = true
 
     var body: some View {
         Form {
+            Section("Display") {
+                Toggle("Full Retina resolution", isOn: $retina)
+                Text(retina
+                    ? "On a Retina screen Windows gets every pixel and scales to 200%: text is the size it is on the Mac, and sharp. For VMs whose screen follows the window (Resize Windows with the window, in a VM's settings)."
+                    : "Windows gets one pixel per point at 100%: more room, softer text on a Retina screen.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Section("Keyboard") {
                 Toggle("Mac shortcuts in Windows", isOn: $macShortcuts)
                 Text(macShortcuts

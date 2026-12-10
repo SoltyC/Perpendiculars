@@ -100,7 +100,14 @@ enum Cmd {
     FinishSetup { name: String },
     /// Ask Windows for a screen size, e.g. 1920x1080 (VMs with a resizable
     /// display; the app does this when its window changes size).
-    Resize { name: String, size: String },
+    Resize {
+        name: String,
+        size: String,
+        /// Windows' scaling in percent, e.g. 200 for a Retina window's
+        /// pixels (default 100).
+        #[arg(long)]
+        scale: Option<u32>,
+    },
     /// Save a picture of a running VM's screen (PNG).
     Screenshot {
         name: String,
@@ -440,7 +447,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Set(args) => set(args),
         Cmd::FinishSetup { name } => finish_setup(&name),
         Cmd::Screenshot { name, output } => screenshot(&name, output),
-        Cmd::Resize { name, size } => resize(&name, &size),
+        Cmd::Resize { name, size, scale } => resize(&name, &size, scale),
         Cmd::Snapshot { command } => snapshot(command),
         Cmd::Clone { name, new_name } => clone_vm(&name, &new_name),
         Cmd::Rename { name, new_name } => rename(&name, &new_name),
@@ -990,15 +997,19 @@ fn parse_screen_size(size: &str) -> Result<(u32, u32)> {
         .ok_or_else(|| anyhow!("give the size as WIDTHxHEIGHT, e.g. 1920x1080 (got \"{size}\")"))
 }
 
-fn resize(name: &str, size: &str) -> Result<()> {
+fn resize(name: &str, size: &str, scale: Option<u32>) -> Result<()> {
     let (width, height) = parse_screen_size(size)?;
     let bundle = find(name)?;
     let mut client = connect(&bundle)?;
-    let reply = client.call(&Request::SetDisplaySize { width, height })?;
+    let reply = client.call(&Request::SetDisplaySize {
+        width,
+        height,
+        scale_percent: scale,
+    })?;
     let size: perp_engine_api::DisplaySize = serde_json::from_value(reply)?;
     println!(
-        "Asked Windows for {}×{}; it changes once its display driver and the guest tools have it.",
-        size.width, size.height
+        "Asked Windows for {}×{} at {}%; it changes once its display driver and the guest tools have it.",
+        size.width, size.height, size.scale_percent
     );
     Ok(())
 }
@@ -1198,8 +1209,11 @@ fn status_one(name: &str) -> Result<()> {
     let mode = st
         .as_ref()
         .and_then(|s| s.guest.as_ref())
-        .and_then(|g| g.display_mode)
-        .map(|[w, h]| format!(", Windows at {w}×{h}"))
+        .and_then(|g| Some((g.display_mode?, g.display_scale)))
+        .map(|([w, h], scale)| match scale {
+            Some(s) if s != 100 => format!(", Windows at {w}×{h}, {s}%"),
+            _ => format!(", Windows at {w}×{h}"),
+        })
         .unwrap_or_default();
     println!(
         "  display       {}, {}{mode}",

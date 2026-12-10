@@ -165,16 +165,21 @@ fn display_requests_reach_the_agent() {
         .unwrap();
     wait_for("the display feature", || link.has(feature::DISPLAY));
 
+    // A Retina window: its pixels, and the scaling, reach the agent.
     link.send(&Message::SetDisplay {
-        width: 1512,
-        height: 944,
-        scale_percent: 100,
+        width: 3024,
+        height: 1888,
+        scale_percent: 200,
     })
     .unwrap();
     loop {
         match agent.recv().unwrap().message {
-            Incoming::Known(Message::SetDisplay { width, height, .. }) => {
-                assert_eq!((width, height), (1512, 944));
+            Incoming::Known(Message::SetDisplay {
+                width,
+                height,
+                scale_percent,
+            }) => {
+                assert_eq!((width, height, scale_percent), (3024, 1888, 200));
                 break;
             }
             Incoming::Known(other) => panic!("the agent got {other:?}"),

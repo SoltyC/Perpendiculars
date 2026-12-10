@@ -10,6 +10,11 @@
 //! be the Basic Display Adapter), and reports the mode back
 //! (`DisplayChanged`).
 //!
+//! On a Retina Mac the window's size comes in pixels with a scaling
+//! (200%): the agent sets Windows' scaling for that display too, as
+//! Settings > Display > Scale does, so text is as big as on the Mac and
+//! sharp.
+//!
 //! Requests can come faster than Windows changes modes (a window being
 //! dragged): a worker thread applies only the latest.
 
@@ -42,8 +47,36 @@ pub fn choose_mode(modes: &[(u32, u32)], want: (u32, u32)) -> Option<(u32, u32)>
         .max_by_key(|&(w, h)| (u64::from(w) * u64::from(h), w))
 }
 
+/// Windows' scaling steps, in percent (Settings > Display > Scale).
+pub const SCALE_STEPS: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
+
+/// The step for `want` percent: the biggest not above it (so Windows is
+/// never bigger than asked), 100% at least.
+pub fn scale_step(want: u32) -> usize {
+    SCALE_STEPS.iter().rposition(|&s| s <= want).unwrap_or(0)
+}
+
+/// Windows sets scaling relative to the step it recommends for a display:
+/// `min_rel` is 100%'s place (0 or less) and `max_rel` the biggest it
+/// allows at the current resolution. Returns the relative value for `want`
+/// percent, within those, and the percent it means.
+pub fn relative_scale(want: u32, min_rel: i32, max_rel: i32) -> (i32, u32) {
+    let recommended = -min_rel;
+    let rel = (scale_step(want) as i32 - recommended).clamp(min_rel, max_rel.max(min_rel));
+    (rel, scale_of(rel, min_rel))
+}
+
+/// The percent a relative scaling value means.
+pub fn scale_of(rel: i32, min_rel: i32) -> u32 {
+    let i = (rel - min_rel).clamp(0, SCALE_STEPS.len() as i32 - 1);
+    SCALE_STEPS[i as usize]
+}
+
+/// A display request: width, height (pixels) and scaling (percent).
+pub type DisplayRequest = (u32, u32, u32);
+
 /// The request waiting for the worker, and the worker's wake-up.
-type Pending = Arc<(Mutex<Option<(u32, u32)>>, Condvar)>;
+type Pending = Arc<(Mutex<Option<DisplayRequest>>, Condvar)>;
 
 /// Applies resolutions on a worker thread, the latest request only.
 pub struct Resolution {
@@ -51,12 +84,12 @@ pub struct Resolution {
 }
 
 impl Resolution {
-    /// `apply` sets a resolution and returns the one in effect;
-    /// `report` passes that on to the Mac.
+    /// `apply` sets a resolution and scaling and returns the ones in
+    /// effect; `report` passes those on to the Mac.
     pub fn start<A, R>(apply: A, report: R) -> Self
     where
-        A: Fn(u32, u32) -> Result<(u32, u32), String> + Send + 'static,
-        R: Fn(u32, u32) + Send + 'static,
+        A: Fn(u32, u32, u32) -> Result<DisplayRequest, String> + Send + 'static,
+        R: Fn(u32, u32, u32) + Send + 'static,
     {
         let shared: Pending = Arc::new((Mutex::new(None), Condvar::new()));
         let worker = Arc::clone(&shared);
@@ -65,7 +98,7 @@ impl Resolution {
             .spawn(move || {
                 let (pending, wake) = &*worker;
                 loop {
-                    let (width, height) = {
+                    let (width, height, scale) = {
                         let mut p = pending.lock().unwrap_or_else(|e| e.into_inner());
                         loop {
                             if let Some(size) = p.take() {
@@ -74,12 +107,12 @@ impl Resolution {
                             p = wake.wait(p).unwrap_or_else(|e| e.into_inner());
                         }
                     };
-                    match apply(width, height) {
-                        Ok((w, h)) => {
+                    match apply(width, height, scale) {
+                        Ok((w, h, s)) => {
                             crate::log::info(&format!(
-                                "screen: {w}×{h} (the Mac window is {width}×{height})"
+                                "screen: {w}×{h} at {s}% (the Mac window is {width}×{height} at {scale}%)"
                             ));
-                            report(w, h);
+                            report(w, h, s);
                         }
                         Err(e) => crate::log::info(&format!(
                             "screen: could not change to {width}×{height}: {e}"
@@ -91,10 +124,11 @@ impl Resolution {
         Self { shared }
     }
 
-    /// Asks for `width` × `height`, replacing a request not yet applied.
-    pub fn request(&self, width: u32, height: u32) {
+    /// Asks for `width` × `height` at `scale` percent, replacing a request
+    /// not yet applied.
+    pub fn request(&self, width: u32, height: u32, scale: u32) {
         let (pending, wake) = &*self.shared;
-        *pending.lock().unwrap_or_else(|e| e.into_inner()) = Some((width, height));
+        *pending.lock().unwrap_or_else(|e| e.into_inner()) = Some((width, height, scale));
         wake.notify_one();
     }
 }
@@ -107,13 +141,20 @@ mod win {
     use std::ptr::{null, null_mut};
     use std::time::Instant;
 
+    use windows_sys::Win32::Devices::Display::{
+        DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+        DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo, GetDisplayConfigBufferSizes,
+        QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+    };
+    use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, LUID};
     use windows_sys::Win32::Graphics::Gdi::{
         CDS_UPDATEREGISTRY, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL,
         DISPLAY_DEVICEW, DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW,
         EnumDisplaySettingsW,
     };
 
-    use super::{MODE_WAIT, choose_mode, is_virtio_gpu};
+    use super::{DisplayRequest, MODE_WAIT, choose_mode, is_virtio_gpu, relative_scale, scale_of};
 
     fn text(buf: &[u16]) -> String {
         let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
@@ -171,15 +212,154 @@ mod win {
 
     /// Sets the virtio GPU's display to `width` × `height`, or the closest
     /// mode inside it once the driver has had [`MODE_WAIT`] to offer that
-    /// size. Returns the mode in effect.
-    pub fn apply(width: u32, height: u32) -> Result<(u32, u32), String> {
+    /// size, then Windows' scaling to `scale` percent (as close as Windows
+    /// allows at that size). Returns what is in effect.
+    pub fn apply(width: u32, height: u32, scale: u32) -> Result<DisplayRequest, String> {
         let device = virtio_display().ok_or(
             "no virtio GPU display (is virtio-win's viogpudo driver installed?)".to_string(),
         )?;
+        let (w, h) = set_mode(&device, width, height)?;
+        // After the mode: the biggest scaling Windows allows depends on it.
+        let s = match set_scale(&device, scale) {
+            Ok(s) => s,
+            Err(e) => {
+                crate::log::info(&format!("screen: could not set scaling to {scale}%: {e}"));
+                get_scale(&device)
+                    .map(|g| scale_of(g.cur_rel, g.min_rel))
+                    .unwrap_or(100)
+            }
+        };
+        Ok((w, h, s))
+    }
+
+    /// `DisplayConfigGetDeviceInfo`'s undocumented DPI requests, as
+    /// Settings uses them: scaling relative to the recommended step.
+    const GET_DPI_SCALE: i32 = -3;
+    const SET_DPI_SCALE: i32 = -4;
+
+    #[repr(C)]
+    struct DpiScaleGet {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        min_rel: i32,
+        cur_rel: i32,
+        max_rel: i32,
+    }
+
+    #[repr(C)]
+    struct DpiScaleSet {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        rel: i32,
+    }
+
+    fn header<T>(kind: i32, adapter: LUID, id: u32) -> DISPLAYCONFIG_DEVICE_INFO_HEADER {
+        DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: kind,
+            size: std::mem::size_of::<T>() as u32,
+            adapterId: adapter,
+            id,
+        }
+    }
+
+    /// The display source (adapter and id) whose GDI name is `device`.
+    fn source_of(device: &[u16]) -> Option<(LUID, u32)> {
+        let want = text(device);
+        let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = Vec::new();
+        // The configuration can change between the two calls: try again.
+        for _ in 0..3 {
+            let (mut np, mut nm) = (0u32, 0u32);
+            if unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm) }
+                != ERROR_SUCCESS
+            {
+                return None;
+            }
+            paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+            let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+            let rc = unsafe {
+                QueryDisplayConfig(
+                    QDC_ONLY_ACTIVE_PATHS,
+                    &mut np,
+                    paths.as_mut_ptr(),
+                    &mut nm,
+                    modes.as_mut_ptr(),
+                    null_mut(),
+                )
+            };
+            if rc == ERROR_SUCCESS {
+                paths.truncate(np as usize);
+                break;
+            }
+            paths.clear();
+            if rc != ERROR_INSUFFICIENT_BUFFER {
+                return None;
+            }
+        }
+        paths.iter().find_map(|p| {
+            let (adapter, id) = (p.sourceInfo.adapterId, p.sourceInfo.id);
+            let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+                header: header::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>(
+                    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                    adapter,
+                    id,
+                ),
+                ..Default::default()
+            };
+            let ok = unsafe { DisplayConfigGetDeviceInfo(&mut name.header) } == 0;
+            (ok && text(&name.viewGdiDeviceName) == want).then_some((adapter, id))
+        })
+    }
+
+    struct Scaling {
+        adapter: LUID,
+        id: u32,
+        min_rel: i32,
+        cur_rel: i32,
+        max_rel: i32,
+    }
+
+    fn get_scale(device: &[u16]) -> Result<Scaling, String> {
+        let (adapter, id) = source_of(device).ok_or("the display is not active")?;
+        let mut get = DpiScaleGet {
+            header: header::<DpiScaleGet>(GET_DPI_SCALE, adapter, id),
+            min_rel: 0,
+            cur_rel: 0,
+            max_rel: 0,
+        };
+        let rc = unsafe { DisplayConfigGetDeviceInfo(&mut get.header) };
+        if rc != 0 {
+            return Err(format!("reading the scaling failed ({rc})"));
+        }
+        Ok(Scaling {
+            adapter,
+            id,
+            min_rel: get.min_rel,
+            cur_rel: get.cur_rel,
+            max_rel: get.max_rel,
+        })
+    }
+
+    /// Sets the display's scaling as close to `want` percent as Windows
+    /// allows; returns the scaling in effect.
+    fn set_scale(device: &[u16], want: u32) -> Result<u32, String> {
+        let g = get_scale(device)?;
+        let (rel, percent) = relative_scale(want, g.min_rel, g.max_rel);
+        if rel != g.cur_rel {
+            let set = DpiScaleSet {
+                header: header::<DpiScaleSet>(SET_DPI_SCALE, g.adapter, g.id),
+                rel,
+            };
+            let rc = unsafe { DisplayConfigSetDeviceInfo(&set.header) };
+            if rc != 0 {
+                return Err(format!("Windows refused {percent}% ({rc})"));
+            }
+        }
+        Ok(percent)
+    }
+
+    fn set_mode(device: &[u16], width: u32, height: u32) -> Result<(u32, u32), String> {
         let want = (width, height);
         let deadline = Instant::now() + MODE_WAIT;
         let mode = loop {
-            let offered = modes(&device);
+            let offered = modes(device);
             match choose_mode(&offered, want) {
                 Some(m) if m == want => break m,
                 best if Instant::now() >= deadline => {
@@ -189,7 +369,7 @@ mod win {
                 _ => std::thread::sleep(std::time::Duration::from_millis(250)),
             }
         };
-        let mut dm = current(&device).ok_or("cannot read the current mode")?;
+        let mut dm = current(device).ok_or("cannot read the current mode")?;
         if (dm.dmPelsWidth, dm.dmPelsHeight) == mode {
             return Ok(mode);
         }
@@ -232,6 +412,26 @@ mod tests {
     }
 
     #[test]
+    fn scaling_steps() {
+        assert_eq!(SCALE_STEPS[scale_step(100)], 100);
+        assert_eq!(SCALE_STEPS[scale_step(200)], 200);
+        assert_eq!(SCALE_STEPS[scale_step(190)], 175);
+        assert_eq!(SCALE_STEPS[scale_step(50)], 100);
+        assert_eq!(SCALE_STEPS[scale_step(900)], 500);
+        // Windows recommends 150% (100% is two steps below) and allows up
+        // to 225% (three above): 200% is two steps up.
+        assert_eq!(relative_scale(200, -2, 3), (2, 200));
+        assert_eq!(relative_scale(100, -2, 3), (-2, 100));
+        // 300% is more than it allows: its biggest, 225%.
+        assert_eq!(relative_scale(300, -2, 3), (3, 225));
+        // Recommending 100%, allowing 175%: Retina gets 175%.
+        assert_eq!(relative_scale(200, 0, 3), (3, 175));
+        assert_eq!(scale_of(0, -4), 200);
+        // Nonsense from Windows stays within the table.
+        assert_eq!(relative_scale(200, 3, -9), (3, 100));
+    }
+
+    #[test]
     fn applies_the_latest_request_only() {
         let (applied_tx, applied) = mpsc::channel();
         let (reported_tx, reported) = mpsc::channel();
@@ -239,30 +439,31 @@ mod tests {
         let held = gate.lock().unwrap();
         let worker_gate = Arc::clone(&gate);
         let r = Resolution::start(
-            move |w, h| {
-                applied_tx.send((w, h)).unwrap();
+            move |w, h, s| {
+                applied_tx.send((w, h, s)).unwrap();
                 drop(worker_gate.lock().unwrap());
                 if w > 4000 {
                     Err("too big".into())
                 } else {
-                    Ok((w, h))
+                    // Windows allows at most 150% at this size.
+                    Ok((w, h, s.min(150)))
                 }
             },
-            move |w, h| reported_tx.send((w, h)).unwrap(),
+            move |w, h, s| reported_tx.send((w, h, s)).unwrap(),
         );
-        r.request(1000, 700);
+        r.request(1000, 700, 100);
         // The worker is busy with the first: the next two collapse.
         let wait = Duration::from_secs(5);
-        assert_eq!(applied.recv_timeout(wait), Ok((1000, 700)));
-        r.request(1100, 700);
-        r.request(1200, 800);
+        assert_eq!(applied.recv_timeout(wait), Ok((1000, 700, 100)));
+        r.request(1100, 700, 100);
+        r.request(1200, 800, 200);
         drop(held);
-        assert_eq!(reported.recv_timeout(wait), Ok((1000, 700)));
-        assert_eq!(applied.recv_timeout(wait), Ok((1200, 800)));
-        assert_eq!(reported.recv_timeout(wait), Ok((1200, 800)));
+        assert_eq!(reported.recv_timeout(wait), Ok((1000, 700, 100)));
+        assert_eq!(applied.recv_timeout(wait), Ok((1200, 800, 200)));
+        assert_eq!(reported.recv_timeout(wait), Ok((1200, 800, 150)));
         // A failure is logged, not reported.
-        r.request(5000, 800);
-        assert_eq!(applied.recv_timeout(wait), Ok((5000, 800)));
+        r.request(5000, 800, 100);
+        assert_eq!(applied.recv_timeout(wait), Ok((5000, 800, 100)));
         assert!(reported.recv_timeout(Duration::from_millis(200)).is_err());
     }
 }

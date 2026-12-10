@@ -316,11 +316,42 @@ final class PerpKitTests: XCTestCase {
     }
 
     func testEncodesDisplaySizes() throws {
-        let line = try EngineConnection.request(id: 9, displayWidth: 1512, displayHeight: 944)
+        let display = DisplayRequest(width: 3024, height: 1888, scalePercent: 200)
+        let line = try EngineConnection.request(id: 9, display: display)
         XCTAssertEqual(String(decoding: line, as: UTF8.self), """
-        {"id":9,"method":"set_display_size","params":{"height":944,"width":1512}}
+        {"id":9,"method":"set_display_size","params":{"height":1888,"scale_percent":200,"width":3024}}
 
         """)
+    }
+
+    func testDisplayRequestsForRetina() {
+        let view = CGSize(width: 1512, height: 944)
+        XCTAssertEqual(DisplayRequest.forView(points: view, backingScale: 2, retina: true),
+                       DisplayRequest(width: 3024, height: 1888, scalePercent: 200))
+        XCTAssertEqual(DisplayRequest.forView(points: view, backingScale: 2, retina: false),
+                       DisplayRequest(width: 1512, height: 944, scalePercent: 100))
+        XCTAssertEqual(DisplayRequest.forView(points: view, backingScale: 1, retina: true),
+                       DisplayRequest(width: 1512, height: 944, scalePercent: 100))
+    }
+
+    func testScreenLayout() {
+        let view = CGSize(width: 1513, height: 945)
+        // Windows at 3024 × 1888 in a view of 3026 × 1890 pixels: pixel for
+        // pixel, centred (a pixel's border each side).
+        let (exact, isExact) = ScreenLayout.rect(pixels: CGSize(width: 3024, height: 1888),
+                                                  bounds: view, backingScale: 2)
+        XCTAssertTrue(isExact)
+        XCTAssertEqual(exact, CGRect(x: 0.5, y: 0.5, width: 1512, height: 944))
+        // Before Windows follows (still 1280 × 800): scaled to fit.
+        let (fit, isFit) = ScreenLayout.rect(pixels: CGSize(width: 1280, height: 800),
+                                              bounds: view, backingScale: 2)
+        XCTAssertFalse(isFit)
+        XCTAssertEqual(fit.height, 945, accuracy: 0.01)
+        XCTAssertEqual(fit.width, 1512, accuracy: 0.01)
+        // Bigger than the view (the window just shrank): scaled down.
+        XCTAssertFalse(ScreenLayout.rect(pixels: CGSize(width: 3100, height: 1888),
+                                         bounds: view, backingScale: 2).exact)
+        XCTAssertEqual(ScreenLayout.rect(pixels: .zero, bounds: view, backingScale: 2).rect, .zero)
     }
 
     func testResizableDisplays() throws {
@@ -332,14 +363,16 @@ final class PerpKitTests: XCTestCase {
                      "resizable": true},
           "guest": {"connected": true, "tools": "t", "features": ["display"], "os_name": null,
                     "os_version": null, "os_build": null, "hostname": null, "ip_addresses": [],
-                    "display_mode": [1512, 944]}},
+                    "display_mode": [3024, 1888], "display_scale": 200}},
          {"name": "F", "state": "stopped", "bundle": "/tmp/F.perpvm", "cpus": 2, "memory_mib": 4096,
           "disk_bytes": 1, "disk_used_bytes": 1, "install_pending": false, "discs": []}]
         """
         let vms = try PerpJSON.decoder().decode([VMSummary].self, from: Data(json.utf8))
         XCTAssertTrue(vms[0].resizableDisplay)
         XCTAssertEqual(vms[0].screen?.resizable, true)
-        XCTAssertEqual(vms[0].guest?.displayMode, [1512, 944])
+        XCTAssertEqual(vms[0].guest?.displayMode, [3024, 1888])
+        XCTAssertEqual(vms[0].guest?.displayScale, 200)
+        XCTAssertNil(vms[1].guest?.displayScale)
         // Older perpctl: ramfb.
         XCTAssertFalse(vms[1].resizableDisplay)
 

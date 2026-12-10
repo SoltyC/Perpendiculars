@@ -128,6 +128,8 @@ public struct GuestStatus: Codable, Hashable, Sendable {
     /// The resolution Windows reported last (resizable displays):
     /// [width, height].
     public let displayMode: [Int]?
+    /// Windows' scaling (percent) with it; missing from older engines.
+    public let displayScale: Int?
 
     public var sharesClipboard: Bool { connected && features.contains("clipboard") }
 }

@@ -409,10 +409,17 @@ fn pump(
                     send(&writer, &Message::SharedFoldersMapped { results }, &[]);
                 });
             }
-            Event::FromMac(Message::SetDisplay { width, height, .. }, _) => {
+            Event::FromMac(
+                Message::SetDisplay {
+                    width,
+                    height,
+                    scale_percent,
+                },
+                _,
+            ) => {
                 // Waiting for the driver's new mode takes a moment: not on
                 // the clipboard's thread.
-                resolution.request(width, height);
+                resolution.request(width, height, scale_percent);
             }
             Event::FromMac(message, payload) => {
                 let out = sync.handle(clip, &message, &payload);
@@ -600,13 +607,13 @@ pub fn run() -> i32 {
 
     let resolution = {
         let writer = writer.clone();
-        display::Resolution::start(display::apply, move |width, height| {
+        display::Resolution::start(display::apply, move |width, height, scale_percent| {
             send(
                 &writer,
                 &Message::DisplayChanged {
                     width,
                     height,
-                    scale_percent: 100,
+                    scale_percent,
                 },
                 &[],
             );

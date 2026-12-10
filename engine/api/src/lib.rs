@@ -96,6 +96,10 @@ pub enum Request {
     SetDisplaySize {
         width: u32,
         height: u32,
+        /// Windows' scaling, in percent: 200 on a Retina screen, where the
+        /// size is in the screen's pixels. Absent (older clients): 100.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale_percent: Option<u32>,
     },
 }
 
@@ -106,6 +110,13 @@ pub struct DisplaySize {
     /// display drivers take.
     pub width: u32,
     pub height: u32,
+    /// The scaling asked of Windows, in percent.
+    #[serde(default = "full_size")]
+    pub scale_percent: u32,
+}
+
+fn full_size() -> u32 {
+    100
 }
 
 /// Result of [`Request::UsbDevices`].
@@ -259,6 +270,9 @@ pub struct GuestStatus {
     /// height].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_mode: Option<[u32; 2]>,
+    /// Windows' scaling (percent) that went with it, as Windows reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_scale: Option<u32>,
     /// Mac folders and the drives Windows mapped them to.
     #[serde(default)]
     pub shared_folders: Vec<SharedFolderStatus>,

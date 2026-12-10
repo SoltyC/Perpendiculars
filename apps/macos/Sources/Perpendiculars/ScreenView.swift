@@ -56,17 +56,19 @@ struct ScreenView: NSViewRepresentable {
     var resizable = false
     /// Command-C is Control-C in Windows, and so on (Settings, Keyboard).
     @AppStorage(AppSettings.macShortcuts) private var macShortcuts = true
+    /// Windows gets every pixel of a Retina screen (Settings, Display).
+    @AppStorage(AppSettings.retina) private var retina = true
 
     func makeNSView(context: Context) -> VMScreenView {
         let view = VMScreenView()
         view.configure(framebuffer: framebuffer, engineSocket: engineSocket, interactive: interactive,
-                       resizable: resizable, macShortcuts: macShortcuts)
+                       resizable: resizable, macShortcuts: macShortcuts, retina: retina)
         return view
     }
 
     func updateNSView(_ view: VMScreenView, context: Context) {
         view.configure(framebuffer: framebuffer, engineSocket: engineSocket, interactive: interactive,
-                       resizable: resizable, macShortcuts: macShortcuts)
+                       resizable: resizable, macShortcuts: macShortcuts, retina: retina)
     }
 
     static func dismantleNSView(_ view: VMScreenView, coordinator: ()) {
@@ -81,8 +83,9 @@ final class VMScreenView: NSView {
     private var engine: EngineConnection?
     private var interactive = false
     private var resizable = false
-    /// The size last asked of Windows, in points.
-    private var sentSize: CGSize?
+    private var retina = true
+    /// The size and scaling last asked of Windows.
+    private var sentSize: DisplayRequest?
     private var pendingSize: DispatchWorkItem?
     private var timer: Timer?
     private var lastSequence = UInt64.max
@@ -120,8 +123,12 @@ final class VMScreenView: NSView {
     }
 
     func configure(framebuffer path: String, engineSocket: String?, interactive: Bool,
-                   resizable: Bool = false, macShortcuts: Bool = true) {
+                   resizable: Bool = false, macShortcuts: Bool = true, retina: Bool = true) {
         keys.macShortcuts = macShortcuts
+        if retina != self.retina {
+            self.retina = retina
+            sizeChanged()
+        }
         let wasResizable = self.resizable && self.interactive
         self.resizable = resizable
         if path != framebufferPath {
@@ -184,6 +191,7 @@ final class VMScreenView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer?.contents = image
+        updateGravity()
         CATransaction.commit()
     }
 
@@ -256,16 +264,42 @@ final class VMScreenView: NSView {
         )
     }
 
+    /// Pixel for pixel when the screen (nearly) fills the view, so a
+    /// Retina screen is as sharp as it gets; scaled to fit otherwise.
+    private func updateGravity() {
+        guard let layer else { return }
+        let scale = window?.backingScaleFactor ?? 1
+        layer.contentsScale = scale
+        let gravity: CALayerContentsGravity = layout.exact ? .center : .resizeAspect
+        if layer.contentsGravity != gravity { layer.contentsGravity = gravity }
+    }
+
+    private var layout: (rect: CGRect, exact: Bool) {
+        ScreenLayout.rect(pixels: screenSize, bounds: bounds.size,
+                          backingScale: window?.backingScaleFactor ?? 1)
+    }
+
     // MARK: Size
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
+        updateGravity()
+        sizeChanged()
+    }
+
+    /// Moved to a screen with another scale (a Retina Mac and an external
+    /// display): Windows changes with it.
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        updateGravity()
+        cursorScale = 0
         sizeChanged()
     }
 
     /// Asks Windows for the view's size once the window has stopped
-    /// changing for a moment. One Windows pixel per point: Windows at 100%
-    /// scale, the text the size it is on the Mac.
+    /// changing for a moment. On a Retina screen (with the setting on),
+    /// every pixel at 200%: text the size it is on the Mac, and sharp.
+    /// Otherwise one Windows pixel per point at 100%.
     private func sizeChanged() {
         guard resizable, interactive else { return }
         pendingSize?.cancel()
@@ -278,12 +312,14 @@ final class VMScreenView: NSView {
 
     private func sendSize() {
         guard resizable, interactive, bounds.width >= 1, bounds.height >= 1 else { return }
-        let size = CGSize(width: bounds.width.rounded(), height: bounds.height.rounded())
+        let request = DisplayRequest.forView(points: bounds.size,
+                                             backingScale: window?.backingScaleFactor ?? 1,
+                                             retina: retina)
         // Again after the engine restarted (a new connection).
-        if size == sentSize && engine?.isOpen == true { return }
+        if request == sentSize && engine?.isOpen == true { return }
         guard let engine = connectedEngine() else { return }
-        sentSize = size
-        engine.setDisplaySize(width: Int(size.width), height: Int(size.height))
+        sentSize = request
+        engine.setDisplay(request)
     }
 
     // MARK: Input
@@ -300,14 +336,9 @@ final class VMScreenView: NSView {
         connectedEngine()?.send(events)
     }
 
-    /// Where the guest's screen is drawn inside the view (letterboxed).
-    private var screenRect: CGRect {
-        guard screenSize.width > 0, screenSize.height > 0 else { return .zero }
-        let scale = min(bounds.width / screenSize.width, bounds.height / screenSize.height)
-        let size = CGSize(width: screenSize.width * scale, height: screenSize.height * scale)
-        return CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2,
-                      width: size.width, height: size.height)
-    }
+    /// Where the guest's screen is drawn inside the view: pixel for pixel
+    /// or letterboxed, as the layer draws it.
+    private var screenRect: CGRect { layout.rect }
 
     /// The guest pixel under the Mac pointer.
     private func pixel(_ event: NSEvent) -> (Int, Int)? {

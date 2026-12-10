@@ -45,7 +45,8 @@ pub struct AgentState {
     /// virtio disk).
     pub boot_drivers: Vec<String>,
     /// The resolution Windows reported last (resizable displays).
-    pub display_mode: Option<(u32, u32)>,
+    /// Width, height and scaling (percent).
+    pub display_mode: Option<(u32, u32, u32)>,
     /// What Windows made of the shared folders.
     pub shared_folders: Vec<MappedFolder>,
 }
@@ -344,9 +345,15 @@ impl Inner {
                 let _ = self.send(&Message::Pong { seq }, &[]);
             }
             Message::ShutdownStarted => log("guest tools: Windows is shutting down".into()),
-            Message::DisplayChanged { width, height, .. } => {
-                log(format!("guest tools: Windows' screen is {width}×{height}"));
-                lock(&self.state).display_mode = Some((width, height));
+            Message::DisplayChanged {
+                width,
+                height,
+                scale_percent,
+            } => {
+                log(format!(
+                    "guest tools: Windows' screen is {width}×{height} at {scale_percent}%"
+                ));
+                lock(&self.state).display_mode = Some((width, height, scale_percent));
             }
             Message::SharedFoldersMapped { results } => {
                 for r in &results {

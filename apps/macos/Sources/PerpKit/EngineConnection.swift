@@ -138,14 +138,21 @@ public final class EngineConnection: @unchecked Sendable {
         return try line(id: id, method: "input", params: Params(events: events))
     }
 
-    /// One Engine API request line asking Windows for a screen size.
-    public static func request(id: UInt64, displayWidth: Int, displayHeight: Int) throws -> Data {
+    /// One Engine API request line asking Windows for a screen size and
+    /// scaling.
+    public static func request(id: UInt64, display: DisplayRequest) throws -> Data {
         struct Params: Encodable {
             let width: Int
             let height: Int
+            let scalePercent: Int
+            enum CodingKeys: String, CodingKey {
+                case width, height
+                case scalePercent = "scale_percent"
+            }
         }
         return try line(id: id, method: "set_display_size",
-                        params: Params(width: displayWidth, height: displayHeight))
+                        params: Params(width: display.width, height: display.height,
+                                       scalePercent: display.scalePercent))
     }
 
     /// Sends input; returns at once.
@@ -154,11 +161,10 @@ public final class EngineConnection: @unchecked Sendable {
         enqueue { id in try Self.request(id: id, events: events) }
     }
 
-    /// Asks Windows for a screen of `width` × `height` pixels (resizable
-    /// displays); returns at once. The engine rounds it to a size Windows
-    /// takes.
-    public func setDisplaySize(width: Int, height: Int) {
-        enqueue { id in try Self.request(id: id, displayWidth: width, displayHeight: height) }
+    /// Asks Windows for a screen size and scaling (resizable displays);
+    /// returns at once. The engine rounds the size to one Windows takes.
+    public func setDisplay(_ display: DisplayRequest) {
+        enqueue { id in try Self.request(id: id, display: display) }
     }
 
     /// Sends the request `make` builds with the next id, in order.

@@ -529,9 +529,9 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
     let mut viostor_seen = switching_to_virtio.then_some(false);
     let mut viostor_hint_at = Instant::now() + VIOSTOR_HINT_AFTER;
     let mut guest_powered_off = false;
-    // The window size the guest tools were last told (none since they
-    // last connected).
-    let mut guest_display_size: Option<(u32, u32)> = None;
+    // The window size and scaling the guest tools were last told (none
+    // since they last connected).
+    let mut guest_display_size: Option<(u32, u32, u32)> = None;
     let mut next_disk_check = Instant::now();
     let mut low_disk_armed = true;
 
@@ -629,14 +629,14 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
             // switch Windows to it (they run once someone is logged in).
             if !agent.has(feature::DISPLAY) {
                 guest_display_size = None;
-            } else if let Some((width, height)) = d.wanted_size()
-                && guest_display_size != Some((width, height))
+            } else if let Some((width, height, scale_percent)) = d.wanted_display()
+                && guest_display_size != Some((width, height, scale_percent))
             {
-                guest_display_size = Some((width, height));
+                guest_display_size = Some((width, height, scale_percent));
                 let _ = agent.send(&Message::SetDisplay {
                     width,
                     height,
-                    scale_percent: 100,
+                    scale_percent,
                 });
             }
         }
@@ -824,7 +824,8 @@ fn guest_status(agent: &AgentLink) -> Option<GuestStatus> {
         hostname: a.hostname,
         ip_addresses: a.ip_addresses,
         boot_drivers: a.boot_drivers,
-        display_mode: a.display_mode.map(|(w, h)| [w, h]),
+        display_mode: a.display_mode.map(|(w, h, _)| [w, h]),
+        display_scale: a.display_mode.map(|(_, _, scale)| scale),
         shared_folders: a
             .shared_folders
             .into_iter()
@@ -837,15 +838,25 @@ fn guest_status(agent: &AgentLink) -> Option<GuestStatus> {
     })
 }
 
-fn set_display_size(sh: &Shared, width: u32, height: u32) -> Result<Value, ApiError> {
+fn set_display_size(
+    sh: &Shared,
+    width: u32,
+    height: u32,
+    scale_percent: Option<u32>,
+) -> Result<Value, ApiError> {
     let Some(display) = &sh.display else {
         return Err(ApiError::new(
             "no_display",
             "the engine is not showing this VM's screen",
         ));
     };
-    let (width, height) = display.want_size(width, height)?;
-    to_value(perp_engine_api::DisplaySize { width, height })
+    let (width, height, scale_percent) =
+        display.want_size(width, height, scale_percent.unwrap_or(100))?;
+    to_value(perp_engine_api::DisplaySize {
+        width,
+        height,
+        scale_percent,
+    })
 }
 
 /// Requests that make sense while the VM's state is being written: the
@@ -1045,7 +1056,11 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
             ));
             Ok(Value::Null)
         }
-        Request::SetDisplaySize { width, height } => set_display_size(&sh, width, height),
+        Request::SetDisplaySize {
+            width,
+            height,
+            scale_percent,
+        } => set_display_size(&sh, width, height, scale_percent),
     }
 }
 

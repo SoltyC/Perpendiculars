@@ -567,7 +567,11 @@ fn create_start_control_stop_delete() {
     // The window's size goes to QEMU, which passes it to virtio-gpu (the
     // firmware does not change its mode, Windows' driver would).
     let text = env.ok(&["resize", "Test VM", "1513x901"], None);
-    assert!(text.contains("1512×900"), "{text}");
+    assert!(text.contains("1512×900 at 100%"), "{text}");
+    // A Retina window: its pixels, at 200% (asked again below at 1x).
+    let text = env.ok(&["resize", "Test VM", "3024x1888", "--scale", "200"], None);
+    assert!(text.contains("3024×1888 at 200%"), "{text}");
+    env.ok(&["resize", "Test VM", "1513x901"], None);
     let out = env.perpctl(&["resize", "Test VM", "big"], None);
     assert!(!out.status.success());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);

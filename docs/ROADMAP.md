@@ -159,7 +159,8 @@ Work:
 - Guest tools ISO and signed MSI, installed silently by the unattended setup;
   pinned virtio-win drivers (NetKVM, vioser, balloon, viorng, viostor).
 - Display driver: virtio-gpu + `viogpudo` (ARM64). Live resize (built,
-  opt-in after install), any resolution, Retina (DPI set by the agent),
+  opt-in after install), any resolution, Retina (built: the app sends
+  pixels and 200%, the agent sets Windows' scaling; drawn pixel for pixel),
   hardware cursor (built: Windows' pointer becomes the Mac pointer).
 - Agent channel over virtio-serial; agent protocol v1 with feature
   negotiation.

@@ -32,6 +32,8 @@ pub struct Display {
 #[derive(Default)]
 struct WantedSize {
     wanted: Option<(u32, u32)>,
+    /// Windows' scaling to go with it, in percent.
+    scale: u32,
     /// Sent to QEMU's VNC server (again after it reconnects).
     sent: bool,
     /// Waiting for QEMU's answer, to log it.
@@ -42,6 +44,8 @@ struct WantedSize {
 pub const MIN_SIZE: (u32, u32) = (800, 600);
 /// …nor bigger than this (virtio-gpu's limit in QEMU's 2D mode is higher).
 pub const MAX_SIZE: (u32, u32) = (7680, 4320);
+/// Windows' scaling goes from 100% to 500%.
+pub const SCALE_RANGE: (u32, u32) = (100, 500);
 
 /// The size to ask Windows for, for a window of `width` × `height`:
 /// within the limits, the width a multiple of 8 and the height even (the
@@ -68,7 +72,10 @@ impl Display {
             input: Mutex::new(None),
             stop: AtomicBool::new(false),
             resizable,
-            size: Mutex::new(WantedSize::default()),
+            size: Mutex::new(WantedSize {
+                scale: 100,
+                ..Default::default()
+            }),
         });
         let d = Arc::clone(&display);
         let socket = socket.to_path_buf();
@@ -119,7 +126,14 @@ impl Display {
     /// The app's window is `width` × `height` pixels: asks Windows for that
     /// size (see [`fit_size`]) through QEMU, at the next [`Self::tick`].
     /// Returns the size asked for.
-    pub fn want_size(&self, width: u32, height: u32) -> Result<(u32, u32), ApiError> {
+    /// `scale_percent` (Windows' scaling, 200 on Retina) goes to the guest
+    /// tools with the size; see [`Self::wanted_display`].
+    pub fn want_size(
+        &self,
+        width: u32,
+        height: u32,
+        scale_percent: u32,
+    ) -> Result<(u32, u32, u32), ApiError> {
         if !self.resizable {
             return Err(ApiError::new(
                 "fixed_size",
@@ -127,17 +141,21 @@ impl Display {
             ));
         }
         let size = fit_size(width, height);
+        let scale = scale_percent.clamp(SCALE_RANGE.0, SCALE_RANGE.1);
         let mut s = self.lock_size();
+        s.scale = scale;
         if s.wanted != Some(size) {
             s.wanted = Some(size);
             s.sent = false;
         }
-        Ok(size)
+        Ok((size.0, size.1, scale))
     }
 
-    /// The size the window last asked for.
-    pub fn wanted_size(&self) -> Option<(u32, u32)> {
-        self.lock_size().wanted
+    /// The size and scaling (percent) the app asked for last, for the
+    /// guest tools.
+    pub fn wanted_display(&self) -> Option<(u32, u32, u32)> {
+        let s = self.lock_size();
+        s.wanted.map(|(w, h)| (w, h, s.scale))
     }
 
     /// Sends a wanted size QEMU does not have yet (QEMU's VNC server takes
@@ -249,15 +267,22 @@ mod tests {
         let socket = tmp.path().join("missing.sock");
         let fb = tmp.path().join("screen.fb");
         let fixed = Display::start(&socket, &fb, false, |_| {}).unwrap();
-        let e = fixed.want_size(1280, 720).unwrap_err();
+        let e = fixed.want_size(1280, 720, 100).unwrap_err();
         assert_eq!(e.code, "fixed_size");
         assert!(!fixed.status().resizable);
         fixed.stop();
 
         let fb = tmp.path().join("screen2.fb");
         let gpu = Display::start(&socket, &fb, true, |_| {}).unwrap();
-        assert_eq!(gpu.want_size(1513, 901).unwrap(), (1512, 900));
-        assert_eq!(gpu.wanted_size(), Some((1512, 900)));
+        assert_eq!(gpu.wanted_display(), None);
+        assert_eq!(gpu.want_size(1513, 901, 100).unwrap(), (1512, 900, 100));
+        // Retina: the window's pixels, at 200%; scaling stays in range.
+        assert_eq!(gpu.want_size(3024, 1888, 200).unwrap(), (3024, 1888, 200));
+        assert_eq!(gpu.wanted_display(), Some((3024, 1888, 200)));
+        assert_eq!(gpu.want_size(3024, 1888, 50).unwrap().2, 100);
+        assert_eq!(gpu.want_size(3024, 1888, 900).unwrap().2, 500);
+        gpu.want_size(1513, 901, 100).unwrap();
+        assert_eq!(gpu.wanted_display(), Some((1512, 900, 100)));
         assert!(gpu.status().resizable);
         // Nothing to send to yet: it waits.
         gpu.tick(|_| {});

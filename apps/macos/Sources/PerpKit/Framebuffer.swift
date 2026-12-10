@@ -113,7 +113,11 @@ public final class Framebuffer: @unchecked Sendable {
             let hotY = Int(u32(start + 12))
             guard serial != 0, width > 0, height > 0,
                   width <= Self.maxCursor, height <= Self.maxCursor
-            else { return nil }
+            else {
+                // Read while the engine was changing it: read again.
+                if sequence != before { continue }
+                return nil
+            }
             let pixels = Data(bytes: base + start + 16, count: width * height * 4)
             perp_fence_acquire()
             if sequence == before {
@@ -159,7 +163,11 @@ public final class Framebuffer: @unchecked Sendable {
             let count = stride * height
             guard width > 0, height > 0, stride == width * 4,
                   count <= length - Self.headerSize
-            else { return nil }
+            else {
+                // A resize was under way: read again.
+                if sequence != before { continue }
+                return nil
+            }
             let pixels = Data(bytes: base + Self.headerSize, count: count)
             perp_fence_acquire()
             if sequence == before {

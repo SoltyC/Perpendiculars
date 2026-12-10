@@ -202,6 +202,9 @@ impl FramebufferWriter {
     /// Starts a change: readers wait until [`Self::end`].
     pub fn begin(&mut self) {
         self.map.sequence().fetch_add(1, Ordering::AcqRel);
+        // The odd sequence must be visible before any pixel written after
+        // it (a seqlock writer's fence); the pixels are plain stores.
+        std::sync::atomic::fence(Ordering::Release);
         self.dirty = Rect::default();
     }
 

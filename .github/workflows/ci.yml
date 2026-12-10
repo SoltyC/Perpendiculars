@@ -219,9 +219,28 @@ jobs:
           cp build/swtpm-prefix/sources/*.tar.gz sources/
           mkdir -p sources/swtpm-patches
           cp tools/bundle/patches/swtpm/* tools/bundle/patches/libtpms/* sources/swtpm-patches/
+          # gmplib.org often times out from CI; GNU's mirrors carry the
+          # same archive, checked against the formula's checksum.
+          gnu_mirror() {
+            read -r url sum < <(brew info --json=v2 "$1" | python3 -c 'import json, sys
+          s = json.load(sys.stdin)["formulae"][0]["urls"]["stable"]
+          print(s["url"], s.get("checksum") or "-")')
+            file=$(basename "$url")
+            [ "$sum" != - ] || return 1
+            for u in "https://ftpmirror.gnu.org/$1/$file" "https://ftp.gnu.org/gnu/$1/$file"; do
+              if curl --fail --location --retry 3 -sS -o "sources/$file" "$u" &&
+                 echo "$sum  sources/$file" | shasum -a 256 -c; then
+                return 0
+              fi
+              rm -f "sources/$file"
+            done
+            return 1
+          }
           while read -r pkg; do
             if brew fetch --quiet --build-from-source "$pkg"; then
               cp "$(brew --cache --build-from-source "$pkg")" sources/
+            elif gnu_mirror "$pkg"; then
+              echo "$pkg: from GNU's mirror"
             else
               echo "::warning::no source archive for $pkg"
             fi
@@ -245,6 +264,16 @@ jobs:
           for p in qemu-system-aarch64 swtpm smbd pdbedit samba-dcerpcd; do
             DYLD_PRINT_LIBRARIES=1 build/qemu/bin/$p --version >out.txt 2>libs.txt
             head -n 2 out.txt
+            if grep -E '/opt/homebrew|/usr/local|Cellar' libs.txt; then exit 1; fi
+          done
+          # The RPC services samba-dcerpcd runs to list the shares.
+          : >empty.conf
+          for p in rpcd_classic rpcd_epmapper rpcd_lsad rpcd_winreg; do
+            if ! DYLD_PRINT_LIBRARIES=1 build/qemu/bin/$p -s empty.conf --list-interfaces >out.txt 2>libs.txt; then
+              cat out.txt libs.txt
+              exit 1
+            fi
+            echo "$p: $(wc -l <out.txt) interfaces"
             if grep -E '/opt/homebrew|/usr/local|Cellar' libs.txt; then exit 1; fi
           done
           codesign -d --entitlements - --xml build/qemu/bin/qemu-system-aarch64 | grep -q com.apple.security.hypervisor
@@ -271,6 +300,20 @@ jobs:
           grep -q "serves_a_folder_like_windows_expects ... ok" t.log
           grep -q "RPC server: .*/build/qemu-test/bin/samba-dcerpcd" t.log
           if grep -q -e "skipping" -e "not checking the share list" t.log; then exit 1; fi
+      - name: Crash reports from the test step
+        if: failure()
+        run: |
+          for d in ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports; do
+            ls -lt "$d" 2>/dev/null | head -n 20 || true
+          done
+          find ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports -newer t.log \
+              \( -name 'rpcd*' -o -name 'samba*' -o -name 'smb*' \) 2>/dev/null |
+            head -n 3 | while read -r f; do echo "== $f"; head -c 6000 "$f"; echo; done
+          : >empty.conf
+          for p in rpcd_classic rpcd_epmapper rpcd_lsad rpcd_winreg; do
+            echo "== $p"
+            build/qemu-test/bin/$p -s empty.conf --list-interfaces 2>&1 | head -n 20 || echo "exit $?"
+          done
       - run: tar -czf perp-qemu-macos.tar.gz -C build qemu
       - uses: actions/upload-artifact@v4
         with:

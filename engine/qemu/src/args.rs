@@ -1,0 +1,359 @@
+// Copyright 2026 The Perpendiculars Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Builds the QEMU command line for a VM.
+//!
+//! The virtual hardware follows docs/ARCHITECTURE.md §5 and is chosen so that
+//! Windows 11 ARM64 installs with its inbox drivers alone: NVMe disk, xHCI
+//! with USB keyboard, tablet and mass storage, ramfb display, HD Audio, TPM.
+//! virtio devices (network, agent channel, balloon, rng) work once the
+//! drivers from the setup disc are installed.
+
+use std::path::{Path, PathBuf};
+
+use perp_vm::RuntimePaths;
+use perp_vm::config::{DiskInterface, DisplayMode, MediaKind, NetworkMode, Protocol, VmConfig};
+
+use crate::platform::Platform;
+
+/// Name of the virtio-serial port the guest agent opens.
+pub const AGENT_PORT_NAME: &str = "org.perpendiculars.agent.0";
+
+/// Everything needed to build a command line, already resolved to paths.
+#[derive(Debug, Clone)]
+pub struct LaunchSpec<'a> {
+    pub config: &'a VmConfig,
+    pub disk: PathBuf,
+    pub nvram: PathBuf,
+    pub firmware_code: PathBuf,
+    pub media: Vec<(MediaKind, PathBuf)>,
+    pub runtime: &'a RuntimePaths,
+    pub serial_log: PathBuf,
+    pub platform: &'a Platform,
+}
+
+/// Escapes a value for a QEMU `key=value,...` option (commas are doubled).
+pub fn esc(value: &str) -> String {
+    value.replace(',', ",,")
+}
+
+fn p(path: &Path) -> String {
+    esc(&path.to_string_lossy())
+}
+
+pub fn build(spec: &LaunchSpec<'_>) -> Vec<String> {
+    let cfg = spec.config;
+    let accel = spec.platform.accelerator;
+    let short_id = cfg.short_id();
+    let mut a: Vec<String> = Vec::new();
+    let mut push = |items: &[&str]| a.extend(items.iter().map(|s| s.to_string()));
+
+    // Machine, CPU, memory, identity.
+    push(&["-name", &format!("{},debug-threads=on", esc(&cfg.name))]);
+    push(&["-uuid", &cfg.id.to_string()]);
+    push(&["-machine", "virt,gic-version=3"]);
+    push(&["-accel", accel.qemu_accel()]);
+    push(&["-cpu", accel.qemu_cpu()]);
+    push(&["-smp", &cfg.cpu.count.to_string()]);
+    push(&["-m", &format!("{}M", cfg.memory_mib)]);
+    push(&["-nodefaults", "-no-user-config"]);
+    // A stable SMBIOS identity keeps Windows activation tied to this VM.
+    push(&[
+        "-smbios",
+        &format!(
+            "type=1,manufacturer=Perpendiculars,product=Perpendiculars Virtual Machine,version=1,serial=PERP-{short_id},uuid={}",
+            cfg.id
+        ),
+    ]);
+
+    // UEFI firmware: shared read-only code, per-VM variables.
+    push(&[
+        "-drive",
+        &format!(
+            "if=pflash,format=raw,unit=0,readonly=on,file={}",
+            p(&spec.firmware_code)
+        ),
+    ]);
+    push(&[
+        "-drive",
+        &format!("if=pflash,format=raw,unit=1,file={}", p(&spec.nvram)),
+    ]);
+
+    // TPM 2.0 through swtpm.
+    if cfg.tpm {
+        push(&[
+            "-chardev",
+            &format!("socket,id=tpmchr,path={}", p(&spec.runtime.tpm_socket)),
+        ]);
+        push(&["-tpmdev", "emulator,id=tpm0,chardev=tpmchr"]);
+        push(&["-device", "tpm-tis-device,tpmdev=tpm0"]);
+    }
+
+    // Boot disk.
+    push(&[
+        "-drive",
+        &format!(
+            "if=none,id=disk0,file={},format=raw,cache=writeback,discard=unmap,detect-zeroes=unmap",
+            p(&spec.disk)
+        ),
+    ]);
+    match cfg.disk.interface {
+        DiskInterface::Nvme => push(&[
+            "-device",
+            &format!("nvme,drive=disk0,serial=PERP{},bootindex=0", &short_id[..8]),
+        ]),
+        DiskInterface::VirtioBlk => push(&["-device", "virtio-blk-pci,drive=disk0,bootindex=0"]),
+    }
+
+    // USB: keyboard, absolute pointer (no mouse capture), removable media.
+    push(&["-device", "qemu-xhci,id=xhci"]);
+    push(&["-device", "usb-kbd,bus=xhci.0"]);
+    push(&["-device", "usb-tablet,bus=xhci.0"]);
+    for (i, (kind, path)) in spec.media.iter().enumerate() {
+        push(&[
+            "-drive",
+            &format!(
+                "if=none,id=media{i},file={},format=raw,media=cdrom,readonly=on",
+                p(path)
+            ),
+        ]);
+        // The empty disk is tried first, then the installer; after Windows is
+        // installed the disk boots and the installer is never reached.
+        let boot = if *kind == MediaKind::Installer {
+            ",bootindex=1"
+        } else {
+            ""
+        };
+        push(&[
+            "-device",
+            &format!("usb-storage,bus=xhci.0,drive=media{i},removable=on{boot}"),
+        ]);
+    }
+
+    // Display: boot framebuffer (Microsoft Basic Display Adapter in Windows).
+    push(&["-device", "ramfb"]);
+    match cfg.display.mode {
+        DisplayMode::Window => push(&["-display", spec.platform.window_display]),
+        DisplayMode::Headless => push(&["-display", "none"]),
+    }
+
+    // Audio through Intel HD Audio (inbox driver).
+    if cfg.audio.output || cfg.audio.input {
+        push(&[
+            "-audiodev",
+            &format!("{},id=snd0", spec.platform.audio_driver),
+        ]);
+        push(&["-device", "intel-hda,id=hda"]);
+        let codec = if cfg.audio.input {
+            "hda-duplex"
+        } else {
+            "hda-output"
+        };
+        push(&["-device", &format!("{codec},bus=hda.0,audiodev=snd0")]);
+    }
+
+    // Network: NAT inside QEMU; forwarded ports listen on localhost only.
+    if cfg.network.mode == NetworkMode::UserNat {
+        let mut netdev = "user,id=net0".to_string();
+        for f in &cfg.network.port_forwards {
+            let proto = match f.protocol {
+                Protocol::Tcp => "tcp",
+                Protocol::Udp => "udp",
+            };
+            netdev.push_str(&format!(
+                ",hostfwd={proto}:127.0.0.1:{}-:{}",
+                f.host_port, f.guest_port
+            ));
+        }
+        push(&["-netdev", &netdev]);
+        push(&[
+            "-device",
+            &format!("virtio-net-pci,netdev=net0,mac={}", cfg.mac_address()),
+        ]);
+    }
+
+    // Guest agent channel, memory balloon, entropy.
+    push(&["-device", "virtio-serial-pci,id=vser0"]);
+    push(&[
+        "-chardev",
+        &format!(
+            "socket,id=agent0,path={},server=on,wait=off",
+            p(&spec.runtime.agent_socket)
+        ),
+    ]);
+    push(&[
+        "-device",
+        &format!("virtserialport,bus=vser0.0,chardev=agent0,name={AGENT_PORT_NAME}"),
+    ]);
+    push(&["-device", "virtio-balloon-pci,free-page-reporting=on"]);
+    push(&["-device", "virtio-rng-pci"]);
+
+    // Clock, serial console log (firmware output), control socket.
+    push(&["-rtc", "base=localtime"]);
+    push(&[
+        "-chardev",
+        &format!("file,id=serial0,path={}", p(&spec.serial_log)),
+    ]);
+    push(&["-serial", "chardev:serial0"]);
+    push(&[
+        "-qmp",
+        &format!("unix:{},server=on,wait=off", p(&spec.runtime.qmp_socket)),
+    ]);
+    a
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::Accelerator;
+    use perp_vm::HostInfo;
+    use perp_vm::config::{PortForward, VmOptions};
+    use perp_vm::size::GIB;
+
+    fn config() -> VmConfig {
+        let host = HostInfo {
+            chip: "Test".into(),
+            performance_cores: 4,
+            efficiency_cores: 6,
+            total_cores: 10,
+            memory_bytes: 16 * GIB,
+        };
+        VmConfig::new_windows("Windows 11", &host, &VmOptions::default()).unwrap()
+    }
+
+    fn platform() -> Platform {
+        Platform {
+            accelerator: Accelerator::Hvf,
+            window_display: "cocoa",
+            audio_driver: "coreaudio",
+        }
+    }
+
+    fn build_for(cfg: &VmConfig, media: Vec<(MediaKind, PathBuf)>) -> Vec<String> {
+        let runtime = RuntimePaths::under("/tmp/perp/abc".into());
+        let platform = platform();
+        build(&LaunchSpec {
+            config: cfg,
+            disk: "/VMs/Windows 11.perpvm/disk.img".into(),
+            nvram: "/VMs/Windows 11.perpvm/nvram.fd".into(),
+            firmware_code: "/fw/code.fd".into(),
+            media,
+            runtime: &runtime,
+            serial_log: "/VMs/Windows 11.perpvm/logs/serial.log".into(),
+            platform: &platform,
+        })
+    }
+
+    /// Value following `flag` each time it appears.
+    fn values<'a>(args: &'a [String], flag: &str) -> Vec<&'a str> {
+        args.windows(2)
+            .filter(|w| w[0] == flag)
+            .map(|w| w[1].as_str())
+            .collect()
+    }
+
+    #[test]
+    fn windows_platform_on_hvf() {
+        let cfg = config();
+        let args = build_for(&cfg, vec![]);
+        assert_eq!(values(&args, "-accel"), ["hvf"]);
+        assert_eq!(values(&args, "-cpu"), ["host"]);
+        assert_eq!(values(&args, "-smp"), ["4"]);
+        assert_eq!(values(&args, "-m"), ["5120M"]);
+        assert_eq!(values(&args, "-display"), ["cocoa"]);
+        let devices = values(&args, "-device");
+        for needed in [
+            "qemu-xhci,id=xhci",
+            "usb-kbd,bus=xhci.0",
+            "usb-tablet,bus=xhci.0",
+            "ramfb",
+            "tpm-tis-device,tpmdev=tpm0",
+        ] {
+            assert!(devices.contains(&needed), "missing {needed}: {devices:?}");
+        }
+        assert!(
+            devices
+                .iter()
+                .any(|d| d.starts_with("nvme,drive=disk0,") && d.ends_with("bootindex=0"))
+        );
+        assert!(devices.iter().any(|d| d.contains(AGENT_PORT_NAME)));
+        assert!(
+            devices
+                .iter()
+                .any(|d| *d == format!("virtio-net-pci,netdev=net0,mac={}", cfg.mac_address()))
+        );
+        assert!(values(&args, "-uuid") == [cfg.id.to_string()]);
+        assert!(values(&args, "-qmp")[0].starts_with("unix:/tmp/perp/abc/qmp.sock,"));
+        assert!(args.contains(&"-nodefaults".to_string()));
+    }
+
+    #[test]
+    fn installer_boots_after_disk() {
+        let cfg = config();
+        let args = build_for(
+            &cfg,
+            vec![
+                (MediaKind::Installer, "/isos/win.iso".into()),
+                (MediaKind::Setup, "/VMs/x/setup.iso".into()),
+            ],
+        );
+        let devices = values(&args, "-device");
+        assert!(devices.contains(&"usb-storage,bus=xhci.0,drive=media0,removable=on,bootindex=1"));
+        assert!(devices.contains(&"usb-storage,bus=xhci.0,drive=media1,removable=on"));
+        let drives = values(&args, "-drive");
+        assert!(
+            drives
+                .iter()
+                .any(|d| d.contains("file=/isos/win.iso,") && d.contains("readonly=on"))
+        );
+    }
+
+    #[test]
+    fn options_are_escaped() {
+        assert_eq!(esc("a,b,,c"), "a,,b,,,,c");
+        let mut cfg = config();
+        cfg.name = "odd,name".into();
+        let args = build_for(
+            &cfg,
+            vec![(MediaKind::Installer, "/my,isos/win.iso".into())],
+        );
+        assert_eq!(values(&args, "-name"), ["odd,,name,debug-threads=on"]);
+        assert!(
+            values(&args, "-drive")
+                .iter()
+                .any(|d| d.contains("file=/my,,isos/win.iso,"))
+        );
+    }
+
+    #[test]
+    fn headless_no_audio_no_tpm_virtio_disk_and_forwards() {
+        let mut cfg = config();
+        cfg.display.mode = DisplayMode::Headless;
+        cfg.audio.output = false;
+        cfg.audio.input = false;
+        cfg.tpm = false;
+        cfg.disk.interface = DiskInterface::VirtioBlk;
+        cfg.network.port_forwards.push(PortForward {
+            protocol: Protocol::Tcp,
+            host_port: 3389,
+            guest_port: 3389,
+        });
+        let args = build_for(&cfg, vec![]);
+        assert_eq!(values(&args, "-display"), ["none"]);
+        assert!(values(&args, "-audiodev").is_empty());
+        assert!(values(&args, "-tpmdev").is_empty());
+        assert!(values(&args, "-device").contains(&"virtio-blk-pci,drive=disk0,bootindex=0"));
+        assert_eq!(
+            values(&args, "-netdev"),
+            ["user,id=net0,hostfwd=tcp:127.0.0.1:3389-:3389"]
+        );
+    }
+
+    #[test]
+    fn no_network() {
+        let mut cfg = config();
+        cfg.network.mode = NetworkMode::None;
+        let args = build_for(&cfg, vec![]);
+        assert!(values(&args, "-netdev").is_empty());
+    }
+}

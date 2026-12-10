@@ -1,0 +1,33 @@
+[package]
+name = "perpctl"
+description = "Command-line tool for Perpendiculars: create, start and control Windows 11 VMs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "perpctl"
+path = "src/main.rs"
+
+# The engine process ships next to perpctl (and inside the app bundle).
+[[bin]]
+name = "perp-engine"
+path = "src/bin/perp-engine.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+libc.workspace = true
+perp-engine = { path = "../../engine/perp-engine" }
+perp-engine-api.workspace = true
+perp-qemu.workspace = true
+perp-unattend.workspace = true
+perp-vm.workspace = true
+rpassword.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

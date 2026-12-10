@@ -1,0 +1,21 @@
+[package]
+name = "perp-engine"
+description = "Perpendiculars engine process: runs one VM and serves the Engine API"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+libc.workspace = true
+perp-engine-api.workspace = true
+perp-qemu.workspace = true
+perp-vm.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

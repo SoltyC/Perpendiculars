@@ -1,0 +1,407 @@
+// Copyright 2026 The Perpendiculars Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! End to end: the real `perpctl` and `perp-engine` binaries create a VM
+//! with an unattended setup disc, boot it in QEMU (UEFI firmware, software
+//! TPM), control it, stop it and delete it.
+//!
+//! A tiny fake "Windows ISO" is used, so the firmware finds nothing to boot;
+//! everything up to that point is real. Skipped when QEMU, swtpm, firmware or
+//! an ISO tool is missing.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+struct Env {
+    _tmp: tempfile::TempDir,
+    home: PathBuf,
+    runtime: PathBuf,
+}
+
+impl Env {
+    fn perpctl(&self, args: &[&str], stdin: Option<&str>) -> Output {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_perpctl"));
+        cmd.args(args)
+            .env("PERP_HOME", &self.home)
+            .env("PERP_RUNTIME_DIR", &self.runtime)
+            .env("PERP_ENGINE", env!("CARGO_BIN_EXE_perp-engine"))
+            .stdin(if stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        if let Some(input) = stdin {
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.as_bytes())
+                .unwrap();
+        }
+        child.wait_with_output().unwrap()
+    }
+
+    fn ok(&self, args: &[&str], stdin: Option<&str>) -> String {
+        let out = self.perpctl(args, stdin);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "perpctl {args:?} failed:\n{text}");
+        text
+    }
+}
+
+fn have(tool: &str) -> bool {
+    Command::new("sh")
+        .args(["-c", &format!("command -v {tool}")])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn make_iso(dir: &Path, files: &[(&str, &str)], out: &Path) {
+    for (path, content) in files {
+        let p = dir.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, content).unwrap();
+    }
+    let st = Command::new("xorriso")
+        .args(["-as", "mkisofs", "-quiet", "-J", "-R", "-o"])
+        .arg(out)
+        .arg(dir)
+        .status()
+        .unwrap();
+    assert!(st.success());
+}
+
+#[test]
+fn create_start_control_stop_delete() {
+    if cfg!(target_os = "macos")
+        || !have("xorriso")
+        || perp_qemu::QemuTools::discover()
+            .map(|t| t.swtpm.is_none())
+            .unwrap_or(true)
+    {
+        eprintln!("skipping: needs xorriso, QEMU, swtpm and aarch64 firmware");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let env = Env {
+        home: tmp.path().join("home"),
+        runtime: tmp.path().join("run"),
+        _tmp: tmp,
+    };
+    let base = env._tmp.path();
+
+    let win_iso = base.join("Win11_ARM64.iso");
+    make_iso(
+        &base.join("win"),
+        &[("efi/boot/bootaa64.efi", "x"), ("sources/install.wim", "x")],
+        &win_iso,
+    );
+    let x64_iso = base.join("Win11_x64.iso");
+    make_iso(
+        &base.join("x64"),
+        &[("efi/boot/bootx64.efi", "x"), ("sources/install.wim", "x")],
+        &x64_iso,
+    );
+    let virtio = base.join("virtio-win.iso");
+    make_iso(
+        &base.join("virtio"),
+        &[
+            ("NetKVM/w11/ARM64/netkvm.inf", "x"),
+            ("NetKVM/w11/amd64/netkvm.inf", "x"),
+            ("vioserial/w11/ARM64/vioser.inf", "x"),
+        ],
+        &virtio,
+    );
+
+    // An x64 ISO is refused with an explanation.
+    let out = env.perpctl(
+        &[
+            "create",
+            "Bad",
+            "--iso",
+            x64_iso.to_str().unwrap(),
+            "--no-password",
+        ],
+        None,
+    );
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("x64"));
+
+    let text = env.ok(
+        &[
+            "create",
+            "Test VM",
+            "--iso",
+            win_iso.to_str().unwrap(),
+            "--drivers",
+            virtio.to_str().unwrap(),
+            "--cpus",
+            "2",
+            "--memory",
+            "4G",
+            "--user",
+            "Ada",
+            "--password-stdin",
+            "--headless",
+            "--locale",
+            "en-GB",
+            "--time-zone",
+            "GMT Standard Time",
+        ],
+        Some("correct horse\n"),
+    );
+    assert!(text.contains("drivers: NetKVM, vioserial"), "{text}");
+
+    // The bundle and its setup disc.
+    let bundle = env.home.join("VMs/Test VM.perpvm");
+    assert!(bundle.join("config.json").is_file());
+    let setup_iso = bundle.join("setup.iso");
+    let listing = Command::new("xorriso")
+        .arg("-indev")
+        .arg(&setup_iso)
+        .args(["-find", "/", "-type", "f"])
+        .output()
+        .unwrap();
+    let listing = String::from_utf8_lossy(&listing.stdout);
+    for f in [
+        "'/autounattend.xml'",
+        "'/perp/setup.cmd'",
+        "'/$WinPeDriver$/NetKVM/netkvm.inf'",
+        "'/$WinPeDriver$/vioserial/vioser.inf'",
+    ] {
+        assert!(
+            listing.contains(f),
+            "{f} missing from setup.iso:\n{listing}"
+        );
+    }
+    let extract = base.join("autounattend.xml");
+    let st = Command::new("xorriso")
+        .args(["-osirrox", "on", "-indev"])
+        .arg(&setup_iso)
+        .args(["-extract", "/autounattend.xml"])
+        .arg(&extract)
+        .output()
+        .unwrap();
+    assert!(st.status.success());
+    let xml = std::fs::read_to_string(&extract).unwrap();
+    assert!(xml.contains("<Name>Ada</Name>") && xml.contains("<UILanguage>en-GB</UILanguage>"));
+    assert!(
+        xml.contains("<TimeZone>GMT Standard Time</TimeZone>") && !xml.contains("correct horse")
+    );
+
+    // Start, control, stop.
+    let text = env.ok(&["start", "Test VM"], None);
+    assert!(text.contains("is running"), "{text}");
+    assert!(text.contains("First boot"), "{text}");
+    assert!(
+        env.ok(&["status", "Test VM"], None)
+            .contains("Test VM: running")
+    );
+    env.ok(&["pause", "Test VM"], None);
+    assert!(
+        env.ok(&["status", "Test VM"], None)
+            .contains("Test VM: paused")
+    );
+    env.ok(&["resume", "Test VM"], None);
+    assert!(env.ok(&["list"], None).contains("running"));
+    // Settings can't change while running.
+    assert!(
+        !env.perpctl(&["set", "Test VM", "--cpus", "1"], None)
+            .status
+            .success()
+    );
+    assert!(
+        !env.perpctl(&["delete", "Test VM", "--yes"], None)
+            .status
+            .success()
+    );
+    // Starting twice is harmless.
+    assert!(
+        env.ok(&["start", "Test VM"], None)
+            .contains("already running")
+    );
+
+    let text = env.ok(&["stop", "Test VM", "--force"], None);
+    assert!(text.contains("stopped"), "{text}");
+    assert!(
+        env.ok(&["status", "Test VM"], None)
+            .contains("Test VM: stopped")
+    );
+    let logs = env.ok(&["logs", "Test VM"], None);
+    assert!(
+        logs.contains("UEFI firmware"),
+        "firmware never ran:\n{logs}"
+    );
+
+    // After installation: settings, finish-setup, delete.
+    env.ok(
+        &[
+            "set",
+            "Test VM",
+            "--cpus",
+            "1",
+            "--forward",
+            "tcp:13389:3389",
+        ],
+        None,
+    );
+    let text = env.ok(&["finish-setup", "Test VM"], None);
+    assert!(text.contains("Detached 3 disc(s)"), "{text}");
+    assert!(!setup_iso.exists());
+    let st = env.ok(&["status", "Test VM"], None);
+    assert!(
+        st.contains("cpus          1") && st.contains("13389"),
+        "{st}"
+    );
+    env.ok(&["delete", "Test VM", "--yes"], None);
+    assert!(!bundle.exists());
+    assert!(env.ok(&["list"], None).contains("No VMs yet"));
+}
+
+/// The first-boot path for real: the empty disk fails to boot, the firmware
+/// moves on to the installer disc, the disc prints Windows' "Press any key to
+/// boot from CD or DVD" prompt and waits, the engine sees the prompt on the
+/// serial console and presses a key, and the disc carries on.
+///
+/// The "installer" is a UEFI Shell script (`startup.nsh`) on the disc's EFI
+/// boot image. The built-in shell is unsigned, so this uses firmware without
+/// Secure Boot keys. Skipped when that firmware or mtools is missing.
+#[test]
+fn answers_the_installer_prompt() {
+    let code = Path::new("/usr/share/AAVMF/AAVMF_CODE.fd");
+    let vars = Path::new("/usr/share/AAVMF/AAVMF_VARS.fd");
+    if cfg!(target_os = "macos")
+        || !code.is_file()
+        || !vars.is_file()
+        || !have("mkfs.fat")
+        || !have("mcopy")
+        || !have("xorriso")
+        || !have("swtpm")
+    {
+        eprintln!("skipping: needs Debian AAVMF firmware, dosfstools, mtools, xorriso and swtpm");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let env = Env {
+        home: tmp.path().join("home"),
+        runtime: tmp.path().join("run"),
+        _tmp: tmp,
+    };
+    let base = env._tmp.path();
+
+    let tree = base.join("iso");
+    std::fs::create_dir_all(tree.join("efi/boot")).unwrap();
+    std::fs::create_dir_all(tree.join("sources")).unwrap();
+    std::fs::write(tree.join("efi/boot/bootaa64.efi"), "x").unwrap();
+    std::fs::write(tree.join("sources/install.wim"), "x").unwrap();
+    let script = base.join("startup.nsh");
+    std::fs::write(&script, "echo \"Press any key to boot from CD or DVD..\"\r\npause\r\necho \"PERP-KEY-RECEIVED\"\r\nreset -s\r\n").unwrap();
+    let img = tree.join("efi/boot/efiboot.img");
+    assert!(
+        Command::new("mkfs.fat")
+            .args(["-C"])
+            .arg(&img)
+            .arg("1440")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(
+        Command::new("mcopy")
+            .arg("-i")
+            .arg(&img)
+            .arg(&script)
+            .arg("::/startup.nsh")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let iso = base.join("installer.iso");
+    let st = Command::new("xorriso")
+        .args([
+            "-as",
+            "mkisofs",
+            "-quiet",
+            "-J",
+            "-R",
+            "-e",
+            "efi/boot/efiboot.img",
+            "-no-emul-boot",
+            "-o",
+        ])
+        .arg(&iso)
+        .arg(&tree)
+        .output()
+        .unwrap();
+    assert!(st.status.success());
+
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_perpctl"))
+            .args(args)
+            .env("PERP_HOME", &env.home)
+            .env("PERP_RUNTIME_DIR", &env.runtime)
+            .env("PERP_ENGINE", env!("CARGO_BIN_EXE_perp-engine"))
+            .env("PERP_FIRMWARE_CODE", code)
+            .env("PERP_FIRMWARE_VARS", vars)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "perpctl {args:?}:\n{text}");
+        text
+    };
+    run(&[
+        "create",
+        "Prompt",
+        "--iso",
+        iso.to_str().unwrap(),
+        "--no-password",
+        "--headless",
+        "--cpus",
+        "2",
+        "--memory",
+        "4G",
+    ]);
+    run(&["start", "Prompt"]);
+
+    // The script shuts the VM down once it got its key.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(240);
+    while !run(&["status", "Prompt"]).contains("Prompt: stopped") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "VM never finished:\n{}",
+            run(&["logs", "Prompt"])
+        );
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    let logs = run(&["logs", "Prompt", "--lines", "400"]);
+    assert!(
+        logs.contains("installer prompt on the console: pressing a key"),
+        "{logs}"
+    );
+    assert!(
+        logs.contains("PERP-KEY-RECEIVED"),
+        "the disc never got its key press:\n{logs}"
+    );
+    let nvme = logs.find("NVMe").expect("disk boot attempted");
+    let usb = logs
+        .find("USB HARDDRIVE")
+        .expect("installer boot attempted");
+    assert!(
+        nvme < usb,
+        "the empty disk must be tried before the installer"
+    );
+}

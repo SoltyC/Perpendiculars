@@ -1,0 +1,17 @@
+[package]
+name = "perp-engine-api"
+description = "Perpendiculars Engine API: messages and transport between the app/CLI and a VM's engine process"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

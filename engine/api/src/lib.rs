@@ -1,0 +1,332 @@
+// Copyright 2026 The Perpendiculars Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Engine API (docs/ARCHITECTURE.md §4).
+//!
+//! Every running VM has its own engine process. The app and `perpctl` control
+//! it through a Unix socket speaking newline-delimited JSON:
+//!
+//! ```text
+//! → {"id": 1, "method": "status"}
+//! ← {"id": 1, "result": {"state": "running", ...}}
+//! → {"id": 2, "method": "send_key", "params": {"qcode": "ret"}}
+//! ← {"id": 2, "error": {"code": "unsupported", "message": "..."}}
+//! ```
+//!
+//! JSON lines keep the API easy to use from Swift, Rust and a shell
+//! (`socat - UNIX-CONNECT:engine.sock`), and identical for every engine.
+
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Bumped on incompatible changes. Clients check it with [`Request::Hello`].
+pub const API_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "method", content = "params", rename_all = "snake_case")]
+pub enum Request {
+    /// Returns [`HelloResult`].
+    Hello,
+    /// Returns [`Status`].
+    Status,
+    Pause,
+    Resume,
+    /// Virtual power button: the guest shuts down cleanly.
+    PowerButton,
+    /// Hard reset, like a reset button.
+    Reset,
+    /// Stops the VM immediately, like pulling the plug.
+    ForceStop,
+    /// Presses a key, by QEMU key code ("ret", "esc", "a", ...).
+    SendKey {
+        qcode: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VmState {
+    Starting,
+    Running,
+    Paused,
+    /// Shutting down after the power button or a guest shutdown.
+    Stopping,
+    Stopped,
+}
+
+impl std::fmt::Display for VmState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Starting => "starting",
+            Self::Running => "running",
+            Self::Paused => "paused",
+            Self::Stopping => "stopping",
+            Self::Stopped => "stopped",
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelloResult {
+    pub api_version: u32,
+    /// "qemu" today, "native" later.
+    pub engine: String,
+    pub engine_version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    pub name: String,
+    pub state: VmState,
+    pub engine_pid: u32,
+    pub hypervisor_pid: u32,
+    pub accelerator: String,
+    pub uptime_secs: u64,
+    /// First boot: the engine is watching for the Windows installer's
+    /// "Press any key to boot from CD or DVD" prompt, to answer it.
+    pub watching_installer_prompt: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[error("{code}: {message}")]
+pub struct ApiError {
+    pub code: String,
+    pub message: String,
+}
+
+impl ApiError {
+    pub fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RequestEnvelope {
+    id: u64,
+    #[serde(flatten)]
+    request: Request,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ResponseEnvelope {
+    id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<ApiError>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    #[error("the VM's engine is not running")]
+    NotRunning,
+    #[error("engine connection: {0}")]
+    Io(#[from] io::Error),
+    #[error("engine sent an invalid reply: {0}")]
+    Protocol(String),
+    #[error(transparent)]
+    Api(#[from] ApiError),
+}
+
+/// Client side of the Engine API.
+pub struct EngineClient {
+    reader: BufReader<UnixStream>,
+    writer: UnixStream,
+    next_id: u64,
+}
+
+impl EngineClient {
+    pub fn connect(socket: &Path) -> Result<Self, ClientError> {
+        let stream = UnixStream::connect(socket).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => ClientError::NotRunning,
+            _ => ClientError::Io(e),
+        })?;
+        stream.set_read_timeout(Some(Duration::from_secs(90)))?;
+        Ok(Self {
+            reader: BufReader::new(stream.try_clone()?),
+            writer: stream,
+            next_id: 1,
+        })
+    }
+
+    pub fn call(&mut self, request: &Request) -> Result<Value, ClientError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut line = serde_json::to_string(&RequestEnvelope {
+            id,
+            request: request.clone(),
+        })
+        .map_err(|e| ClientError::Protocol(e.to_string()))?;
+        line.push('\n');
+        self.writer.write_all(line.as_bytes())?;
+        let mut reply = String::new();
+        if self.reader.read_line(&mut reply)? == 0 {
+            return Err(ClientError::NotRunning);
+        }
+        let env: ResponseEnvelope =
+            serde_json::from_str(&reply).map_err(|e| ClientError::Protocol(e.to_string()))?;
+        if env.id != id {
+            return Err(ClientError::Protocol(format!(
+                "reply for request {} instead of {id}",
+                env.id
+            )));
+        }
+        match (env.result, env.error) {
+            (_, Some(err)) => Err(err.into()),
+            (Some(v), None) => Ok(v),
+            (None, None) => Ok(Value::Null),
+        }
+    }
+
+    pub fn status(&mut self) -> Result<Status, ClientError> {
+        let v = self.call(&Request::Status)?;
+        serde_json::from_value(v).map_err(|e| ClientError::Protocol(e.to_string()))
+    }
+
+    pub fn hello(&mut self) -> Result<HelloResult, ClientError> {
+        let v = self.call(&Request::Hello)?;
+        serde_json::from_value(v).map_err(|e| ClientError::Protocol(e.to_string()))
+    }
+}
+
+/// Server side: answers requests on one connection until it closes.
+/// Malformed lines get an error reply; the connection stays open.
+pub fn serve_connection<F>(stream: UnixStream, mut handle: F) -> io::Result<()>
+where
+    F: FnMut(Request) -> Result<Value, ApiError>,
+{
+    let mut writer = stream.try_clone()?;
+    let reader = BufReader::new(stream);
+    for line in reader.lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let response = match serde_json::from_str::<RequestEnvelope>(&line) {
+            Ok(env) => match handle(env.request) {
+                Ok(result) => ResponseEnvelope {
+                    id: env.id,
+                    result: Some(result),
+                    error: None,
+                },
+                Err(error) => ResponseEnvelope {
+                    id: env.id,
+                    result: None,
+                    error: Some(error),
+                },
+            },
+            Err(e) => {
+                let id = serde_json::from_str::<Value>(&line)
+                    .ok()
+                    .and_then(|v| v["id"].as_u64())
+                    .unwrap_or(0);
+                ResponseEnvelope {
+                    id,
+                    result: None,
+                    error: Some(ApiError::new("bad_request", e.to_string())),
+                }
+            }
+        };
+        let mut out = serde_json::to_string(&response).map_err(io::Error::other)?;
+        out.push('\n');
+        writer.write_all(out.as_bytes())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn wire_format() {
+        let env = RequestEnvelope {
+            id: 7,
+            request: Request::SendKey {
+                qcode: "ret".into(),
+            },
+        };
+        assert_eq!(
+            serde_json::to_string(&env).unwrap(),
+            r#"{"id":7,"method":"send_key","params":{"qcode":"ret"}}"#
+        );
+        let env = RequestEnvelope {
+            id: 1,
+            request: Request::Status,
+        };
+        assert_eq!(
+            serde_json::to_string(&env).unwrap(),
+            r#"{"id":1,"method":"status"}"#
+        );
+        let parsed: RequestEnvelope = serde_json::from_str(r#"{"id":3,"method":"pause"}"#).unwrap();
+        assert_eq!(parsed.request, Request::Pause);
+    }
+
+    #[test]
+    fn client_and_server() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = tmp.path().join("engine.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            serve_connection(stream, |req| match req {
+                Request::Hello => Ok(serde_json::to_value(HelloResult {
+                    api_version: API_VERSION,
+                    engine: "test".into(),
+                    engine_version: "0".into(),
+                })
+                .unwrap()),
+                Request::Status => Ok(serde_json::to_value(Status {
+                    name: "VM".into(),
+                    state: VmState::Paused,
+                    engine_pid: 1,
+                    hypervisor_pid: 2,
+                    accelerator: "tcg".into(),
+                    uptime_secs: 3,
+                    watching_installer_prompt: false,
+                })
+                .unwrap()),
+                _ => Err(ApiError::new("unsupported", "nope")),
+            })
+            .unwrap();
+        });
+        let mut c = EngineClient::connect(&sock).unwrap();
+        assert_eq!(c.hello().unwrap().api_version, API_VERSION);
+        assert_eq!(c.status().unwrap().state, VmState::Paused);
+        match c.call(&Request::Reset) {
+            Err(ClientError::Api(e)) => assert_eq!(e.code, "unsupported"),
+            other => panic!("{other:?}"),
+        }
+        // A malformed request gets an error reply, not a dropped connection.
+        c.writer
+            .write_all(b"{\"id\": 9, \"method\": \"fly\"}\n")
+            .unwrap();
+        let mut line = String::new();
+        c.reader.read_line(&mut line).unwrap();
+        assert!(
+            line.contains("bad_request") && line.contains("\"id\":9"),
+            "{line}"
+        );
+        assert_eq!(c.status().unwrap().name, "VM");
+        drop(c);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn not_running() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            EngineClient::connect(&tmp.path().join("x.sock")),
+            Err(ClientError::NotRunning)
+        ));
+    }
+}

@@ -1,0 +1,394 @@
+// Copyright 2026 The Perpendiculars Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Runs one VM under QEMU: firmware variables, software TPM, QEMU, QMP.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use perp_vm::{RuntimePaths, VmBundle};
+use serde_json::json;
+
+use crate::args::{self, LaunchSpec};
+use crate::platform::Platform;
+use crate::qmp::{Event, Qmp, QmpError};
+use crate::tools::QemuTools;
+
+#[derive(Debug, thiserror::Error)]
+pub enum VmError {
+    #[error("{what} not found at {path}")]
+    Missing { what: &'static str, path: PathBuf },
+    #[error("this VM needs a TPM but swtpm is not installed (on a Mac: brew install swtpm)")]
+    SwtpmNotFound,
+    #[error("swtpm did not start:\n{log}")]
+    SwtpmFailed { log: String },
+    #[error("QEMU exited during start-up ({status}):\n{log}")]
+    QemuFailed { status: String, log: String },
+    #[error(transparent)]
+    Qmp(#[from] QmpError),
+    #[error("{context}: {source}")]
+    Io { context: String, source: io::Error },
+}
+
+fn io_ctx(context: impl Into<String>) -> impl FnOnce(io::Error) -> VmError {
+    let context = context.into();
+    move |source| VmError::Io { context, source }
+}
+
+/// QEMU's run state, from `query-status`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunState {
+    Running,
+    Paused,
+    Shutdown,
+    Other(String),
+}
+
+impl RunState {
+    fn from_qmp(status: &str) -> Self {
+        match status {
+            "running" => Self::Running,
+            "paused" | "suspended" => Self::Paused,
+            "shutdown" => Self::Shutdown,
+            other => Self::Other(other.to_string()),
+        }
+    }
+}
+
+pub struct QemuVm {
+    qemu: Child,
+    swtpm: Option<Child>,
+    qmp: Qmp,
+    qemu_log: PathBuf,
+}
+
+impl QemuVm {
+    /// Starts the VM. The caller must hold the bundle's run lock.
+    pub fn launch(
+        bundle: &VmBundle,
+        tools: &QemuTools,
+        platform: &Platform,
+        runtime: &RuntimePaths,
+    ) -> Result<Self, VmError> {
+        let cfg = bundle.config();
+        perp_vm::paths::ensure_private_dir(&runtime.dir)
+            .map_err(io_ctx(format!("creating {}", runtime.dir.display())))?;
+        for sock in [
+            &runtime.qmp_socket,
+            &runtime.tpm_socket,
+            &runtime.agent_socket,
+        ] {
+            let _ = std::fs::remove_file(sock);
+        }
+
+        let disk = bundle.disk_path();
+        if !disk.is_file() {
+            return Err(VmError::Missing {
+                what: "disk image",
+                path: disk,
+            });
+        }
+        let media: Vec<_> = cfg
+            .media
+            .iter()
+            .map(|m| (m.kind, bundle.resolve(&m.path)))
+            .collect();
+        for (_, path) in &media {
+            if !path.is_file() {
+                return Err(VmError::Missing {
+                    what: "disc image",
+                    path: path.clone(),
+                });
+            }
+        }
+        let nvram = bundle.nvram_path();
+        if !nvram.exists() {
+            std::fs::copy(&tools.firmware.vars_template, &nvram)
+                .map_err(io_ctx(format!("creating {}", nvram.display())))?;
+            set_private(&nvram)?;
+        }
+
+        let logs = bundle.logs_dir();
+        std::fs::create_dir_all(&logs).map_err(io_ctx(format!("creating {}", logs.display())))?;
+        let swtpm = if cfg.tpm {
+            let swtpm = tools.swtpm.as_ref().ok_or(VmError::SwtpmNotFound)?;
+            Some(start_swtpm(
+                swtpm,
+                &bundle.tpm_dir(),
+                &runtime.tpm_socket,
+                &logs.join("swtpm.log"),
+            )?)
+        } else {
+            None
+        };
+
+        let spec = LaunchSpec {
+            config: cfg,
+            disk,
+            nvram,
+            firmware_code: tools.firmware.code.clone(),
+            media,
+            runtime,
+            serial_log: logs.join("serial.log"),
+            platform,
+        };
+        let qemu_args = args::build(&spec);
+        let qemu_log = logs.join("qemu.log");
+        let mut log = open_log(&qemu_log)?;
+        let _ = writeln!(
+            log,
+            "\n=== {} starting: {} {}",
+            timestamp(),
+            tools.qemu.display(),
+            shell_words(&qemu_args)
+        );
+        let mut qemu = Command::new(&tools.qemu)
+            .args(&qemu_args)
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().map_err(io_ctx("opening qemu.log"))?)
+            .stderr(log)
+            .spawn()
+            .map_err(io_ctx(format!("starting {}", tools.qemu.display())))?;
+
+        let qmp = match connect_qmp(&mut qemu, &runtime.qmp_socket, &qemu_log) {
+            Ok(q) => q,
+            Err(e) => {
+                let _ = qemu.kill();
+                let _ = qemu.wait();
+                if let Some(mut t) = swtpm {
+                    let _ = t.kill();
+                    let _ = t.wait();
+                }
+                return Err(e);
+            }
+        };
+        Ok(Self {
+            qemu,
+            swtpm,
+            qmp,
+            qemu_log,
+        })
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.qemu.id()
+    }
+
+    pub fn qemu_log(&self) -> &Path {
+        &self.qemu_log
+    }
+
+    pub fn status(&mut self) -> Result<RunState, VmError> {
+        let r = self.qmp.execute("query-status", None)?;
+        Ok(RunState::from_qmp(
+            r["status"].as_str().unwrap_or("unknown"),
+        ))
+    }
+
+    pub fn pause(&mut self) -> Result<(), VmError> {
+        self.qmp.execute("stop", None)?;
+        Ok(())
+    }
+
+    pub fn resume(&mut self) -> Result<(), VmError> {
+        self.qmp.execute("cont", None)?;
+        Ok(())
+    }
+
+    /// Presses the virtual power button: Windows shuts down cleanly.
+    pub fn power_button(&mut self) -> Result<(), VmError> {
+        self.qmp.execute("system_powerdown", None)?;
+        Ok(())
+    }
+
+    pub fn reset(&mut self) -> Result<(), VmError> {
+        self.qmp.execute("system_reset", None)?;
+        Ok(())
+    }
+
+    /// Presses and releases a key, by QEMU key code ("ret", "spc", "a", ...).
+    pub fn send_key(&mut self, qcode: &str) -> Result<(), VmError> {
+        self.qmp.execute(
+            "send-key",
+            Some(json!({ "keys": [{ "type": "qcode", "data": qcode }] })),
+        )?;
+        Ok(())
+    }
+
+    pub fn next_event(&mut self, timeout: Duration) -> Result<Option<Event>, VmError> {
+        Ok(self.qmp.next_event(timeout)?)
+    }
+
+    /// `Some(status)` once QEMU has exited.
+    pub fn try_wait(&mut self) -> Option<ExitStatus> {
+        self.qemu.try_wait().ok().flatten()
+    }
+
+    /// Waits up to `timeout` for QEMU to exit.
+    pub fn wait_exit(&mut self, timeout: Duration) -> Option<ExitStatus> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(s) = self.try_wait() {
+                return Some(s);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Stops QEMU immediately (like pulling the plug): asks over QMP, then kills.
+    pub fn force_stop(&mut self) -> ExitStatus {
+        let _ = self.qmp.execute("quit", None);
+        if let Some(s) = self.wait_exit(Duration::from_secs(5)) {
+            return s;
+        }
+        let _ = self.qemu.kill();
+        self.qemu.wait().unwrap_or_else(|_| exit_status_unknown())
+    }
+}
+
+impl Drop for QemuVm {
+    fn drop(&mut self) {
+        if self.try_wait().is_none() {
+            let _ = self.qemu.kill();
+            let _ = self.qemu.wait();
+        }
+        if let Some(t) = self.swtpm.as_mut() {
+            // swtpm runs with --terminate and normally exits with QEMU.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while t.try_wait().ok().flatten().is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let _ = t.kill();
+            let _ = t.wait();
+        }
+    }
+}
+
+fn exit_status_unknown() -> ExitStatus {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        ExitStatus::from_raw(1 << 8)
+    }
+}
+
+fn connect_qmp(qemu: &mut Child, socket: &Path, log: &Path) -> Result<Qmp, VmError> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Ok(Some(status)) = qemu.try_wait() {
+            return Err(VmError::QemuFailed {
+                status: status.to_string(),
+                log: tail(log, 40),
+            });
+        }
+        if socket.exists() {
+            return Ok(Qmp::connect(socket, Duration::from_secs(5))?);
+        }
+        if Instant::now() >= deadline {
+            return Err(VmError::Qmp(QmpError::Timeout));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn start_swtpm(
+    swtpm: &Path,
+    state_dir: &Path,
+    socket: &Path,
+    log: &Path,
+) -> Result<Child, VmError> {
+    std::fs::create_dir_all(state_dir)
+        .map_err(io_ctx(format!("creating {}", state_dir.display())))?;
+    let _ = std::fs::remove_file(socket);
+    let mut child = Command::new(swtpm)
+        .arg("socket")
+        .arg("--tpm2")
+        .arg("--tpmstate")
+        .arg(format!("dir={}", state_dir.display()))
+        .arg("--ctrl")
+        .arg(format!("type=unixio,path={}", socket.display()))
+        .arg("--log")
+        .arg(format!("file={},level=1", log.display()))
+        // Exit when QEMU disconnects, so no TPM process outlives its VM.
+        .arg("--terminate")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(open_log(log)?)
+        .spawn()
+        .map_err(io_ctx(format!("starting {}", swtpm.display())))?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !socket.exists() {
+        if child.try_wait().ok().flatten().is_some() || Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(VmError::SwtpmFailed { log: tail(log, 20) });
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(child)
+}
+
+fn open_log(path: &Path) -> Result<File, VmError> {
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(io_ctx(format!("opening {}", path.display())))
+}
+
+fn set_private(path: &Path) -> Result<(), VmError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(io_ctx(format!("securing {}", path.display())))?;
+    }
+    Ok(())
+}
+
+/// Last `lines` lines of a log file (reads at most the last 64 KiB).
+pub fn tail(path: &Path, lines: usize) -> String {
+    let Ok(mut f) = File::open(path) else {
+        return String::new();
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let _ = f.seek(SeekFrom::Start(len.saturating_sub(64 * 1024)));
+    let mut buf = String::new();
+    let mut bytes = Vec::new();
+    if f.read_to_end(&mut bytes).is_ok() {
+        buf = String::from_utf8_lossy(&bytes).into_owned();
+    }
+    let all: Vec<&str> = buf.lines().collect();
+    all[all.len().saturating_sub(lines)..].join("\n")
+}
+
+fn timestamp() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("unix time {secs}")
+}
+
+/// Renders argv for logs so a command can be copied into a shell.
+pub fn shell_words(args: &[String]) -> String {
+    args.iter()
+        .map(|a| {
+            if !a.is_empty()
+                && a.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_=.,:/+@%".contains(c))
+            {
+                a.clone()
+            } else {
+                format!("'{}'", a.replace('\'', r"'\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}

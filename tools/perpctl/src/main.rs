@@ -1,0 +1,834 @@
+// Copyright 2026 The Perpendiculars Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `perpctl`: create, start and control Perpendiculars VMs from a terminal.
+//!
+//! Until the Mac app exists this is the whole user interface, and afterwards
+//! it stays as the scripting interface. It talks to each VM's engine process
+//! through the Engine API, exactly like the app will.
+
+use std::fs::OpenOptions;
+use std::io::{BufRead, IsTerminal, Write};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow, bail};
+use clap::{Args, Parser, Subcommand};
+use perp_engine_api::{ClientError, EngineClient, Request, VmState};
+use perp_unattend::answer::{self, Edition, LocalAccount, Locale, ProductKey, UnattendOptions};
+use perp_unattend::iso::{self, WindowsIsoKind};
+use perp_unattend::media::{self, SetupMediaContents};
+use perp_unattend::timezone;
+use perp_vm::config::{DisplayMode, Media, MediaKind, PortForward, Protocol, VmOptions};
+use perp_vm::size::{MIB, format_size, parse_size};
+use perp_vm::{HostInfo, VmBundle, VmConfig, paths};
+
+#[derive(Parser)]
+#[command(
+    name = "perpctl",
+    version,
+    about = "Run Windows 11 on Apple silicon: the Perpendiculars command line"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Show what this Mac supports and which tools Perpendiculars found.
+    Info,
+    /// Create a Windows 11 VM that installs itself on first start.
+    Create(CreateArgs),
+    /// Start a VM.
+    Start { name: String },
+    /// Shut a VM down cleanly (like the power button), or pull the plug with --force.
+    Stop {
+        name: String,
+        #[arg(long)]
+        force: bool,
+        /// Seconds to wait for Windows to shut down.
+        #[arg(long, default_value_t = 120)]
+        timeout: u64,
+    },
+    /// Freeze a running VM.
+    Pause { name: String },
+    /// Continue a paused VM.
+    Resume { name: String },
+    /// Hard-reset a running VM.
+    Reset { name: String },
+    /// Show the state of one VM, or all of them.
+    Status { name: Option<String> },
+    /// List VMs (same as `status` with no name).
+    List,
+    /// Change a stopped VM's settings.
+    Set(SetArgs),
+    /// After Windows is installed: detach the installer discs and delete the setup disc.
+    FinishSetup { name: String },
+    /// Show the end of a VM's logs.
+    Logs {
+        name: String,
+        #[arg(long, default_value_t = 30)]
+        lines: usize,
+    },
+    /// Delete a VM and its disk. This cannot be undone.
+    Delete {
+        name: String,
+        /// Do not ask for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Args)]
+struct CreateArgs {
+    /// Name of the VM (letters, digits, spaces, '-', '_', '.').
+    name: String,
+    /// Windows 11 ARM64 ISO from Microsoft.
+    #[arg(long)]
+    iso: PathBuf,
+    /// virtio-win ISO; its ARM64 drivers are installed automatically.
+    #[arg(long)]
+    drivers: Option<PathBuf>,
+    /// Number of virtual CPUs (default: chosen for this Mac).
+    #[arg(long)]
+    cpus: Option<u32>,
+    /// Memory, e.g. 8G (default: a third of this Mac's memory, 4–16 GiB).
+    #[arg(long)]
+    memory: Option<String>,
+    /// Disk size, e.g. 128G. The file only uses space as Windows writes.
+    #[arg(long)]
+    disk: Option<String>,
+    /// Windows edition: home, pro, education, pro-workstations, ... (must match your key).
+    #[arg(long, default_value = "pro")]
+    edition: String,
+    /// Windows account name (default: your Mac user name).
+    #[arg(long)]
+    user: Option<String>,
+    /// Read the Windows account password from the first line of stdin.
+    #[arg(long, conflicts_with = "no_password")]
+    password_stdin: bool,
+    /// Create the account without a password.
+    #[arg(long)]
+    no_password: bool,
+    /// Your Windows product key. Leave it out to activate later in Windows Settings.
+    #[arg(long)]
+    product_key: Option<String>,
+    /// Windows language, e.g. en-GB (default: your Mac's).
+    #[arg(long)]
+    locale: Option<String>,
+    /// Keyboard layout as a language tag (en-GB) or Windows id (0809:00000809). Default: --locale.
+    #[arg(long)]
+    keyboard: Option<String>,
+    /// Windows time zone id, e.g. "GMT Standard Time" (default: your Mac's, when known).
+    #[arg(long)]
+    time_zone: Option<String>,
+    /// Run without a window (automation, tests).
+    #[arg(long)]
+    headless: bool,
+    /// Don't answer Windows Setup's questions; install by hand.
+    #[arg(long)]
+    manual: bool,
+    /// Accept an ISO that does not look like Windows 11 ARM64.
+    #[arg(long)]
+    skip_iso_check: bool,
+}
+
+#[derive(Args)]
+struct SetArgs {
+    name: String,
+    #[arg(long)]
+    cpus: Option<u32>,
+    #[arg(long)]
+    memory: Option<String>,
+    #[arg(long, conflicts_with = "window")]
+    headless: bool,
+    #[arg(long)]
+    window: bool,
+    /// Forward a Mac port to Windows: tcp:HOST:GUEST or udp:HOST:GUEST (repeatable).
+    #[arg(long = "forward")]
+    forwards: Vec<String>,
+    /// Remove all port forwards (applied before --forward).
+    #[arg(long)]
+    clear_forwards: bool,
+}
+
+fn main() {
+    let cli = Cli::parse();
+    if let Err(e) = run(cli) {
+        eprintln!("perpctl: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run(cli: Cli) -> Result<()> {
+    match cli.command {
+        Cmd::Info => info(),
+        Cmd::Create(args) => create(args),
+        Cmd::Start { name } => start(&name),
+        Cmd::Stop {
+            name,
+            force,
+            timeout,
+        } => stop(&name, force, timeout),
+        Cmd::Pause { name } => simple(&name, Request::Pause, "paused"),
+        Cmd::Resume { name } => simple(&name, Request::Resume, "resumed"),
+        Cmd::Reset { name } => simple(&name, Request::Reset, "reset"),
+        Cmd::Status { name: Some(name) } => status_one(&name),
+        Cmd::Status { name: None } | Cmd::List => list(),
+        Cmd::Set(args) => set(args),
+        Cmd::FinishSetup { name } => finish_setup(&name),
+        Cmd::Logs { name, lines } => logs(&name, lines),
+        Cmd::Delete { name, yes } => delete(&name, yes),
+    }
+}
+
+fn find(name: &str) -> Result<VmBundle> {
+    Ok(VmBundle::find(&paths::library_dir(), name)?)
+}
+
+// ---------------------------------------------------------------- info
+
+fn info() -> Result<()> {
+    let host = HostInfo::detect();
+    let platform = perp_qemu::Platform::detect();
+    println!("Mac");
+    println!("  chip           {}", host.chip);
+    println!(
+        "  cores          {} ({} performance, {} efficiency)",
+        host.total_cores, host.performance_cores, host.efficiency_cores
+    );
+    println!("  memory         {}", format_size(host.memory_bytes));
+    println!("  accelerator    {}", platform.accelerator);
+    println!("New VM defaults");
+    println!("  cpus           {}", perp_vm::config::default_cpus(&host));
+    println!(
+        "  memory         {}",
+        format_size(perp_vm::config::default_memory_mib(&host) * MIB)
+    );
+    println!(
+        "  disk           {} (sparse)",
+        format_size(perp_vm::config::DEFAULT_DISK_BYTES)
+    );
+    println!("Tools");
+    match perp_qemu::QemuTools::discover() {
+        Ok(t) => {
+            println!("  qemu           {}", t.qemu.display());
+            println!(
+                "  swtpm          {}",
+                t.swtpm
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "NOT FOUND (brew install swtpm)".into())
+            );
+            println!("  firmware       {}", t.firmware.code.display());
+            println!(
+                "  secure boot    {}",
+                if t.firmware.secure_boot_keys {
+                    "Microsoft keys enrolled"
+                } else {
+                    "available, no keys enrolled (off)"
+                }
+            );
+        }
+        Err(e) => println!("  {e}"),
+    }
+    println!("Locations");
+    println!("  VMs            {}", paths::library_dir().display());
+    println!("  runtime        {}", paths::runtime_dir()?.display());
+    Ok(())
+}
+
+// ---------------------------------------------------------------- create
+
+fn create(a: CreateArgs) -> Result<()> {
+    let host = HostInfo::detect();
+    perp_vm::config::validate_name(&a.name)?;
+    let library = paths::library_dir();
+    if VmBundle::find(&library, &a.name).is_ok() {
+        bail!("a VM named \"{}\" already exists", a.name);
+    }
+
+    let iso_path =
+        std::fs::canonicalize(&a.iso).with_context(|| format!("reading {}", a.iso.display()))?;
+    if !a.skip_iso_check {
+        let files = iso::list_files(&iso_path)
+            .with_context(|| format!("reading {}", iso_path.display()))?;
+        match iso::classify_windows_iso(&files) {
+            WindowsIsoKind::Arm64 => {}
+            WindowsIsoKind::X64 => bail!(
+                "{} is the x64 (Intel/AMD) edition of Windows, which cannot run on Apple silicon. \
+                 Download the Arm64 ISO from Microsoft's \"Download Windows 11 for Arm-based PCs\" page.",
+                iso_path.display()
+            ),
+            WindowsIsoKind::Unknown => bail!(
+                "{} does not look like a Windows 11 ARM64 installer (no efi/boot/bootaa64.efi and sources/install.wim). \
+                 Use --skip-iso-check to try anyway.",
+                iso_path.display()
+            ),
+        }
+    }
+    let drivers_path = a
+        .drivers
+        .as_ref()
+        .map(|d| std::fs::canonicalize(d).with_context(|| format!("reading {}", d.display())))
+        .transpose()?;
+
+    let options = VmOptions {
+        cpus: a.cpus,
+        memory_mib: a.memory.as_deref().map(parse_mib).transpose()?,
+        disk_bytes: a
+            .disk
+            .as_deref()
+            .map(|d| parse_size(d).ok_or_else(|| anyhow!("can't read size \"{d}\"")))
+            .transpose()?,
+        display: Some(if a.headless {
+            DisplayMode::Headless
+        } else {
+            DisplayMode::Window
+        }),
+    };
+    let mut config = VmConfig::new_windows(&a.name, &host, &options)?;
+
+    let unattend = if a.manual {
+        None
+    } else {
+        let edition = Edition::from_slug(&a.edition).ok_or_else(|| {
+            let all: Vec<_> = Edition::ALL.iter().map(|e| e.slug()).collect();
+            anyhow!(
+                "unknown edition \"{}\"; choose one of: {}",
+                a.edition,
+                all.join(", ")
+            )
+        })?;
+        let user = match a.user.clone() {
+            Some(u) => u,
+            None => default_user_name(),
+        };
+        answer::validate_account_name(&user)?;
+        let product_key = a
+            .product_key
+            .as_deref()
+            .map(ProductKey::parse)
+            .transpose()?;
+        let locale_tag = a.locale.clone().unwrap_or_else(default_locale);
+        let mut locale = Locale::uniform(&locale_tag);
+        if let Some(k) = &a.keyboard {
+            locale.input_locale = k.clone();
+        }
+        let time_zone = a.time_zone.clone().or_else(|| {
+            timezone::host_iana_time_zone()
+                .and_then(|z| timezone::windows_time_zone(&z))
+                .map(str::to_string)
+        });
+        let password = read_password(&a)?;
+        Some(UnattendOptions {
+            edition,
+            product_key,
+            account: LocalAccount {
+                name: user,
+                password,
+            },
+            computer_name: answer::computer_name_from(&a.name),
+            locale,
+            time_zone,
+        })
+    };
+    let answer_xml = unattend.as_ref().map(|u| u.to_xml()).transpose()?;
+
+    config.media.push(Media {
+        kind: MediaKind::Installer,
+        path: iso_path.to_string_lossy().into(),
+    });
+    config.media.push(Media {
+        kind: MediaKind::Setup,
+        path: "setup.iso".into(),
+    });
+    if let Some(d) = &drivers_path {
+        config.media.push(Media {
+            kind: MediaKind::Drivers,
+            path: d.to_string_lossy().into(),
+        });
+    }
+
+    let bundle = VmBundle::create(&library, config)?;
+    let made = (|| -> Result<perp_unattend::drivers::DriverReport> {
+        let staging = bundle.root().join(".setup-staging");
+        let _ = std::fs::remove_dir_all(&staging);
+        let report = media::stage(
+            &staging,
+            &SetupMediaContents {
+                answer_xml: answer_xml.as_deref(),
+                virtio_win_iso: drivers_path.as_deref(),
+                guest_tools_msi: None,
+            },
+        )?;
+        media::build_iso(&staging, &bundle.setup_iso_path())?;
+        std::fs::remove_dir_all(&staging)?;
+        Ok(report)
+    })();
+    let report = match made {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(bundle.root());
+            return Err(e.context("building the setup disc"));
+        }
+    };
+
+    let cfg = bundle.config();
+    println!("Created \"{}\"", cfg.name);
+    println!(
+        "  {} vCPUs, {} memory, {} disk",
+        cfg.cpu.count,
+        format_size(cfg.memory_mib * MIB),
+        format_size(cfg.disk.size_bytes)
+    );
+    println!("  bundle: {}", bundle.root().display());
+    match &unattend {
+        Some(u) => {
+            println!(
+                "  setup: unattended, {} for account \"{}\"",
+                u.edition.image_name(),
+                u.account.name
+            );
+            if u.product_key.is_none() {
+                println!(
+                    "  no product key: activate later in Windows Settings > System > Activation"
+                );
+            }
+            if u.time_zone.is_none() {
+                println!("  time zone: not recognised, Windows will ask or use its default");
+            }
+        }
+        None => println!("  setup: manual (answer Windows Setup yourself)"),
+    }
+    if drivers_path.is_some() {
+        println!(
+            "  drivers: {}",
+            if report.found.is_empty() {
+                "none found".into()
+            } else {
+                report.found.join(", ")
+            }
+        );
+        if !report.missing.is_empty() {
+            println!(
+                "  no ARM64 Windows 11 build of: {}",
+                report.missing.join(", ")
+            );
+        }
+    } else {
+        println!(
+            "  drivers: none (no --drivers ISO): Windows will have no network until you add NetKVM"
+        );
+    }
+    println!("Next: perpctl start \"{}\"", cfg.name);
+    Ok(())
+}
+
+fn parse_mib(text: &str) -> Result<u64> {
+    let bytes = parse_size(text).ok_or_else(|| anyhow!("can't read size \"{text}\""))?;
+    // A bare number means GiB for memory ("8" = 8 GiB), matching how people say it.
+    let bytes = if text.trim().chars().all(|c| c.is_ascii_digit()) {
+        bytes * 1024 * MIB
+    } else {
+        bytes
+    };
+    Ok(bytes / MIB)
+}
+
+fn read_password(a: &CreateArgs) -> Result<String> {
+    if a.no_password {
+        return Ok(String::new());
+    }
+    if a.password_stdin {
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line)?;
+        return Ok(line.trim_end_matches(['\r', '\n']).to_string());
+    }
+    if !std::io::stdin().is_terminal() {
+        bail!("no terminal to ask for the Windows password: use --password-stdin or --no-password");
+    }
+    loop {
+        let p1 = rpassword::prompt_password("Password for the Windows account: ")?;
+        let p2 = rpassword::prompt_password("Same password again: ")?;
+        if p1 == p2 {
+            return Ok(p1);
+        }
+        eprintln!("The passwords don't match; try again.");
+    }
+}
+
+fn default_user_name() -> String {
+    let user = std::env::var("USER").unwrap_or_default();
+    if answer::validate_account_name(&user).is_ok() {
+        user
+    } else {
+        "WindowsUser".into()
+    }
+}
+
+/// The Mac's language as a tag like "en-GB".
+fn default_locale() -> String {
+    let raw = if cfg!(target_os = "macos") {
+        Command::new("defaults")
+            .args(["read", "-g", "AppleLocale"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    } else {
+        std::env::var("LANG").ok()
+    };
+    raw.map(|s| s.split(['@', '.']).next().unwrap_or("").replace('_', "-"))
+        .filter(|t| {
+            let parts: Vec<&str> = t.split('-').collect();
+            parts.len() == 2 && parts[0].len() == 2 && parts[1].len() == 2
+        })
+        .unwrap_or_else(|| "en-US".into())
+}
+
+// ---------------------------------------------------------------- start / stop
+
+fn engine_binary() -> Result<PathBuf> {
+    if let Some(p) = std::env::var_os("PERP_ENGINE") {
+        return Ok(p.into());
+    }
+    let exe = std::env::current_exe()?;
+    let sibling = exe.parent().map(|d| d.join("perp-engine"));
+    if let Some(p) = sibling.filter(|p| p.is_file()) {
+        return Ok(p);
+    }
+    bail!("perp-engine not found next to perpctl; set PERP_ENGINE")
+}
+
+fn start(name: &str) -> Result<()> {
+    let bundle = find(name)?;
+    if bundle.is_running() {
+        println!("\"{name}\" is already running");
+        return Ok(());
+    }
+    let runtime = bundle.runtime_paths()?;
+    std::fs::create_dir_all(bundle.logs_dir())?;
+    let log_path = bundle.logs_dir().join("engine.log");
+    let log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)?;
+    let mut child = Command::new(engine_binary()?)
+        .arg(bundle.root())
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        // Own process group: closing the terminal does not stop the VM.
+        .process_group(0)
+        .spawn()
+        .context("starting perp-engine")?;
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            bail!(
+                "the VM did not start ({status}). End of {}:\n{}",
+                log_path.display(),
+                perp_qemu::vm::tail(&log_path, 25)
+            );
+        }
+        if let Ok(mut client) = EngineClient::connect(&runtime.engine_socket) {
+            if let Ok(st) = client.status() {
+                println!("\"{name}\" is {} ({})", st.state, st.accelerator);
+                if st.watching_installer_prompt {
+                    println!("First boot: Windows Setup starts by itself and needs no input.");
+                    println!(
+                        "When Windows is installed: perpctl stop \"{name}\" && perpctl finish-setup \"{name}\""
+                    );
+                }
+                return Ok(());
+            }
+        }
+        if Instant::now() >= deadline {
+            bail!(
+                "the engine did not answer within 60 s; see {}",
+                log_path.display()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn connect(bundle: &VmBundle) -> Result<EngineClient> {
+    let runtime = bundle.runtime_paths()?;
+    EngineClient::connect(&runtime.engine_socket).map_err(|e| match e {
+        ClientError::NotRunning => anyhow!("\"{}\" is not running", bundle.config().name),
+        e => e.into(),
+    })
+}
+
+fn simple(name: &str, request: Request, done: &str) -> Result<()> {
+    let bundle = find(name)?;
+    connect(&bundle)?.call(&request)?;
+    println!("\"{name}\" {done}");
+    Ok(())
+}
+
+fn stop(name: &str, force: bool, timeout: u64) -> Result<()> {
+    let bundle = find(name)?;
+    if !bundle.is_running() {
+        println!("\"{name}\" is not running");
+        return Ok(());
+    }
+    let mut client = connect(&bundle)?;
+    if force {
+        client.call(&Request::ForceStop)?;
+    } else {
+        client.call(&Request::PowerButton)?;
+        println!("Asked Windows to shut down…");
+    }
+    drop(client);
+    let wait = if force {
+        Duration::from_secs(15)
+    } else {
+        Duration::from_secs(timeout)
+    };
+    let deadline = Instant::now() + wait;
+    while bundle.is_running() {
+        if Instant::now() >= deadline {
+            bail!(
+                "\"{name}\" is still running after {} s; use --force to turn it off",
+                wait.as_secs()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    println!("\"{name}\" stopped");
+    Ok(())
+}
+
+// ---------------------------------------------------------------- status
+
+fn state_of(bundle: &VmBundle) -> (String, Option<perp_engine_api::Status>) {
+    if !bundle.is_running() {
+        return ("stopped".into(), None);
+    }
+    match connect(bundle).and_then(|mut c| Ok(c.status()?)) {
+        Ok(st) => (st.state.to_string(), Some(st)),
+        Err(_) => ("starting".into(), None),
+    }
+}
+
+fn status_one(name: &str) -> Result<()> {
+    let bundle = find(name)?;
+    let cfg = bundle.config();
+    let (state, st) = state_of(&bundle);
+    println!("{}: {state}", cfg.name);
+    if let Some(st) = st {
+        println!("  uptime        {} s", st.uptime_secs);
+        println!("  accelerator   {}", st.accelerator);
+        println!(
+            "  pids          engine {}, qemu {}",
+            st.engine_pid, st.hypervisor_pid
+        );
+        if st.state == VmState::Running && st.watching_installer_prompt {
+            println!("  first boot    will answer the installer's \"press any key\" prompt");
+        }
+    }
+    println!("  cpus          {}", cfg.cpu.count);
+    println!("  memory        {}", format_size(cfg.memory_mib * MIB));
+    let used = disk_usage(&bundle.disk_path());
+    println!(
+        "  disk          {} ({} used)",
+        format_size(cfg.disk.size_bytes),
+        format_size(used)
+    );
+    println!("  display       {:?}", cfg.display.mode);
+    for f in &cfg.network.port_forwards {
+        println!(
+            "  forward       {:?} localhost:{} -> {}",
+            f.protocol, f.host_port, f.guest_port
+        );
+    }
+    for m in &cfg.media {
+        println!(
+            "  disc          {:?}: {}",
+            m.kind,
+            bundle.resolve(&m.path).display()
+        );
+    }
+    if cfg.setup.install_pending {
+        println!("  setup         Windows not installed yet");
+    } else if cfg.media.iter().any(|m| m.kind != MediaKind::Drivers) {
+        println!("  setup         run `perpctl finish-setup` once Windows is installed");
+    }
+    println!("  bundle        {}", bundle.root().display());
+    Ok(())
+}
+
+fn list() -> Result<()> {
+    let library = paths::library_dir();
+    let bundles = VmBundle::list(&library);
+    if bundles.is_empty() {
+        println!("No VMs yet. Create one with: perpctl create <name> --iso <Windows 11 ARM64 ISO>");
+        return Ok(());
+    }
+    println!(
+        "{:<24} {:<10} {:>5} {:>10} {:>10}",
+        "NAME", "STATE", "CPUS", "MEMORY", "DISK USED"
+    );
+    for b in bundles {
+        match b {
+            Ok(b) => {
+                let (state, _) = state_of(&b);
+                let cfg = b.config();
+                println!(
+                    "{:<24} {:<10} {:>5} {:>10} {:>10}",
+                    cfg.name,
+                    state,
+                    cfg.cpu.count,
+                    format_size(cfg.memory_mib * MIB),
+                    format_size(disk_usage(&b.disk_path()))
+                );
+            }
+            Err(e) => println!("(unreadable VM: {e})"),
+        }
+    }
+    Ok(())
+}
+
+/// Bytes actually allocated (sparse files use less than their size).
+fn disk_usage(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path)
+        .map(|m| m.blocks() * 512)
+        .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------- set / finish / logs / delete
+
+fn require_stopped(bundle: &VmBundle) -> Result<()> {
+    if bundle.is_running() {
+        bail!("\"{}\" is running; stop it first", bundle.config().name);
+    }
+    Ok(())
+}
+
+fn set(a: SetArgs) -> Result<()> {
+    let mut bundle = find(&a.name)?;
+    require_stopped(&bundle)?;
+    let host = HostInfo::detect();
+    {
+        let cfg = bundle.config_mut();
+        if let Some(c) = a.cpus {
+            cfg.cpu.count = c;
+        }
+        if let Some(m) = &a.memory {
+            cfg.memory_mib = parse_mib(m)?;
+        }
+        if a.headless {
+            cfg.display.mode = DisplayMode::Headless;
+        }
+        if a.window {
+            cfg.display.mode = DisplayMode::Window;
+        }
+        if a.clear_forwards {
+            cfg.network.port_forwards.clear();
+        }
+        for f in &a.forwards {
+            cfg.network.port_forwards.push(parse_forward(f)?);
+        }
+        cfg.validate(&host)?;
+    }
+    bundle.save()?;
+    println!(
+        "Saved. The changes apply the next time \"{}\" starts.",
+        a.name
+    );
+    Ok(())
+}
+
+fn parse_forward(text: &str) -> Result<PortForward> {
+    let parts: Vec<&str> = text.split(':').collect();
+    let bad = || anyhow!("port forward must look like tcp:8080:80 (got \"{text}\")");
+    if parts.len() != 3 {
+        return Err(bad());
+    }
+    let protocol = match parts[0].to_ascii_lowercase().as_str() {
+        "tcp" => Protocol::Tcp,
+        "udp" => Protocol::Udp,
+        _ => return Err(bad()),
+    };
+    Ok(PortForward {
+        protocol,
+        host_port: parts[1].parse().map_err(|_| bad())?,
+        guest_port: parts[2].parse().map_err(|_| bad())?,
+    })
+}
+
+fn finish_setup(name: &str) -> Result<()> {
+    let mut bundle = find(name)?;
+    require_stopped(&bundle)?;
+    let before = bundle.config().media.len();
+    bundle.config_mut().media.clear();
+    bundle.config_mut().setup.install_pending = false;
+    bundle.save()?;
+    match std::fs::remove_file(bundle.setup_iso_path()) {
+        Ok(()) => println!("Deleted the setup disc (it held your password in reversible form)."),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    println!("Detached {before} disc(s). \"{name}\" now starts straight into Windows.");
+    Ok(())
+}
+
+fn logs(name: &str, lines: usize) -> Result<()> {
+    let bundle = find(name)?;
+    for file in ["engine.log", "qemu.log", "swtpm.log", "serial.log"] {
+        let path = bundle.logs_dir().join(file);
+        if path.exists() {
+            println!("==> {} <==", path.display());
+            println!("{}\n", perp_qemu::vm::tail(&path, lines));
+        }
+    }
+    Ok(())
+}
+
+fn delete(name: &str, yes: bool) -> Result<()> {
+    let bundle = find(name)?;
+    require_stopped(&bundle)?;
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            bail!("refusing to delete without confirmation; pass --yes");
+        }
+        print!("Delete \"{name}\" and everything on its disk? Type the VM name to confirm: ");
+        std::io::stdout().flush()?;
+        let mut answer = String::new();
+        std::io::stdin().lock().read_line(&mut answer)?;
+        if answer.trim() != name {
+            println!("Not deleted.");
+            return Ok(());
+        }
+    }
+    bundle.delete()?;
+    println!("Deleted \"{name}\"");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_memory_and_forwards() {
+        assert_eq!(parse_mib("8").unwrap(), 8192);
+        assert_eq!(parse_mib("8G").unwrap(), 8192);
+        assert_eq!(parse_mib("6144M").unwrap(), 6144);
+        let f = parse_forward("tcp:3389:3389").unwrap();
+        assert_eq!(
+            (f.protocol, f.host_port, f.guest_port),
+            (Protocol::Tcp, 3389, 3389)
+        );
+        assert!(parse_forward("tcp:99999:1").is_err());
+        assert!(parse_forward("icmp:1:1").is_err());
+    }
+}

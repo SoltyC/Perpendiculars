@@ -1,0 +1,72 @@
+// Copyright 2026 The Perpendiculars Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Where Perpendiculars keeps VMs and runtime files.
+
+use std::io;
+use std::path::PathBuf;
+
+/// Folder holding VM bundles.
+///
+/// `PERP_HOME` overrides it (tests, custom locations). Otherwise
+/// `~/Library/Application Support/Perpendiculars/VMs` on macOS and
+/// `$XDG_DATA_HOME/perpendiculars/vms` elsewhere.
+pub fn library_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("PERP_HOME") {
+        return PathBuf::from(dir).join("VMs");
+    }
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/Perpendiculars/VMs")
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".local/share"))
+            .join("perpendiculars/vms")
+    }
+}
+
+/// Folder for sockets and pid files of running VMs.
+///
+/// Unix socket paths are limited to 104 bytes on macOS, and VM bundles live
+/// under long paths, so sockets go in a short per-user folder instead:
+/// `PERP_RUNTIME_DIR`, or `/tmp/perpendiculars-<uid>`. It is created with
+/// mode 0700 and must be owned by the current user.
+pub fn runtime_dir() -> io::Result<PathBuf> {
+    let dir = match std::env::var_os("PERP_RUNTIME_DIR") {
+        Some(d) => PathBuf::from(d),
+        // SAFETY: getuid has no preconditions.
+        None => PathBuf::from(format!("/tmp/perpendiculars-{}", unsafe { libc::getuid() })),
+    };
+    ensure_private_dir(&dir)?;
+    Ok(dir)
+}
+
+#[cfg(unix)]
+pub fn ensure_private_dir(dir: &std::path::Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    match std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+    {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let meta = std::fs::symlink_metadata(dir)?;
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    if !meta.is_dir() || meta.uid() != uid {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} is not a directory owned by you", dir.display()),
+        ));
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}

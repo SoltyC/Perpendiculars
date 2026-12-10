@@ -26,6 +26,8 @@ impl Env {
             .env("PERP_HOME", &self.home)
             .env("PERP_RUNTIME_DIR", &self.runtime)
             .env("PERP_ENGINE", env!("CARGO_BIN_EXE_perp-engine"))
+            // An English Mac with a Swiss German keyboard.
+            .env("PERP_MAC_KEYBOARD", "com.apple.keylayout.Swiss German")
             .stdin(if stdin.is_some() {
                 Stdio::piped()
             } else {
@@ -159,6 +161,11 @@ fn create_start_control_stop_delete() {
         Some("correct horse\n"),
     );
     assert!(text.contains("drivers: NetKVM, vioserial"), "{text}");
+    // Windows in British English, typing on the Mac's Swiss German keys.
+    assert!(
+        text.contains("Windows in en-GB, formats en-GB, keyboard 0807:00000807"),
+        "{text}"
+    );
 
     // The bundle and its setup disc.
     let bundle = env.home.join("VMs/Test VM.perpvm");
@@ -193,6 +200,10 @@ fn create_start_control_stop_delete() {
     assert!(st.status.success());
     let xml = std::fs::read_to_string(&extract).unwrap();
     assert!(xml.contains("<Name>Ada</Name>") && xml.contains("<UILanguage>en-GB</UILanguage>"));
+    assert!(
+        xml.contains("<InputLocale>0807:00000807</InputLocale>"),
+        "{xml}"
+    );
     assert!(
         xml.contains("<TimeZone>GMT Standard Time</TimeZone>") && !xml.contains("correct horse")
     );

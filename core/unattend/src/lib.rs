@@ -15,6 +15,7 @@
 pub mod answer;
 pub mod drivers;
 pub mod iso;
+pub mod keyboard;
 pub mod media;
 pub mod timezone;
 

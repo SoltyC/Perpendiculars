@@ -315,6 +315,27 @@ final class PerpKitTests: XCTestCase {
         """)
     }
 
+    /// On an ISO Mac keyboard the key left of 1 comes as kVK_ISO_Section
+    /// and the key left of Z as kVK_ANSI_Grave: Windows gets them by place.
+    func testISOKeyboardKeysGoByPlace() {
+        func key(_ code: UInt16, _ down: Bool) -> InputEvent { .key(macKeycode: code, down: down) }
+        var iso = KeyTranslator()
+        iso.isoKeyboard = true
+        XCTAssertEqual(iso.keyDown(10), [key(50, true)])
+        XCTAssertEqual(iso.keyUp(10), [key(50, false)])
+        XCTAssertEqual(iso.keyDown(50), [key(10, true)])
+        XCTAssertEqual(iso.keyUp(50), [key(10, false)])
+        XCTAssertEqual(iso.keyDown(0), [key(0, true)])
+        // With Command (Mac shortcuts on, not a shortcut key): the Windows
+        // key with the key in its place.
+        XCTAssertEqual(iso.modifier(KeyTranslator.leftCommand, down: true), [])
+        XCTAssertEqual(iso.press(10), [key(KeyTranslator.leftCommand, true), key(50, true), key(50, false)])
+        // ANSI keyboards are left alone.
+        var ansi = KeyTranslator()
+        XCTAssertEqual(ansi.keyDown(50), [key(50, true)])
+        XCTAssertEqual(KeyTranslator.positional(10, iso: false), 10)
+    }
+
     func testEncodesDisplaySizes() throws {
         let display = DisplayRequest(width: 3024, height: 1888, scalePercent: 200)
         let line = try EngineConnection.request(id: 9, display: display)

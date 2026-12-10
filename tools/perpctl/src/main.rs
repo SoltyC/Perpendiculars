@@ -299,7 +299,7 @@ struct CreateArgs {
     /// Windows language, e.g. en-GB (default: your Mac's).
     #[arg(long)]
     locale: Option<String>,
-    /// Keyboard layout as a language tag (en-GB) or Windows id (0809:00000809). Default: --locale.
+    /// Keyboard layout as a language tag (en-GB) or Windows id (0809:00000809). Default: the Mac's keyboard layout, else --locale.
     #[arg(long)]
     keyboard: Option<String>,
     /// Windows time zone id, e.g. "GMT Standard Time" (default: your Mac's, when known).
@@ -668,6 +668,12 @@ fn create(a: CreateArgs) -> Result<()> {
         }
         if let Some(k) = &a.keyboard {
             locale.input_locale = k.clone();
+        } else if !perp_unattend::keyboard::uses_input_method(&locale_tag)
+            && let Some(k) = mac_keyboard_layout()
+                .as_deref()
+                .and_then(perp_unattend::keyboard::windows_input_locale)
+        {
+            locale.input_locale = k.to_string();
         }
         let time_zone = a.time_zone.clone().or_else(|| {
             timezone::host_iana_time_zone()
@@ -870,6 +876,29 @@ fn installer_languages(iso_path: &Path, files: &[String]) -> Vec<String> {
             Vec::new()
         }
     }
+}
+
+/// The Mac's keyboard layout, as its input source id
+/// ("com.apple.keylayout.British"). `$PERP_MAC_KEYBOARD` stands in for it
+/// (tests, and other systems).
+fn mac_keyboard_layout() -> Option<String> {
+    if let Some(id) = std::env::var_os("PERP_MAC_KEYBOARD") {
+        return Some(id.to_string_lossy().into_owned());
+    }
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    Command::new("defaults")
+        .args([
+            "read",
+            "com.apple.HIToolbox",
+            "AppleCurrentKeyboardLayoutInputSourceID",
+        ])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 /// The Mac's language as a tag like "en-GB".

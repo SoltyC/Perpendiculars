@@ -12,10 +12,31 @@
 /// key is the Windows key with it (Command-L locks Windows only when Mac
 /// shortcuts are off, since Command-L is the address bar on a Mac).
 ///
+/// On ISO keyboards (most of Europe) macOS reports the key left of 1 (§)
+/// and the key left of Z with each other's key codes; with `isoKeyboard`
+/// they go to Windows by where they are.
+///
 /// The translator also remembers what Windows thinks is held, so that
 /// `releaseAll()` can let go of everything when the window loses focus.
 public struct KeyTranslator: Sendable {
     public var macShortcuts: Bool
+    /// The Mac's keyboard is ISO (set it from `KBGetLayoutType`).
+    public var isoKeyboard = false
+
+    /// `kVK_ISO_Section` and `kVK_ANSI_Grave`.
+    public static let isoSection: UInt16 = 10
+    public static let grave: UInt16 = 50
+
+    /// The key code for the key's place: on ISO keyboards macOS swaps the
+    /// codes of § (left of 1) and the key left of Z.
+    public static func positional(_ code: UInt16, iso: Bool) -> UInt16 {
+        guard iso else { return code }
+        switch code {
+        case isoSection: return grave
+        case grave: return isoSection
+        default: return code
+        }
+    }
 
     /// Mac key codes (`kVK_*`).
     public static let leftCommand: UInt16 = 55
@@ -66,11 +87,13 @@ public struct KeyTranslator: Sendable {
     /// A key went down (not a modifier).
     public mutating func keyDown(_ code: UInt16) -> [InputEvent] {
         if !commandHeld.isEmpty { return press(code) }
+        let code = Self.positional(code, iso: isoKeyboard)
         return [set(code, true)]
     }
 
     /// A key came up (not a modifier).
     public mutating func keyUp(_ code: UInt16) -> [InputEvent] {
+        let code = Self.positional(code, iso: isoKeyboard)
         guard down.contains(code) else { return [] }
         return [set(code, false)]
     }
@@ -78,6 +101,7 @@ public struct KeyTranslator: Sendable {
     /// A key pressed with Command held: macOS sends no key-up for these, so
     /// the key goes down and up at once.
     public mutating func press(_ code: UInt16) -> [InputEvent] {
+        let code = Self.positional(code, iso: isoKeyboard)
         guard !commandHeld.isEmpty, macShortcuts else { return tap(code) }
         commandUsed = true
         var events: [InputEvent] = []

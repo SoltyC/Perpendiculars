@@ -153,6 +153,7 @@ From the `perpendiculars-preview` CI download (`Perpendiculars.zip`), after
 | Retina (guest tools from this branch or later): on the MacBook's own screen, `perpctl status` says "Windows at W×H, 200%" with W×H twice the window's size in points; text in Windows is the size of the Mac's and sharp (compare with Settings › Full Retina resolution off, which should look softer and smaller) | | |
 | Retina: in Windows, Settings › System › Display › Scale shows 200% (or the highest Windows offers if smaller: note it); with an external non-Retina display, moving the window there switches Windows to 100% within a second or two | | |
 | Resizable display off again: the VM starts on the fixed-size display as before | | |
+| Keyboard: on a fresh install, Windows' keyboard layout (Settings › Time & language › Typing) matches the Mac's at the time of `create`; with an ISO keyboard (§ left of 1), § and the key left of Z type what they say in the app's screen window | | |
 | Trackpad and mouse-wheel scrolling feel right in Edge and Explorer | | |
 | Shut Down, Start, Restart and Pause/Resume work from the window and from the menu-bar menu | | |
 | New Windows VM: a second VM can be created and starts installing | | |

@@ -2,8 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import AppKit
+import Carbon.HIToolbox
 import PerpKit
 import SwiftUI
+
+/// The keyboard typed on last (a MacBook's own, or one plugged in).
+enum MacKeyboard {
+    /// ISO layout (most of Europe): § left of 1 and a key left of Z.
+    static var isISO: Bool {
+        Int(KBGetLayoutType(Int16(LMGetKbdType()))) == Int(kKeyboardISO)
+    }
+}
 
 /// A VM's window: its live screen, which takes the keyboard and mouse.
 struct ScreenWindow: View {
@@ -439,6 +448,7 @@ final class VMScreenView: NSView {
     // Keys go by position; Windows applies its own keyboard layout. The
     // translator decides what Command means (KeyTranslator).
     override func keyDown(with event: NSEvent) {
+        keys.isoKeyboard = MacKeyboard.isISO
         send(keys.keyDown(event.keyCode))
     }
 
@@ -476,6 +486,7 @@ final class VMScreenView: NSView {
         if event.charactersIgnoringModifiers == "q" {
             return super.performKeyEquivalent(with: event)
         }
+        keys.isoKeyboard = MacKeyboard.isISO
         send(keys.press(event.keyCode))
         return true
     }

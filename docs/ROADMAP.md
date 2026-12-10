@@ -169,7 +169,9 @@ Work:
   changes. (Cursor shape comes from virtio-gpu instead; see above.)
 - Shared folders v1 (WinFsp over the agent channel): Mac home folders as
   Windows drive letters.
-- Keyboard: Mac layouts, Cmd ↔ Ctrl mapping options, shortcut capture toggle.
+- Keyboard: Mac layouts (built: Windows gets the Mac's layout at install;
+  ISO keyboards' § and ` keys go by place), Cmd ↔ Ctrl mapping options
+  (built: Mac shortcuts), shortcut capture toggle.
 - Memory balloon so idle Windows gives RAM back to macOS.
 
 Exit criteria:

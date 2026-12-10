@@ -33,7 +33,7 @@ struct AppSettingsView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("Option is Alt. Keys go by their place on the keyboard, so Windows' own keyboard layout decides what they type.")
+                Text("Option is Alt. Keys go by their place on the keyboard, so Windows' own keyboard layout decides what they type: new VMs get the layout your Mac uses now (change it in Windows Settings, Time & language, Typing).")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

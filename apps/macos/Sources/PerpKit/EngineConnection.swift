@@ -48,6 +48,13 @@ public enum InputEvent: Encodable, Equatable, Sendable {
     }
 }
 
+/// One Engine API request.
+private struct RequestEnvelope<P: Encodable>: Encodable {
+    let id: UInt64
+    let method: String
+    let params: P
+}
+
 /// A connection to a running VM's engine (its Engine API socket), for
 /// input: requests are sent in order without waiting, and the replies are
 /// read and dropped so the engine never blocks on them.
@@ -118,14 +125,9 @@ public final class EngineConnection: @unchecked Sendable {
     }
 
     private static func line<P: Encodable>(id: UInt64, method: String, params: P) throws -> Data {
-        struct Envelope: Encodable {
-            let id: UInt64
-            let method: String
-            let params: P
-        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        var data = try encoder.encode(Envelope(id: id, method: method, params: params))
+        var data = try encoder.encode(RequestEnvelope(id: id, method: method, params: params))
         data.append(0x0A)
         return data
     }
@@ -149,19 +151,20 @@ public final class EngineConnection: @unchecked Sendable {
     /// Sends input; returns at once.
     public func send(_ events: [InputEvent]) {
         guard !events.isEmpty else { return }
-        write { id in try Self.request(id: id, events: events) }
+        enqueue { id in try Self.request(id: id, events: events) }
     }
 
     /// Asks Windows for a screen of `width` × `height` pixels (resizable
     /// displays); returns at once. The engine rounds it to a size Windows
     /// takes.
     public func setDisplaySize(width: Int, height: Int) {
-        write { id in try Self.request(id: id, displayWidth: width, displayHeight: height) }
+        enqueue { id in try Self.request(id: id, displayWidth: width, displayHeight: height) }
     }
 
-    private func write(_ request: @escaping @Sendable (UInt64) throws -> Data) {
+    /// Sends the request `make` builds with the next id, in order.
+    private func enqueue(_ make: @escaping @Sendable (UInt64) throws -> Data) {
         queue.async { [self] in
-            guard isOpen, let data = try? request(nextID) else { return }
+            guard isOpen, let data = try? make(nextID) else { return }
             nextID += 1
             let ok = data.withUnsafeBytes { raw -> Bool in
                 var offset = 0

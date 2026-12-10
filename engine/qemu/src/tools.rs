@@ -65,7 +65,7 @@ fn find_program(env: &str, name: &str) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os(env).map(PathBuf::from) {
         return p.is_file().then_some(p);
     }
-    if let Some(p) = bundled(name).filter(|p| p.is_file()) {
+    if let Some(p) = bundled(name) {
         return Some(p);
     }
     let path_dirs = std::env::var_os("PATH")
@@ -78,15 +78,31 @@ fn find_program(env: &str, name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// `<exe dir>/../Resources/qemu/bin/<name>` inside a .app bundle.
-fn bundled(name: &str) -> Option<PathBuf> {
+/// A program Perpendiculars brings itself (QEMU, swtpm, Samba, built by
+/// `tools/bundle/bundle-macos-tools.py`).
+pub fn bundled(name: &str) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    Some(
-        exe.parent()?
-            .parent()?
-            .join("Resources/qemu/bin")
-            .join(name),
-    )
+    bundled_tool_dirs(&exe)
+        .into_iter()
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+}
+
+/// Where the bundled programs may be, for a program at `exe`: the app's
+/// `Contents/Resources/qemu/bin`, or `qemu/bin` beside it (the preview
+/// download).
+pub fn bundled_tool_dirs(exe: &Path) -> Vec<PathBuf> {
+    let Some(dir) = exe.parent() else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    if dir.file_name() == Some(std::ffi::OsStr::new("MacOS"))
+        && let Some(contents) = dir.parent()
+    {
+        dirs.push(contents.join("Resources/qemu/bin"));
+    }
+    dirs.push(dir.join("qemu/bin"));
+    dirs
 }
 
 /// Perpendiculars' own firmware build: code, and variables with Microsoft's
@@ -211,6 +227,23 @@ mod tests {
         assert_eq!(
             own_firmware_dirs(Path::new("/Users/ada/preview/perpctl")),
             [PathBuf::from("/Users/ada/preview/firmware")]
+        );
+    }
+
+    #[test]
+    fn looks_for_bundled_programs_in_the_app_and_beside_perpctl() {
+        assert_eq!(
+            bundled_tool_dirs(Path::new(
+                "/Applications/Perpendiculars.app/Contents/MacOS/perp-engine"
+            )),
+            [
+                PathBuf::from("/Applications/Perpendiculars.app/Contents/Resources/qemu/bin"),
+                PathBuf::from("/Applications/Perpendiculars.app/Contents/MacOS/qemu/bin"),
+            ]
+        );
+        assert_eq!(
+            bundled_tool_dirs(Path::new("/Users/ada/preview/perpctl")),
+            [PathBuf::from("/Users/ada/preview/qemu/bin")]
         );
     }
 

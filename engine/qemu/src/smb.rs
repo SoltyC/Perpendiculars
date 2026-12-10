@@ -37,14 +37,17 @@ pub struct SmbTools {
 
 impl SmbTools {
     /// Finds Samba: `$PERP_SMBD` (with `pdbedit` beside it or in the
-    /// matching `bin`), then Homebrew and system locations.
+    /// matching `bin`), the copy Perpendiculars brings, then Homebrew and
+    /// system locations.
     pub fn discover() -> Option<Self> {
         let smbd = match std::env::var_os("PERP_SMBD") {
             Some(p) => Some(PathBuf::from(p)).filter(|p| p.is_file())?,
-            None => SMBD_CANDIDATES
-                .iter()
-                .map(PathBuf::from)
-                .find(|p| p.is_file())?,
+            None => crate::tools::bundled("smbd").or_else(|| {
+                SMBD_CANDIDATES
+                    .iter()
+                    .map(PathBuf::from)
+                    .find(|p| p.is_file())
+            })?,
         };
         let pdbedit = pdbedit_candidates(&smbd)
             .into_iter()
@@ -330,8 +333,11 @@ mod tests {
             eprintln!("skipping: Samba (smbd, pdbedit) not found");
             return;
         };
-        let smbclient = ["/usr/bin/smbclient", "/opt/homebrew/bin/smbclient"]
+        let smbclient = std::env::var("PERP_SMBCLIENT").ok();
+        let smbclient = smbclient
+            .as_deref()
             .into_iter()
+            .chain(["/usr/bin/smbclient", "/opt/homebrew/bin/smbclient"])
             .find(|p| Path::new(p).is_file());
         let Some(smbclient) = smbclient else {
             eprintln!("skipping: smbclient not found");

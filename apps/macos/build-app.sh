@@ -3,11 +3,14 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Builds Perpendiculars.app: the Swift app with perpctl and perp-engine
-# inside, and the Windows guest tools and Secure Boot firmware when given.
+# inside, and the Windows guest tools, Secure Boot firmware, QEMU, swtpm and
+# Samba when given.
 #
-#   apps/macos/build-app.sh [--guest-tools DIR] [--firmware DIR] [--out DIR] [--skip-cargo]
+#   apps/macos/build-app.sh [--guest-tools DIR] [--firmware DIR] [--tools DIR]
+#                           [--out DIR] [--skip-cargo]
 #
-# --firmware takes the output of tools/firmware/build-edk2.sh.
+# --firmware takes the output of tools/firmware/build-edk2.sh, --tools that
+# of tools/bundle/bundle-macos-tools.py.
 #
 # QEMU and swtpm are not bundled yet: install them with Homebrew.
 set -euo pipefail
@@ -17,11 +20,13 @@ root="$(cd "$here/../.." && pwd)"
 out="$root/build"
 tools=""
 firmware=""
+bundled_tools=""
 cargo_build=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --guest-tools) tools="$2"; shift 2 ;;
     --firmware) firmware="$2"; shift 2 ;;
+    --tools) bundled_tools="$2"; shift 2 ;;
     --out) out="$2"; shift 2 ;;
     --skip-cargo) cargo_build=0; shift ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
@@ -52,8 +57,12 @@ if [ -n "$firmware" ]; then
   cp "$firmware/perp-aarch64-code.fd" "$firmware/perp-aarch64-vars-ms.fd" \
     "$firmware/EDK2-LICENSE.txt" "$app/Contents/Resources/firmware/"
 fi
+if [ -n "$bundled_tools" ]; then
+  # ditto keeps the signatures and QEMU's entitlements.
+  ditto "$bundled_tools" "$app/Contents/Resources/qemu"
+fi
 
 # Ad-hoc signature: enough to run on this Mac. Releases are signed with a
 # Developer ID and notarized (Stage 7).
-codesign --force --deep --sign - "$app"
+codesign --force --deep --preserve-metadata=entitlements --sign - "$app"
 echo "Built $app"

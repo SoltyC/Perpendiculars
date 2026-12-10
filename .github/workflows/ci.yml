@@ -31,6 +31,7 @@ jobs:
       - run: cargo test --workspace
       - name: Shell scripts parse
         run: for f in spikes/stage0/*.sh tools/perp-probe/build.sh tools/firmware/build-edk2.sh apps/macos/build-app.sh; do bash -n "$f"; done
+      - run: python3 -m py_compile tools/bundle/bundle-macos-tools.py
 
   firmware:
     name: UEFI firmware (Secure Boot)
@@ -82,6 +83,66 @@ jobs:
             build/firmware/perp-aarch64-vars-ms.fd
             build/firmware/EDK2-LICENSE.txt
             build/firmware/VERSION
+      # For the Secure Boot test on macOS; not shipped.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perp-firmware-test
+          path: |
+            build/firmware/perp-aarch64-vars.fd
+            build/firmware/Shell.efi
+
+  macos-tools:
+    name: macOS (bundled QEMU, swtpm, Samba)
+    needs: firmware
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install qemu swtpm samba mtools dosfstools
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p perp-qemu --no-run
+      - name: Bundle QEMU, swtpm and Samba
+        run: |
+          python3 tools/bundle/bundle-macos-tools.py build/qemu
+          python3 tools/bundle/bundle-macos-tools.py --with-smbclient build/qemu-test
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: perp-firmware*
+          merge-multiple: true
+          path: build/firmware
+      # From here on only the bundled copies exist.
+      - run: brew uninstall --ignore-dependencies qemu swtpm samba
+      - name: The bundled programs start and load nothing from Homebrew
+        run: |
+          for p in qemu-system-aarch64 swtpm smbd pdbedit; do
+            DYLD_PRINT_LIBRARIES=1 build/qemu/bin/$p --version >out.txt 2>libs.txt
+            head -n 2 out.txt
+            if grep -E '/opt/homebrew|/usr/local|Cellar' libs.txt; then exit 1; fi
+          done
+          codesign -d --entitlements - --xml build/qemu/bin/qemu-system-aarch64 | grep -q com.apple.security.hypervisor
+      - name: Boot with the TPM and Secure Boot, serve SMB (software emulation)
+        env:
+          PERP_QEMU: ${{ github.workspace }}/build/qemu-test/bin/qemu-system-aarch64
+          PERP_SWTPM: ${{ github.workspace }}/build/qemu-test/bin/swtpm
+          PERP_SMBD: ${{ github.workspace }}/build/qemu-test/bin/smbd
+          PERP_SMBCLIENT: ${{ github.workspace }}/build/qemu-test/bin/smbclient
+          PERP_FIRMWARE_CODE: ${{ github.workspace }}/build/firmware/perp-aarch64-code.fd
+          PERP_FIRMWARE_VARS: ${{ github.workspace }}/build/firmware/perp-aarch64-vars-ms.fd
+          PERP_TEST_FIRMWARE_DIR: ${{ github.workspace }}/build/firmware
+          PERP_ACCEL: tcg
+          PERP_RUN_HVF_TESTS: "1"
+        run: |
+          cargo test -p perp-qemu --test secure_boot --test boot_firmware -- --nocapture 2>&1 | tee t.log
+          cargo test -p perp-qemu --lib smb -- --nocapture 2>&1 | tee -a t.log
+          grep -q "refuses_unsigned_bootloaders_with_microsofts_keys ... ok" t.log
+          grep -q "boots_uefi_with_tpm_and_obeys_qmp ... ok" t.log
+          grep -q "serves_a_folder_like_windows_expects ... ok" t.log
+          if grep -q "skipping" t.log; then exit 1; fi
+      - run: tar -czf perp-qemu-macos.tar.gz -C build qemu
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perp-qemu-macos
+          path: perp-qemu-macos.tar.gz
 
   macos:
     name: macOS (Apple silicon build)
@@ -157,7 +218,7 @@ jobs:
 
   preview:
     name: Developer preview bundle
-    needs: [macos, windows-guest, firmware]
+    needs: [macos, windows-guest, firmware, macos-tools]
     runs-on: macos-15
     steps:
       - uses: actions/download-artifact@v4
@@ -168,6 +229,7 @@ jobs:
           cp perp-service-windows-arm64/perp-service.exe perp-service-windows-arm64/perp-agent.exe perpendiculars-preview/
           mkdir perpendiculars-preview/firmware
           cp perp-firmware/* perpendiculars-preview/firmware/
+          tar -xzf perp-qemu-macos/perp-qemu-macos.tar.gz -C perpendiculars-preview
           tar -czf perpendiculars-preview.tar.gz perpendiculars-preview
       - name: The app, with the guest tools inside
         run: |
@@ -176,7 +238,11 @@ jobs:
           cp perp-service-windows-arm64/*.exe Perpendiculars.app/Contents/Resources/GuestTools/
           mkdir -p Perpendiculars.app/Contents/Resources/firmware
           cp perp-firmware/* Perpendiculars.app/Contents/Resources/firmware/
-          codesign --force --deep --sign - Perpendiculars.app
+          tar -xzf perp-qemu-macos/perp-qemu-macos.tar.gz -C Perpendiculars.app/Contents/Resources
+          codesign --force --deep --preserve-metadata=entitlements --sign - Perpendiculars.app
+          # QEMU keeps the right to use Hypervisor.framework.
+          codesign -d --entitlements - --xml Perpendiculars.app/Contents/Resources/qemu/bin/qemu-system-aarch64 | grep -q com.apple.security.hypervisor
+          codesign --verify --deep --strict Perpendiculars.app
           ditto -c -k --keepParent Perpendiculars.app Perpendiculars.zip
       - uses: actions/upload-artifact@v4
         with:

@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+# Copyright 2026 The Perpendiculars Authors
+# SPDX-License-Identifier: Apache-2.0
+"""Makes QEMU, swtpm and Samba from Homebrew self-contained, for the app.
+
+    tools/bundle/bundle-macos-tools.py [--with-smbclient] OUT_DIR
+
+Copies the programs the engine runs and every library they load (except
+macOS's own) into OUT_DIR:
+
+    bin/qemu-system-aarch64  bin/swtpm  bin/smbd  bin/pdbedit
+    lib/*.dylib              share/qemu/ (QEMU's data, without firmware)
+    SOURCES.txt              each Homebrew package, version and licence
+
+and rewrites the library paths to point inside OUT_DIR (@rpath), then signs
+everything again (ad hoc), keeping QEMU's Hypervisor.framework entitlement.
+OUT_DIR goes to Perpendiculars.app/Contents/Resources/qemu, where the engine
+looks first. Needs macOS with Homebrew and `brew install qemu swtpm samba`.
+
+QEMU and Samba are GPL: SOURCES.txt says where their sources are.
+--with-smbclient adds Samba's client too, for testing the bundled server.
+"""
+
+import json
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+PROGRAMS = {
+    # name in bin/ : (Homebrew package, path under the prefix candidates)
+    "qemu-system-aarch64": ("qemu", ["bin/qemu-system-aarch64"]),
+    "swtpm": ("swtpm", ["bin/swtpm"]),
+    "smbd": ("samba", ["sbin/samba-dot-org-smbd", "sbin/smbd"]),
+    "pdbedit": ("samba", ["bin/pdbedit", "bin/samba-dot-org-pdbedit"]),
+}
+SYSTEM = ("/usr/lib/", "/System/")
+HYPERVISOR = {"com.apple.security.hypervisor": True}
+
+
+def run(*args, capture=True):
+    r = subprocess.run(args, capture_output=capture, text=True)
+    if r.returncode != 0:
+        sys.exit(f"failed: {' '.join(args)}\n{r.stderr}")
+    return r.stdout
+
+
+def is_macho(path):
+    with open(path, "rb") as f:
+        magic = f.read(4)
+    return magic in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xce\xfa\xed\xfe")
+
+
+def load_commands(path):
+    """(install name, dependencies, rpaths) of a Mach-O file."""
+    out = run("otool", "-l", path).splitlines()
+    ident, deps, rpaths = None, [], []
+    cmd = None
+    for line in out:
+        s = line.strip()
+        if s.startswith("cmd "):
+            cmd = s.split()[1]
+        elif s.startswith("name ") and cmd in (
+            "LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB", "LC_REEXPORT_DYLIB",
+            "LC_LAZY_LOAD_DYLIB", "LC_LOAD_UPWARD_DYLIB",
+        ):
+            deps.append(s.split()[1])
+        elif s.startswith("name ") and cmd == "LC_ID_DYLIB":
+            ident = s.split()[1]
+        elif s.startswith("path ") and cmd == "LC_RPATH":
+            rpaths.append(s.split()[1])
+    return ident, deps, rpaths
+
+
+def subst(path, loader, executable):
+    return (path.replace("@loader_path", os.path.dirname(loader))
+                .replace("@executable_path", os.path.dirname(executable)))
+
+
+def resolve(dep, loader, executable, rpaths):
+    """The file `dep` means when `loader` (from `executable`) loads it;
+    `rpaths` are already resolved, the loader's own first, then those of
+    the images that loaded it (dyld searches the whole chain)."""
+    if dep.startswith("@rpath/"):
+        rest = dep[len("@rpath/"):]
+        for r in rpaths:
+            cand = os.path.join(r, rest)
+            if os.path.exists(cand):
+                return os.path.realpath(cand)
+        return None
+    cand = subst(dep, loader, executable)
+    return os.path.realpath(cand) if os.path.exists(cand) else None
+
+
+def entitlements(path):
+    r = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", path],
+                       capture_output=True)
+    data = r.stdout.strip()
+    if r.returncode != 0 or not data:
+        return {}
+    try:
+        return plistlib.loads(data)
+    except Exception:
+        return {}
+
+
+def main():
+    args = sys.argv[1:]
+    programs = dict(PROGRAMS)
+    if "--with-smbclient" in args:
+        args.remove("--with-smbclient")
+        programs["smbclient"] = ("samba", ["bin/smbclient", "bin/samba-dot-org-smbclient"])
+    if len(args) != 1:
+        sys.exit(__doc__)
+    out = os.path.abspath(args[0])
+    prefix = run("brew", "--prefix").strip()
+    shutil.rmtree(out, ignore_errors=True)
+    for d in ("bin", "lib", "share"):
+        os.makedirs(os.path.join(out, d))
+
+    # Programs.
+    # (source real path, destination, executable, rpaths inherited from loaders)
+    todo = []
+    ents = {}
+    packages = set()
+    for name, (package, rels) in programs.items():
+        src = next((os.path.join(prefix, r) for r in rels
+                    if os.path.exists(os.path.join(prefix, r))), None)
+        if src is None:
+            sys.exit(f"{name} not found under {prefix}: brew install {package}")
+        real = os.path.realpath(src)
+        dest = os.path.join(out, "bin", name)
+        ents[dest] = entitlements(real)
+        todo.append((real, dest, real, []))
+        packages.add(package)
+    ents[os.path.join(out, "bin", "qemu-system-aarch64")].update(HYPERVISOR)
+
+    # QEMU's data (keymaps, option ROMs), without the big firmware images:
+    # Perpendiculars brings its own firmware.
+    qemu_share = os.path.join(prefix, "share", "qemu")
+    shutil.copytree(os.path.realpath(qemu_share), os.path.join(out, "share", "qemu"),
+                    ignore=shutil.ignore_patterns("edk2-*", "*.fd", "firmware"))
+
+    # QEMU's loadable modules, if this build has them (found at ../lib/qemu).
+    qemu_exe = todo[0][0]
+    modules = os.path.join(prefix, "opt", "qemu", "lib", "qemu")
+    if os.path.isdir(modules):
+        os.makedirs(os.path.join(out, "lib", "qemu"))
+        for f in sorted(os.listdir(modules)):
+            src = os.path.realpath(os.path.join(modules, f))
+            if os.path.isfile(src) and is_macho(src):
+                todo.append((src, os.path.join(out, "lib", "qemu", f), qemu_exe,
+                             [os.path.join(prefix, "lib")]))
+
+    # Walk the libraries.
+    copied = {}   # library file name -> destination
+    fixups = []   # (destination, source, [(old dep, new dep)], is_program)
+    seen_src = {}
+    while todo:
+        src, dest, exe, inherited = todo.pop()
+        if not os.path.exists(dest):
+            shutil.copy2(src, dest)
+            os.chmod(dest, 0o755)
+        ident, deps, own = load_commands(src)
+        rpaths = [subst(r, src, exe) for r in own] + inherited
+        changes = []
+        for dep in deps:
+            if dep.startswith(SYSTEM):
+                continue
+            real = resolve(dep, src, exe, rpaths)
+            if real is None:
+                sys.exit(f"{src}: cannot find {dep} (rpaths {rpaths})")
+            name = os.path.basename(dep)
+            if name in copied and seen_src[name] != real:
+                sys.exit(f"two different libraries named {name}: {seen_src[name]} and {real}")
+            if name not in copied:
+                lib_dest = os.path.join(out, "lib", name)
+                copied[name] = lib_dest
+                seen_src[name] = real
+                todo.append((real, lib_dest, exe, rpaths))
+                cellar = real.split("/Cellar/")
+                if len(cellar) == 2:
+                    packages.add(cellar[1].split("/")[0])
+            changes.append((dep, "@rpath/" + name))
+        fixups.append((dest, src, changes, dest.startswith(os.path.join(out, "bin"))))
+
+    # Rewrite and sign.
+    for dest, src, changes, is_program in fixups:
+        os.chmod(dest, 0o755)
+        ident, _, rpaths = load_commands(dest)
+        args = ["install_name_tool"]
+        if not is_program and ident:
+            args += ["-id", "@rpath/" + os.path.basename(dest)]
+        for old, new in changes:
+            args += ["-change", old, new]
+        for r in dict.fromkeys(rpaths):
+            args += ["-delete_rpath", r]
+        lib_dir = os.path.relpath(os.path.join(out, "lib"), os.path.dirname(dest))
+        if is_program:
+            args += ["-add_rpath", "@executable_path/" + lib_dir]
+        else:
+            args += ["-add_rpath", "@loader_path" + ("" if lib_dir == "." else "/" + lib_dir)]
+        run(*args, dest)
+        sign = ["codesign", "--force", "--sign", "-"]
+        e = ents.get(dest) or {}
+        if e:
+            with tempfile.NamedTemporaryFile("wb", suffix=".plist", delete=False) as f:
+                plistlib.dump(e, f)
+            sign += ["--entitlements", f.name]
+        run(*sign, dest)
+
+    # Nothing may still point into Homebrew.
+    leaks = []
+    for root, _, files in os.walk(os.path.join(out)):
+        for f in files:
+            p = os.path.join(root, f)
+            if os.path.islink(p) or not is_macho(p):
+                continue
+            ident, deps, rpaths = load_commands(p)
+            for d in deps + rpaths:
+                if prefix in d or "/Cellar/" in d or d.startswith("/usr/local/"):
+                    leaks.append(f"{p}: {d}")
+    if leaks:
+        sys.exit("still pointing into Homebrew:\n" + "\n".join(leaks))
+
+    # Where it all came from, for the licences.
+    info = json.loads(run("brew", "info", "--json=v2", "--installed"))
+    lines = ["Built from Homebrew packages; sources at the URLs below.", ""]
+    for f in sorted(info.get("formulae", []), key=lambda f: f["name"]):
+        if f["name"] not in packages:
+            continue
+        version = f["installed"][0]["version"] if f.get("installed") else "?"
+        url = f.get("urls", {}).get("stable", {}).get("url", "")
+        lines.append(f"{f['name']} {version} ({f.get('license')}) {url}")
+    with open(os.path.join(out, "SOURCES.txt"), "w") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+    size = sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(out) for f in fs)
+    print(f"{len(programs)} programs, {len(copied)} libraries, {size // (1024 * 1024)} MiB in {out}")
+    print(open(os.path.join(out, "SOURCES.txt")).read())
+
+
+if __name__ == "__main__":
+    main()

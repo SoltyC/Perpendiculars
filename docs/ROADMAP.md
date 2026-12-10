@@ -180,7 +180,9 @@ Work:
 Exit criteria:
 - Resize the window and Windows follows within a second, sharp on Retina.
 - Copy and paste in both directions; open a Mac file from Windows Explorer.
-- Clean shutdown when quitting the app; correct clock after the Mac sleeps.
+- Clean shutdown when quitting the app (built: quitting asks whether to
+  suspend, shut down or keep running, or does what Settings says);
+  correct clock after the Mac sleeps.
 - Release: **0.2 alpha**.
 
 ## Stage 3: Polish, reliability and 1.0 (6–8 weeks)

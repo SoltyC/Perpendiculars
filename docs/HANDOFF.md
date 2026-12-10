@@ -520,6 +520,13 @@ can without the M4"):
    reaches QEMU). Without Windows' balloon driver (virtio-win Balloon,
    installed at setup) nothing is given back. Not run against real
    Windows: CHECKLIST row "Memory given back under pressure".
+10. **Quitting the app puts VMs away** (`QuitHandler.swift`). With
+    Windows running, Command-Q asks: Suspend (VMs that cannot shut down),
+    Shut Down, Keep Running or Cancel, with "Do this every time"; Settings
+    > General has the same choice. It runs `perpctl suspend`/`stop` for
+    all VMs at once behind a small progress panel, and offers "Quit
+    Anyway" if one fails. Before this, quitting left VMs running with no
+    word. Compiled by CI only.
 
 Not done: the firmware bisect round 2 result. The owner ran it on the M4
 (11 December) but the output wasn't in the repository or any doc this

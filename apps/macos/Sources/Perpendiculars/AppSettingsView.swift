@@ -7,15 +7,27 @@ import SwiftUI
 enum AppSettings {
     static let macShortcuts = "macShortcuts"
     static let retina = "retinaResolution"
+    /// A `QuitChoice`.
+    static let onQuit = "onQuit"
 }
 
 /// Perpendiculars › Settings… (Command-comma): preferences for every VM.
 struct AppSettingsView: View {
     @AppStorage(AppSettings.macShortcuts) private var macShortcuts = true
     @AppStorage(AppSettings.retina) private var retina = true
+    @AppStorage(AppSettings.onQuit) private var onQuit = QuitChoice.ask.rawValue
 
     var body: some View {
         Form {
+            Section("General") {
+                Picker("When you quit with Windows running", selection: $onQuit) {
+                    ForEach(QuitChoice.allCases) { Text($0.label).tag($0.rawValue) }
+                }
+                Text("Suspended VMs carry on where they left off when you start them; those that cannot be suspended shut down. Kept running, Windows goes on without the app, which shows it again when it opens.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Section("Display") {
                 Toggle("Full Retina resolution", isOn: $retina)
                 Text(retina

@@ -5,7 +5,8 @@ import SwiftUI
 
 @main
 struct PerpendicularsApp: App {
-    @StateObject private var library = Library()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @StateObject private var library = Library.shared
 
     var body: some Scene {
         WindowGroup("Perpendiculars", id: "main") {

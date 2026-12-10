@@ -8,6 +8,9 @@ import SwiftUI
 /// The app's view of the VMs, kept fresh by asking perpctl every two seconds.
 @MainActor
 final class Library: ObservableObject {
+    /// The one the app shows; the quit handler puts its VMs away.
+    static let shared = Library()
+
     @Published private(set) var vms: [VMSummary] = []
     @Published var lastError: String?
     /// VMs with an action under way.
@@ -87,6 +90,37 @@ final class Library: ObservableObject {
             }
             await refresh()
         }
+    }
+
+    /// Suspends (where it can) or shuts down each VM, all at once, and
+    /// waits. Returns what went wrong, one line per VM.
+    func putAway(_ vms: [VMSummary], suspend: Bool) async -> [String] {
+        guard let perpctl else { return [] }
+        let failures = await withTaskGroup(of: String?.self) { group in
+            for vm in vms {
+                group.addTask {
+                    do {
+                        // Windows only hears the power button while it runs.
+                        if vm.isPaused { _ = try await perpctl.run(["resume", vm.name]) }
+                        if suspend && vm.suspendable {
+                            _ = try await perpctl.run(["suspend", vm.name])
+                        } else {
+                            _ = try await perpctl.run(["stop", vm.name])
+                        }
+                        return nil
+                    } catch {
+                        return "\(vm.name): \(error.localizedDescription)"
+                    }
+                }
+            }
+            var failures: [String] = []
+            for await failure in group {
+                if let failure { failures.append(failure) }
+            }
+            return failures
+        }
+        await refresh()
+        return failures.sorted()
     }
 
     func start(_ vm: VMSummary) { perform(vm.name, ["start", vm.name]) }

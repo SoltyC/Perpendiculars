@@ -79,7 +79,8 @@ options=(
     -p ShellPkg/ShellPkg.dsc -m ShellPkg/Application/Shell/Shell.inf
 )
 
-fv="$work/edk2/Build/ArmVirtQemu-AArch64/RELEASE_GCC/FV"
+# Build/ArmVirtQemu-AArch64 in newer releases, -AARCH64 in older ones.
+fv="$(ls -d "$work/edk2/Build"/ArmVirtQemu-*/RELEASE_GCC/FV | head -n 1)"
 shell_efi="$work/edk2/Build/Shell/RELEASE_GCC/AARCH64/Shell_7C04A583-9E3E-4f1c-AD65-E05268D0B4D1.efi"
 
 # QEMU's virt machine wants both flash devices to be exactly 64 MiB.

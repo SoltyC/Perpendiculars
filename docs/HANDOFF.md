@@ -31,7 +31,8 @@ run on real Apple hardware yet. Everything so far is verified on Linux
   bypassed. To find the release that broke it: Actions > Firmware bisect
   builds every EDK2 release from 202408 to 202608 with our options; on the
   M4, `tools/firmware/bisect-hvf.sh <its firmware-bisect download>` boots
-  each one and prints which hang. Between those releases the timer driver
+  each one and prints which hang (step by step:
+  `spikes/stage0/FIRMWARE-BISECT.md`). Between those releases the timer driver
   only gained GICv5 interrupt numbers (ruled out on the M4) and the GIC
   driver was rewritten (about 30 commits, e.g. "Use EOImode 0x0 on
   GICv3"), so the GIC driver is the first suspect.

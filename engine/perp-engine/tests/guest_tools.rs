@@ -26,6 +26,7 @@ impl Guest for FakeWindows {
             os_build: "26100.2605".into(),
             hostname: "PERP-E2E".into(),
             ip_addresses: vec!["10.0.2.15".into()],
+            boot_drivers: vec!["viostor".into()],
         }
     }
     fn set_time(&self, unix_ms: i64) -> Result<(), String> {
@@ -80,6 +81,7 @@ fn engine_and_guest_tools_agree() {
     assert_eq!(s.os_name.as_deref(), Some("Windows 11 Pro"));
     assert_eq!(s.os_build.as_deref(), Some("26100.2605"));
     assert_eq!(s.ip_addresses, vec!["10.0.2.15".to_string()]);
+    assert_eq!(s.boot_drivers, vec!["viostor".to_string()]);
     for f in [feature::GUEST_INFO, feature::TIME_SYNC, feature::SHUTDOWN] {
         assert!(link.has(f), "{f} not agreed");
     }

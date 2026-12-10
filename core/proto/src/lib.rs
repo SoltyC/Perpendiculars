@@ -141,6 +141,10 @@ pub enum Message {
         os_build: String,
         hostname: String,
         ip_addresses: Vec<String>,
+        /// virtio drivers Windows loads at boot (e.g. "viostor"): what the
+        /// VM could boot from. Older tools do not send it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        boot_drivers: Vec<String>,
     },
 
     /// Host → guest: set the clock (after the Mac wakes from sleep).
@@ -462,6 +466,7 @@ mod tests {
                 os_build: "26100.2605".into(),
                 hostname: "WINDOWS-11".into(),
                 ip_addresses: vec!["10.0.2.15".into()],
+                boot_drivers: vec!["viostor".into()],
             },
             Message::TimeSync {
                 unix_ms: 1_796_000_000_000,
@@ -597,6 +602,29 @@ mod tests {
         frame.extend(header);
         d.push(&frame);
         assert!(matches!(d.next_frame(), Err(ProtoError::BadHeader(_))));
+    }
+
+    #[test]
+    fn guest_info_from_older_guest_tools() {
+        // Before boot_drivers existed.
+        let header = br#"{"type":"guest_info","os_name":"Windows 11 Pro","os_version":"24H2","os_build":"26100.2605","hostname":"OLD","ip_addresses":[]}"#;
+        let mut frame = Vec::new();
+        frame.extend((header.len() as u32).to_le_bytes());
+        frame.extend(0u32.to_le_bytes());
+        frame.extend(header);
+        let mut d = Decoder::new();
+        d.push(&frame);
+        match d.next_frame().unwrap().unwrap().message {
+            Incoming::Known(Message::GuestInfo {
+                hostname,
+                boot_drivers,
+                ..
+            }) => {
+                assert_eq!(hostname, "OLD");
+                assert!(boot_drivers.is_empty());
+            }
+            other => panic!("expected GuestInfo, got {other:?}"),
+        }
     }
 
     #[test]

@@ -329,6 +329,16 @@ fn reg_dword(key: &str, value: &str) -> Option<u32> {
     (rc == 0).then_some(out)
 }
 
+/// The driver's service is installed to start at boot (Start = 0). It exists
+/// only once Windows has installed the driver for a device: staged in the
+/// driver store alone, it would not load and the VM could not boot.
+fn boot_start(driver: &str) -> bool {
+    reg_dword(
+        &format!(r"SYSTEM\CurrentControlSet\Services\{driver}"),
+        "Start",
+    ) == Some(0)
+}
+
 fn hostname() -> String {
     let mut buf = vec![0u16; 256];
     let mut len = buf.len() as u32;
@@ -413,6 +423,11 @@ impl Guest for WindowsGuest {
             os_build,
             hostname: hostname(),
             ip_addresses: crate::primary_addresses(),
+            boot_drivers: crate::session::BOOT_DRIVERS
+                .iter()
+                .filter(|d| boot_start(d))
+                .map(|d| d.to_string())
+                .collect(),
         }
     }
 

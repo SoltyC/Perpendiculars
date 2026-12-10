@@ -225,6 +225,10 @@ pub struct GuestStatus {
     pub os_build: Option<String>,
     pub hostname: Option<String>,
     pub ip_addresses: Vec<String>,
+    /// virtio drivers Windows loads at boot ("viostor": it can boot from a
+    /// virtio disk).
+    #[serde(default)]
+    pub boot_drivers: Vec<String>,
     /// Mac folders and the drives Windows mapped them to.
     #[serde(default)]
     pub shared_folders: Vec<SharedFolderStatus>,

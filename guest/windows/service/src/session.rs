@@ -32,7 +32,13 @@ pub struct GuestInfo {
     pub os_build: String,
     pub hostname: String,
     pub ip_addresses: Vec<String>,
+    /// virtio drivers Windows loads at boot (see [`BOOT_DRIVERS`]).
+    pub boot_drivers: Vec<String>,
 }
+
+/// virtio storage drivers whose boot-start install the engine wants to
+/// know of: with one, Windows can boot from that kind of disk.
+pub const BOOT_DRIVERS: &[&str] = &["viostor"];
 
 impl GuestInfo {
     fn to_message(&self) -> Message {
@@ -42,6 +48,7 @@ impl GuestInfo {
             os_build: self.os_build.clone(),
             hostname: self.hostname.clone(),
             ip_addresses: self.ip_addresses.clone(),
+            boot_drivers: self.boot_drivers.clone(),
         }
     }
 }
@@ -453,6 +460,7 @@ mod tests {
             os_build: "26100.2605".into(),
             hostname: "PERP-TEST".into(),
             ip_addresses: vec!["10.0.2.15".into()],
+            boot_drivers: vec!["viostor".into()],
         };
         Arc::new(g)
     }

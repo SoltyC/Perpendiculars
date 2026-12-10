@@ -217,11 +217,22 @@ pub fn build(spec: &LaunchSpec<'_>) -> Vec<String> {
         "-qmp",
         &format!("unix:{},server=on,wait=off", p(&spec.runtime.qmp_socket)),
     ]);
+    // Moving to the virtio disk: an empty virtio disk, so Windows installs
+    // viostor (as a boot driver) for it. Last, so that every other device
+    // keeps its PCI slot and Windows sees no new network adapter.
+    if cfg.disk.switch_to_virtio && cfg.disk.interface == DiskInterface::Nvme {
+        push(&["-blockdev", VIRTIO_PREP_BLOCKDEV]);
+        push(&["-device", VIRTIO_PREP_DEVICE]);
+    }
     if spec.incoming {
         push(&["-incoming", "defer"]);
     }
     a
 }
+
+/// A 64 MiB disk of zeros that needs no file (QEMU's null driver).
+const VIRTIO_PREP_BLOCKDEV: &str = "null-co,node-name=virtio-prep,size=67108864,read-zeroes=on";
+const VIRTIO_PREP_DEVICE: &str = "virtio-blk-pci,drive=virtio-prep,serial=PERP-VIRTIO-PREP";
 
 #[cfg(test)]
 mod tests {
@@ -407,6 +418,34 @@ mod tests {
             values(&args, "-netdev"),
             ["user,id=net0,guestfwd=tcp:10.0.2.4:445-cmd:/run/perp/abc/smb/smbd.sh"]
         );
+    }
+
+    #[test]
+    fn switching_to_virtio_adds_an_empty_virtio_disk_last() {
+        let mut cfg = config();
+        let plain = build_for(&cfg, vec![]);
+        assert!(values(&plain, "-blockdev").is_empty());
+
+        cfg.disk.switch_to_virtio = true;
+        let args = build_for(&cfg, vec![]);
+        assert_eq!(values(&args, "-blockdev"), [VIRTIO_PREP_BLOCKDEV]);
+        // Still booting from NVMe; the extra disk comes after every other
+        // device, so none of them moves.
+        let devices = values(&args, "-device");
+        assert!(
+            devices.iter().any(|d| d.starts_with("nvme,drive=disk0")),
+            "{devices:?}"
+        );
+        assert_eq!(*devices.last().unwrap(), VIRTIO_PREP_DEVICE);
+        assert_eq!(
+            &devices[..devices.len() - 1],
+            &values(&plain, "-device")[..]
+        );
+
+        // Once switched, the boot disk is virtio and the extra one is gone.
+        cfg.disk.interface = DiskInterface::VirtioBlk;
+        let args = build_for(&cfg, vec![]);
+        assert!(values(&args, "-blockdev").is_empty());
     }
 
     #[test]

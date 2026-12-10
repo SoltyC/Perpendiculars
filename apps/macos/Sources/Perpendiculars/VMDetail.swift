@@ -293,6 +293,9 @@ struct VMDetail: View {
             row("Processors", "\(vm.cpus)")
             row("Memory", formatBytes(vm.memoryMib * 1024 * 1024))
             row("Disk", "\(formatBytes(vm.diskUsedBytes)) used of \(formatBytes(vm.diskBytes))")
+            if let progress = vm.fastDiskProgress {
+                row("Suspend", progress)
+            }
             if let uptime = vm.uptimeSecs {
                 row("Running for", Duration.seconds(Int64(uptime)).formatted(.units(allowed: [.hours, .minutes], width: .wide)))
             }

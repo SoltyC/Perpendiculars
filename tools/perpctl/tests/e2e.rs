@@ -452,6 +452,14 @@ fn create_start_control_stop_delete() {
         "firmware never ran:\n{logs}"
     );
 
+    // Moving to the virtio disk needs an installed Windows.
+    let out = env.perpctl(&["set", "Test VM", "--fast-disk"], None);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("not installed yet"),
+        "{out:?}"
+    );
+
     // After installation: settings, finish-setup, delete.
     env.ok(
         &[
@@ -483,6 +491,42 @@ fn create_start_control_stop_delete() {
     let out = env.perpctl(&["set", "Test VM", "--disk", "100G"], None);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("only grow"));
+
+    // Moving an installed Windows to the virtio disk: the next start adds
+    // an empty virtio disk for Windows to install its driver for; the disk
+    // stays NVMe until Windows reports the driver and shuts down.
+    let text = env.ok(&["set", "Test VM", "--fast-disk"], None);
+    assert!(text.contains("To move to the virtio disk"), "{text}");
+    let status = || -> serde_json::Value {
+        serde_json::from_str(&env.ok(&["status", "Test VM", "--json"], None)).unwrap()
+    };
+    let st = status();
+    assert_eq!(st["disk_interface"], "nvme");
+    assert_eq!(st["switching_to_virtio"], true);
+    assert_eq!(st["can_suspend"], false);
+    env.ok(&["start", "Test VM"], None);
+    let st = env.ok(&["status", "Test VM"], None);
+    assert!(
+        st.contains("waiting for Windows to install the virtio disk driver"),
+        "{st}"
+    );
+    let qemu_log = std::fs::read_to_string(bundle.join("logs/qemu.log")).unwrap();
+    let last_start = qemu_log.rsplit("=== ").next().unwrap();
+    assert!(
+        last_start.contains("null-co,node-name=virtio-prep")
+            && last_start.contains("serial=PERP-VIRTIO-PREP"),
+        "{last_start}"
+    );
+    env.ok(&["stop", "Test VM", "--force"], None);
+    let logs = env.ok(&["logs", "Test VM"], None);
+    assert!(logs.contains("moving to the virtio disk"), "{logs}");
+    // No guest tools said viostor was installed: nothing switched.
+    assert_eq!(status()["disk_interface"], "nvme");
+    assert_eq!(status()["switching_to_virtio"], true);
+    let text = env.ok(&["set", "Test VM", "--nvme"], None);
+    assert!(text.contains("NVMe again"), "{text}");
+    assert_eq!(status()["switching_to_virtio"], false);
+
     let host: serde_json::Value = serde_json::from_str(&env.ok(&["info", "--json"], None)).unwrap();
     assert!(host["max_cpus"].as_u64().unwrap() >= 1);
     assert_eq!(host["min_memory_mib"], 4096);

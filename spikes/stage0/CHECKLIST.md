@@ -108,6 +108,8 @@ have them; the rows marked *tools* then don't apply.)
 | *tools*: a second VM with `perpctl create … --drivers virtio-win.iso --fast-disk`: Windows Setup finds the virtio disk by itself and the install finishes unattended | | |
 | *tools*: on that VM with Notepad open and unsaved text, `perpctl suspend`, then `perpctl start`: Notepad and the text are still there; the clock is right within a few seconds (log: "synced the guest clock (resumed from the saved state)"); the clipboard and shared folders work again | | |
 | *tools*: note how long suspend and resume take and the size of `saved-state.bin` for an 8 GB VM | | |
+| *tools*: on an installed NVMe VM, `perpctl set --fast-disk`, start: within a few minutes `perpctl status` shows "driver ready" (Disk Management shows the extra empty disk); shut Windows down: the log says "the disk is virtio from the next start"; start: Windows boots normally, `perpctl status` shows `virtio`, and `perpctl suspend` works | | |
+| *tools*: if that boot fails (INACCESSIBLE_BOOT_DEVICE), `perpctl set --nvme` brings Windows back; note it | | |
 | *tools*: stopped, `perpctl set "Windows 11" --disk 160G`, start: File Explorer shows C: about 32 GB bigger (log: "extended C:") | | |
 
 If something fails, `perpctl logs "Windows 11" --lines 100` shows the

@@ -110,8 +110,20 @@ pub fn run(bundle_path: &Path) -> Result<()> {
 
     let result = run_locked(&bundle, &runtime);
     if let Ok(Outcome {
+        virtio_ready: true, ..
+    }) = result
+    {
+        match bundle.finish_virtio_switch() {
+            Ok(()) => log(
+                "the disk is virtio from the next start: the VM can be suspended (if Windows does not start, perpctl set --nvme switches back)",
+            ),
+            Err(e) => log(format!("could not switch the disk to virtio: {e}")),
+        }
+    }
+    if let Ok(Outcome {
         windows_installed: true,
         suspended: false,
+        ..
     }) = result
     {
         // Still holding the run lock, so nothing can start the VM meanwhile.
@@ -248,17 +260,27 @@ struct Outcome {
     windows_installed: bool,
     /// Saved to the bundle: the next start resumes it.
     suspended: bool,
+    /// Moving to the virtio disk, Windows had viostor as a boot driver and
+    /// shut itself down: it can boot from virtio now.
+    virtio_ready: bool,
 }
+
+/// The boot driver Windows needs to start from a virtio disk.
+const VIRTIO_BOOT_DRIVER: &str = "viostor";
 
 /// How long saving or loading a VM's state may take (memory goes to disk
 /// at a few GB/s on a Mac's SSD).
 const SAVE_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// How long the guest tools may run without reporting viostor, while moving
+/// to the virtio disk, before the log says why it may not come.
+const VIOSTOR_HINT_AFTER: Duration = Duration::from_secs(300);
+
 /// Why a VM cannot be suspended, if it cannot.
 fn cannot_suspend(bundle: &VmBundle) -> Option<String> {
     match bundle.config().disk.interface {
         perp_vm::config::DiskInterface::Nvme => Some(
-            "its disk is NVMe, which QEMU cannot save; VMs created with --fast-disk can be suspended"
+            "its disk is NVMe, which QEMU cannot save; move it to the virtio disk with perpctl set --fast-disk"
                 .into(),
         ),
         perp_vm::config::DiskInterface::VirtioBlk => None,
@@ -414,6 +436,19 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
     let mut shutdown_deadline: Option<Instant> = None;
     let mut clock_check = (Instant::now(), SystemTime::now());
     let mut windows_installed = false;
+    let switching_to_virtio = {
+        let disk = &bundle.config().disk;
+        disk.switch_to_virtio && disk.interface == perp_vm::config::DiskInterface::Nvme
+    };
+    if switching_to_virtio {
+        log(
+            "moving to the virtio disk: an extra empty virtio disk is attached so Windows installs its driver",
+        );
+    }
+    // Some(false) until the guest tools report viostor, then Some(true).
+    let mut viostor_seen = switching_to_virtio.then_some(false);
+    let mut viostor_hint_at = Instant::now() + VIOSTOR_HINT_AFTER;
+    let mut guest_powered_off = false;
 
     loop {
         match listener.accept() {
@@ -442,7 +477,13 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
                         sh.state = VmState::Running;
                         sync_guest_clock(&sh.agent, "resumed");
                     }
-                    "POWERDOWN" | "SHUTDOWN" => sh.state = VmState::Stopping,
+                    "POWERDOWN" | "SHUTDOWN" => {
+                        sh.state = VmState::Stopping;
+                        // Windows turned itself off (not QEMU quitting).
+                        if ev.name == "SHUTDOWN" && ev.data["guest"] == true {
+                            guest_powered_off = true;
+                        }
+                    }
                     // Windows closed the guest tools port (tools stopped, or
                     // Windows is restarting).
                     "VSERPORT_CHANGE"
@@ -483,6 +524,21 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
                 "guest tools connected: Windows is installed; the setup discs go when the VM stops",
             );
             lock(&shared).watching_installer_prompt = false;
+        }
+
+        if viostor_seen == Some(false) {
+            let a = agent.state();
+            if a.boot_drivers.iter().any(|d| d == VIRTIO_BOOT_DRIVER) {
+                viostor_seen = Some(true);
+                log(
+                    "Windows has the virtio disk driver: shut Windows down and the disk switches to virtio",
+                );
+            } else if a.connected && Instant::now() >= viostor_hint_at {
+                viostor_hint_at = Instant::now() + VIOSTOR_HINT_AFTER;
+                log(
+                    "still waiting for Windows to install viostor for the extra disk; it needs the virtio-win drivers (perpctl create --drivers) and guest tools that report boot drivers",
+                );
+            }
         }
 
         if let Some(until) = greet_until {
@@ -529,9 +585,16 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
     }
     let mut sh = lock(&shared);
     sh.state = VmState::Stopped;
+    let suspended = sh.suspend == Suspend::Done;
+    if viostor_seen == Some(true) && !guest_powered_off {
+        log(
+            "the disk stays NVMe until Windows shuts itself down with the virtio disk driver installed",
+        );
+    }
     Ok(Outcome {
         windows_installed,
-        suspended: sh.suspend == Suspend::Done,
+        suspended,
+        virtio_ready: viostor_seen == Some(true) && guest_powered_off && !suspended,
     })
 }
 
@@ -590,6 +653,7 @@ fn guest_status(agent: &AgentLink) -> Option<GuestStatus> {
         os_build: a.os_build,
         hostname: a.hostname,
         ip_addresses: a.ip_addresses,
+        boot_drivers: a.boot_drivers,
         shared_folders: a
             .shared_folders
             .into_iter()

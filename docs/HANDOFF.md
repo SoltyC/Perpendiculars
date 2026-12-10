@@ -207,6 +207,23 @@ run on real Apple hardware yet. Everything so far is verified on Linux
     after, checks the shell carried on), e2e `suspends_and_resumes`.
     Found on the way: swtpm's options broke on paths with commas; its state
     and log now go through a link and fd 3.
+15. NVMe → virtio for installed VMs: `perpctl set --fast-disk` (Allow
+    Suspend in the app's settings) sets `disk.switch_to_virtio`. Each start
+    then adds an empty 64 MiB virtio disk (`null-co`, no file, last on the
+    command line so nothing else moves PCI slot) so Windows installs
+    viostor for it. The guest tools report boot-start drivers
+    (`GuestInfo.boot_drivers`, `SYSTEM\CurrentControlSet\Services\viostor`
+    `Start` = 0; older engines and tools ignore the field). Once viostor is
+    reported and Windows shuts itself down (a `SHUTDOWN` event with
+    `guest: true`), the engine sets the interface to virtio
+    (`VmBundle::finish_virtio_switch`). Hibernation is off from setup, so
+    the shutdown is a full one. `set --nvme` goes back. Snapshots store
+    `disk_interface`; restoring a pre-switch one boots NVMe and restarts
+    the move. `perpctl status` and the app show where it is up to. Tests:
+    args (extra disk last, gone after the switch), snapshot, proto (old
+    GuestInfo), guest tools ↔ engine, e2e (`set` refusals, the start's QEMU
+    command line, no switch without the driver, `--nvme`). Not tested with
+    Windows: that it boots from virtio afterwards (M4 checklist).
 
 ## Next steps, in order
 
@@ -217,12 +234,8 @@ run on real Apple hardware yet. Everything so far is verified on Linux
    pointer); zero-copy (IOSurface + Metal) if copying frames costs too
    much.
 3. Display resizing (needs `viogpudo` and virtio-gpu; agent sets the mode).
-4. Suspend for NVMe VMs (every VM made so far): a way to switch an
-   installed Windows to the virtio disk (viostor is already in its driver
-   store from setup; a boot-start install needs a virtio device present
-   once, e.g. a small extra virtio disk for one boot), then
-   `perpctl set --fast-disk`. And once `--fast-disk` installs are proven on
-   the M4, make it the default.
+4. Once `--fast-disk` installs and the `set --fast-disk` switch are proven
+   on the M4, make the virtio disk the default.
 5. After the M4 tests (including `msinfo32` showing Secure Boot **On**),
    offer to mark ADR 0001 accepted.
 

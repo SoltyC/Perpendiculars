@@ -140,6 +140,12 @@ pub struct DiskConfig {
     pub size_bytes: u64,
     #[serde(default)]
     pub interface: DiskInterface,
+    /// Moving an installed Windows from NVMe to a virtio disk: each start
+    /// adds a small extra virtio disk, so Windows installs `viostor` as a
+    /// boot driver; once the guest tools report it, the engine switches
+    /// `interface` when the VM stops.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub switch_to_virtio: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -343,6 +349,7 @@ impl VmConfig {
                 file: "disk.img".to_string(),
                 size_bytes: options.disk_bytes.unwrap_or(DEFAULT_DISK_BYTES),
                 interface: DiskInterface::Nvme,
+                switch_to_virtio: false,
             },
             display: DisplayConfig {
                 mode: options.display.unwrap_or_default(),

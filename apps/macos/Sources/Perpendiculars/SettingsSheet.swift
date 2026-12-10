@@ -30,6 +30,22 @@ struct SettingsSheet: View {
     }
     private var changes: [String]? { settings.arguments(name: vm.name, from: original) }
 
+    private var fastDiskFooter: String {
+        if vm.installPending {
+            return "Available once Windows is installed."
+        }
+        if settings.fastDisk && !original.fastDisk {
+            return "Windows moves to the virtio disk, which can be suspended: on its next start it installs the driver (a small extra disk appears in Windows for that start), then the disk switches when Windows shuts down."
+        }
+        if !settings.fastDisk && original.fastDisk {
+            return "Boots from the NVMe disk again. Use this if Windows does not start from the virtio disk. The VM cannot be suspended on NVMe."
+        }
+        if let progress = vm.fastDiskProgress { return progress }
+        return settings.fastDisk
+            ? "The disk is virtio: the VM can be suspended."
+            : "The disk is NVMe, which cannot be suspended."
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             Form {
@@ -47,6 +63,16 @@ struct SettingsSheet: View {
                     Text("This Mac's share")
                 } footer: {
                     Text("Disks can grow but not shrink. Windows adds new space to C: by itself the next time it starts. The disk file only uses space for what Windows stores.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Section {
+                    Toggle("Allow Suspend", isOn: $settings.fastDisk)
+                        .disabled(vm.installPending)
+                } header: {
+                    Text("Disk")
+                } footer: {
+                    Text(fastDiskFooter)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

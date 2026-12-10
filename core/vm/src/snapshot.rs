@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bundle::{BundleError, VmBundle, io_err};
 use crate::clone::{clone_dir, clone_file};
-use crate::config::Media;
+use crate::config::{DiskInterface, Media};
 
 const SNAPSHOT_FILE: &str = "snapshot.json";
 const PARTIAL: &str = ".partial";
@@ -54,6 +54,10 @@ pub struct Snapshot {
     /// Discs attached at the time (they belong with a mid-install disk).
     #[serde(default)]
     pub media: Vec<Media>,
+    /// The disk's interface then: a disk from before a switch to virtio
+    /// cannot boot from virtio. Missing from older snapshots.
+    #[serde(default)]
+    pub disk_interface: Option<DiskInterface>,
 }
 
 pub fn validate_snapshot_name(name: &str) -> Result<(), BundleError> {
@@ -153,6 +157,7 @@ impl VmBundle {
             has_nvram: nvram.is_file(),
             install_pending: config.setup.install_pending,
             media: config.media.clone(),
+            disk_interface: Some(config.disk.interface),
         };
         let result = (|| {
             let disk = self.disk_path();
@@ -265,6 +270,15 @@ impl VmBundle {
         // The disk may have grown since the snapshot.
         config.disk.size_bytes = disk_len;
         config.setup.install_pending = snap.install_pending;
+        if let Some(interface) = snap.disk_interface {
+            // Back on NVMe after choosing virtio: the move starts over, as
+            // that disk may not have the virtio driver yet.
+            let wanted_virtio =
+                config.disk.interface == DiskInterface::VirtioBlk || config.disk.switch_to_virtio;
+            config.disk.interface = interface;
+            config.disk.switch_to_virtio =
+                wanted_virtio && interface == DiskInterface::Nvme && !snap.install_pending;
+        }
         if snap.install_pending {
             config.media = snap.media.clone();
         }
@@ -469,6 +483,37 @@ mod tests {
         b.delete_snapshot(&s2).unwrap();
         assert_eq!(b.snapshots().unwrap().len(), 2);
         assert!(!b.snapshots_dir().join(&s2.id).exists());
+    }
+
+    #[test]
+    fn a_snapshot_keeps_the_disk_interface() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut b = bundle(tmp.path());
+        b.config_mut().setup.install_pending = false;
+        b.config_mut().disk.switch_to_virtio = true;
+        let on_nvme = b.take_snapshot(None).unwrap();
+        assert_eq!(on_nvme.disk_interface, Some(DiskInterface::Nvme));
+
+        b.finish_virtio_switch().unwrap();
+        assert_eq!(b.config().disk.interface, DiskInterface::VirtioBlk);
+        assert!(!b.config().disk.switch_to_virtio);
+        let on_virtio = b.take_snapshot(None).unwrap();
+
+        // That disk may have no viostor: it must boot from NVMe again, and
+        // the switch starts over.
+        b.restore_snapshot(&on_nvme).unwrap();
+        let disk = &VmBundle::open(b.root()).unwrap().config().disk.clone();
+        assert_eq!(disk.interface, DiskInterface::Nvme);
+        assert!(disk.switch_to_virtio);
+        b.restore_snapshot(&on_virtio).unwrap();
+        assert_eq!(b.config().disk.interface, DiskInterface::VirtioBlk);
+        assert!(!b.config().disk.switch_to_virtio);
+
+        // Snapshots from before this was recorded leave the disk alone.
+        let mut old = on_nvme.clone();
+        old.disk_interface = None;
+        b.restore_snapshot(&old).unwrap();
+        assert_eq!(b.config().disk.interface, DiskInterface::VirtioBlk);
     }
 
     #[test]

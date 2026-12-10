@@ -302,6 +302,38 @@ final class PerpKitTests: XCTestCase {
         XCTAssertFalse(vms[1].isSuspended)
     }
 
+    func testMovingToTheVirtioDisk() throws {
+        let json = """
+        [{"name": "N", "state": "stopped", "can_suspend": false, "disk_interface": "nvme",
+          "switching_to_virtio": false, "bundle": "/tmp/N.perpvm", "cpus": 2,
+          "memory_mib": 4096, "disk_bytes": 1, "disk_used_bytes": 1, "install_pending": false, "discs": []},
+         {"name": "M", "state": "running", "can_suspend": false, "disk_interface": "nvme",
+          "switching_to_virtio": true, "bundle": "/tmp/M.perpvm", "cpus": 2,
+          "memory_mib": 4096, "disk_bytes": 1, "disk_used_bytes": 1, "install_pending": false, "discs": [],
+          "guest": {"connected": true, "tools": "t", "features": [], "os_name": null, "os_version": null,
+                    "os_build": null, "hostname": null, "ip_addresses": [], "boot_drivers": ["viostor"]}},
+         {"name": "V", "state": "stopped", "can_suspend": true, "disk_interface": "virtio",
+          "bundle": "/tmp/V.perpvm", "cpus": 2,
+          "memory_mib": 4096, "disk_bytes": 1, "disk_used_bytes": 1, "install_pending": false, "discs": []}]
+        """
+        let vms = try PerpJSON.decoder().decode([VMSummary].self, from: Data(json.utf8))
+        XCTAssertFalse(vms[0].wantsFastDisk)
+        XCTAssertNil(vms[0].fastDiskProgress)
+        XCTAssertTrue(vms[1].wantsFastDisk)
+        XCTAssertTrue(try XCTUnwrap(vms[1].fastDiskProgress).hasPrefix("Driver installed"))
+        XCTAssertTrue(vms[2].wantsFastDisk)
+
+        let nvme = VMSettings(vms[0])
+        var fast = nvme
+        fast.fastDisk = true
+        XCTAssertEqual(fast.arguments(name: "N", from: nvme), ["set", "N", "--fast-disk"])
+        let virtio = VMSettings(vms[2])
+        XCTAssertNil(virtio.arguments(name: "V", from: virtio))
+        var back = virtio
+        back.fastDisk = false
+        XCTAssertEqual(back.arguments(name: "V", from: virtio), ["set", "V", "--nvme"])
+    }
+
     func testReadsUsbDevices() throws {
         // As `perpctl usb list --json` prints it.
         let json = """

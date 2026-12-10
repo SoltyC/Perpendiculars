@@ -194,6 +194,16 @@ impl VmBundle {
         })
     }
 
+    /// Boots from the virtio disk from now on: called once Windows has
+    /// installed viostor as a boot driver and shut down (see
+    /// [`crate::config::DiskConfig::switch_to_virtio`]).
+    pub fn finish_virtio_switch(&mut self) -> Result<(), BundleError> {
+        self.require_not_suspended()?;
+        self.config.disk.interface = crate::config::DiskInterface::VirtioBlk;
+        self.config.disk.switch_to_virtio = false;
+        self.save()
+    }
+
     /// Makes a copy of this VM called `name` in `library`: same settings,
     /// disk, UEFI variables and TPM, but a new identity (id, SMBIOS UUID and
     /// MAC address), no snapshots and no port forwards (they would clash

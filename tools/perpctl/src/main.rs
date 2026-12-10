@@ -23,7 +23,9 @@ use perp_unattend::answer::{self, Edition, LocalAccount, Locale, ProductKey, Una
 use perp_unattend::iso::{self, WindowsIsoKind};
 use perp_unattend::media::{self, SetupMediaContents};
 use perp_unattend::timezone;
-use perp_vm::config::{DisplayMode, Media, MediaKind, PortForward, Protocol, VmOptions};
+use perp_vm::config::{
+    DiskInterface, DisplayMode, Media, MediaKind, PortForward, Protocol, VmOptions,
+};
 use perp_vm::size::{MIB, format_size, parse_size};
 use perp_vm::snapshot::format_utc;
 use perp_vm::{HostInfo, Snapshot, VmBundle, VmConfig, paths};
@@ -337,6 +339,15 @@ struct SetArgs {
     /// Stop sharing all folders (applied before --share).
     #[arg(long)]
     clear_shares: bool,
+    /// Move Windows to the virtio disk, so the VM can be suspended. On its
+    /// next start Windows installs the virtio disk driver; the disk
+    /// switches when Windows next shuts down.
+    #[arg(long, conflicts_with = "nvme")]
+    fast_disk: bool,
+    /// Boot from the NVMe disk again (if Windows does not start from the
+    /// virtio disk).
+    #[arg(long)]
+    nvme: bool,
 }
 
 fn main() {
@@ -565,7 +576,7 @@ fn create(a: CreateArgs) -> Result<()> {
     };
     let mut config = VmConfig::new_windows(&a.name, &host, &options)?;
     if a.fast_disk {
-        config.disk.interface = perp_vm::config::DiskInterface::VirtioBlk;
+        config.disk.interface = DiskInterface::VirtioBlk;
     }
 
     let unattend = if a.manual {
@@ -1062,10 +1073,27 @@ fn status_one(name: &str) -> Result<()> {
     println!("  memory        {}", format_size(cfg.memory_mib * MIB));
     let used = disk_usage(&bundle.disk_path());
     println!(
-        "  disk          {} ({} used)",
+        "  disk          {} ({} used), {}",
         format_size(cfg.disk.size_bytes),
-        format_size(used)
+        format_size(used),
+        interface_name(cfg.disk.interface)
     );
+    if switching_to_virtio(cfg) {
+        let ready = st
+            .as_ref()
+            .and_then(|s| s.guest.as_ref())
+            .is_some_and(|g| g.boot_drivers.iter().any(|d| d == "viostor"));
+        println!(
+            "  fast disk     {}",
+            if ready {
+                "driver ready: the disk switches to virtio when Windows shuts down"
+            } else if st.is_some() {
+                "waiting for Windows to install the virtio disk driver"
+            } else {
+                "Windows installs the virtio disk driver at the next start"
+            }
+        );
+    }
     println!("  display       {}", cfg.display.mode);
     for f in &cfg.network.port_forwards {
         println!(
@@ -1161,6 +1189,11 @@ struct VmSummary {
     state: String,
     /// Its disk is one QEMU can save (virtio), so `suspend` works.
     can_suspend: bool,
+    /// nvme or virtio
+    disk_interface: String,
+    /// Moving from NVMe to the virtio disk (`set --fast-disk`) until
+    /// Windows shuts down with the driver installed.
+    switching_to_virtio: bool,
     bundle: PathBuf,
     cpus: u32,
     memory_mib: u64,
@@ -1204,13 +1237,26 @@ impl From<&Snapshot> for SnapshotSummary {
     }
 }
 
+fn interface_name(i: DiskInterface) -> &'static str {
+    match i {
+        DiskInterface::Nvme => "nvme",
+        DiskInterface::VirtioBlk => "virtio",
+    }
+}
+
+fn switching_to_virtio(cfg: &VmConfig) -> bool {
+    cfg.disk.switch_to_virtio && cfg.disk.interface == DiskInterface::Nvme
+}
+
 fn summary(bundle: &VmBundle) -> VmSummary {
     let (state, st) = state_of(bundle);
     let cfg = bundle.config();
     VmSummary {
         name: cfg.name.clone(),
         state,
-        can_suspend: cfg.disk.interface == perp_vm::config::DiskInterface::VirtioBlk,
+        can_suspend: cfg.disk.interface == DiskInterface::VirtioBlk,
+        disk_interface: interface_name(cfg.disk.interface).into(),
+        switching_to_virtio: switching_to_virtio(cfg),
         bundle: bundle.root().to_path_buf(),
         cpus: cfg.cpu.count,
         memory_mib: cfg.memory_mib,
@@ -1452,6 +1498,18 @@ fn set(a: SetArgs) -> Result<()> {
         if a.clear_forwards {
             cfg.network.port_forwards.clear();
         }
+        if a.nvme {
+            cfg.disk.interface = DiskInterface::Nvme;
+            cfg.disk.switch_to_virtio = false;
+        }
+        if a.fast_disk && cfg.disk.interface == DiskInterface::Nvme {
+            if cfg.setup.install_pending {
+                bail!(
+                    "Windows is not installed yet: finish installing it first, or create the VM again with --fast-disk"
+                );
+            }
+            cfg.disk.switch_to_virtio = true;
+        }
         for f in &a.forwards {
             cfg.network.port_forwards.push(parse_forward(f)?);
         }
@@ -1500,6 +1558,19 @@ fn set(a: SetArgs) -> Result<()> {
         "Saved. The changes apply the next time \"{}\" starts.",
         a.name
     );
+    let disk = &bundle.config().disk;
+    if a.fast_disk && disk.interface == DiskInterface::VirtioBlk {
+        println!("The disk is already virtio: the VM can be suspended.");
+    } else if a.fast_disk {
+        println!(
+            "To move to the virtio disk: start \"{}\", wait until `perpctl status` shows \
+             the driver is ready (Windows installs it within a minute or two of starting), \
+             then shut Windows down. It boots from the virtio disk after that.",
+            a.name
+        );
+    } else if a.nvme {
+        println!("The disk is NVMe again (the VM cannot be suspended).");
+    }
     Ok(())
 }
 

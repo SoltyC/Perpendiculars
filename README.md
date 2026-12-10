@@ -132,6 +132,11 @@ its memory goes to disk and the next start carries on where it left off:
 ./target/release/perpctl suspend "Windows 11"
 ```
 
+An installed VM on the default NVMe disk can move to the virtio disk:
+`perpctl set "Windows 11" --fast-disk` (Allow Suspend in its settings).
+Windows installs the virtio disk driver on its next start, and the disk
+switches when Windows next shuts down. `--nvme` switches back.
+
 Snapshots save a stopped VM's disk, UEFI settings and TPM; on APFS they are
 instant and use space only for what changes afterwards:
 

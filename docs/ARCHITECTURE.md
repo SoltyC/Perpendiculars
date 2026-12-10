@@ -229,7 +229,7 @@ alone**, and our drivers add speed and integration afterwards.
 | Firmware | EDK2 UEFI with Secure Boot, ACPI tables | — | Our own build (`tools/firmware/build-edk2.sh`: ArmVirtQemu with Secure Boot and TPM 2.0, no built-in shell). Microsoft's OEM platform key, both Microsoft KEKs and all Microsoft db certificates, 2011 and 2023, are enrolled in the variable template. QEMU's own aarch64 firmware has no Secure Boot |
 | TPM | TPM 2.0 via swtpm (TIS interface in the QEMU engine) | inbox | State stored per VM, encrypted with a key in the Keychain |
 | Boot disk | NVMe | inbox (`stornvme`) | Lets Windows install without extra drivers |
-| Fast disk | virtio-blk | virtio-win `viostor` | Optional switch after install |
+| Fast disk | virtio-blk | virtio-win `viostor` | At create (`--fast-disk`) or switched after install (`set --fast-disk`); needed for suspend |
 | Network | virtio-net | virtio-win `NetKVM` (ARM64) | Installed from the guest tools ISO during setup |
 | USB | xHCI controller + HID keyboard + HID tablet; Mac devices passed through on request (QEMU `usb-host`, libusb) | inbox | Absolute pointer, no capture. macOS keeps devices it has a driver for |
 | Display | ramfb at boot, then virtio-gpu | inbox Basic Display, then `viogpudo` / our driver | See §6 |
@@ -267,7 +267,14 @@ any gap becomes our own driver work.
   take no space; the TPM's state goes with it), and the next start launches
   QEMU with `-incoming defer` and loads it. Only VMs with a virtio disk
   (`create --fast-disk`) can be suspended: QEMU's NVMe device cannot be
-  saved. While a state is saved the VM's hardware, disk and snapshots are
+  saved. An installed NVMe VM moves with `set --fast-disk`: its next
+  starts add an empty virtio disk (QEMU's `null-co` driver, last on the
+  command line so no other device changes PCI slot), Windows installs
+  viostor for it as a boot driver, the guest tools report that
+  (`GuestInfo.boot_drivers`: the service's `Start` is 0), and when Windows
+  then shuts itself down the engine switches the boot disk to virtio.
+  Snapshots record the disk's interface, so restoring one from before the
+  switch boots from NVMe again (and the move starts over). While a state is saved the VM's hardware, disk and snapshots are
   locked; `stop --force` discards it. The guest tools answer a Hello they
   did not ask for, so a resumed engine (which says Hello first) learns
   their features, and the engine then sets Windows' clock.

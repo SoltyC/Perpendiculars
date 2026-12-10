@@ -13,6 +13,11 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
     /// Its disk is one QEMU can save, so it can be suspended (missing from
     /// older perpctl versions).
     public let canSuspend: Bool?
+    /// "nvme" or "virtio" (missing from older perpctl versions).
+    public let diskInterface: String?
+    /// Moving from NVMe to the virtio disk: Windows installs the driver,
+    /// then the disk switches when Windows shuts down.
+    public let switchingToVirtio: Bool?
     public let bundle: String
     public let cpus: Int
     public let memoryMib: UInt64
@@ -45,6 +50,17 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
     /// cannot change until then.
     public var isSuspended: Bool { state == "suspended" }
     public var suspendable: Bool { canSuspend == true }
+    /// Boots from the virtio disk, or is moving to it.
+    public var wantsFastDisk: Bool { diskInterface == "virtio" || switchingToVirtio == true }
+    /// While moving to the virtio disk, where it is up to.
+    public var fastDiskProgress: String? {
+        guard switchingToVirtio == true else { return nil }
+        if guest?.bootDrivers?.contains("viostor") == true {
+            return "Driver installed. Shut Windows down and the disk switches to virtio; then the VM can be suspended."
+        }
+        if isRunning { return "Windows is installing the virtio disk driver." }
+        return "Windows installs the virtio disk driver the next time it starts."
+    }
     public var isRunning: Bool { state == "running" }
     public var isPaused: Bool { state == "paused" }
     /// Starting or stopping: wait.
@@ -96,6 +112,9 @@ public struct GuestStatus: Codable, Hashable, Sendable {
     public let ipAddresses: [String]
     /// The drives Windows gave the shared folders.
     public let sharedFolders: [MappedFolder]?
+    /// virtio drivers Windows loads at boot ("viostor": it can boot from
+    /// a virtio disk).
+    public let bootDrivers: [String]?
 
     public var sharesClipboard: Bool { connected && features.contains("clipboard") }
 }
@@ -297,6 +316,8 @@ public struct VMSettings: Equatable, Sendable {
     public var display: DisplayChoice
     public var forwards: [PortForward]
     public var sharedFolders: [SharedFolderSetting]
+    /// The virtio disk, which lets the VM be suspended.
+    public var fastDisk: Bool
 
     public init(_ vm: VMSummary) {
         cpus = vm.cpus
@@ -305,6 +326,7 @@ public struct VMSettings: Equatable, Sendable {
         display = vm.displayChoice
         forwards = vm.portForwards ?? []
         sharedFolders = vm.sharedFolders ?? []
+        fastDisk = vm.wantsFastDisk
     }
 
     /// Arguments for `perpctl` that change `original` into these settings,
@@ -325,6 +347,7 @@ public struct VMSettings: Equatable, Sendable {
                 args += [f.readOnly ? "--share-read-only" : "--share", f.path]
             }
         }
+        if fastDisk != original.fastDisk { args.append(fastDisk ? "--fast-disk" : "--nvme") }
         return args.isEmpty ? nil : ["set", name] + args
     }
 }

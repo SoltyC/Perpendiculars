@@ -41,6 +41,9 @@ pub struct AgentState {
     pub os_build: Option<String>,
     pub hostname: Option<String>,
     pub ip_addresses: Vec<String>,
+    /// virtio drivers Windows loads at boot ("viostor": it can boot from a
+    /// virtio disk).
+    pub boot_drivers: Vec<String>,
     /// What Windows made of the shared folders.
     pub shared_folders: Vec<MappedFolder>,
 }
@@ -311,8 +314,10 @@ impl Inner {
                 os_build,
                 hostname,
                 ip_addresses,
+                boot_drivers,
             } => {
                 let mut s = lock(&self.state);
+                s.boot_drivers = boot_drivers;
                 s.os_name = Some(os_name);
                 s.os_version = Some(os_version);
                 s.os_build = Some(os_build);
@@ -409,6 +414,7 @@ mod tests {
                     os_build: "26200.1".into(),
                     hostname: "WINDOWS-11".into(),
                     ip_addresses: vec!["10.0.2.15".into()],
+                    boot_drivers: vec!["viostor".into()],
                 },
                 &[],
             )
@@ -416,6 +422,7 @@ mod tests {
         wait_for(&link, "guest info", |s| {
             s.hostname.as_deref() == Some("WINDOWS-11")
         });
+        assert_eq!(link.state().boot_drivers, vec!["viostor".to_string()]);
 
         link.send(&Message::Shutdown {
             mode: ShutdownMode::PowerOff,

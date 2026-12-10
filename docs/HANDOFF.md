@@ -1,4 +1,4 @@
-# Handoff — 10 December 2026 (third session)
+# Handoff — 10 December 2026 (fourth session)
 
 Perpendiculars is a free, Apache-2.0 alternative to Parallels: Windows 11
 ARM64 on Apple silicon (M1–M6), seamless from macOS, needing only the user's
@@ -6,12 +6,13 @@ own Windows licence. The owner tests on an **M4 MacBook Air**. Nothing has
 run on real Apple hardware yet. Everything so far is verified on Linux
 (QEMU/TCG), in CI (macOS VM runner and Windows runner), or by compiling only.
 
-- Branch: `claude/amazing-carson-umbij2` (continues from
-  `claude/focused-archimedes-scg4h8`, which continued from
-  `claude/great-mccarthy-jum13s`). Use the branch your session names, and
-  check the others on GitHub first: the third session started on a stale
-  branch and found the newer one only by listing branches. Open no PR
-  unless asked.
+- Branch: `claude/stoic-hypatia-wz3jk2` (continues from
+  `claude/amazing-carson-umbij2` ← `claude/focused-archimedes-scg4h8` ←
+  `claude/great-mccarthy-jum13s`). Use the branch your session names, but
+  **first run `git fetch origin` and compare every `claude/*` branch**
+  (`git rev-list --count A..B` both ways): the third and fourth sessions
+  both started on a stale branch with an old handoff. Start from the
+  newest. Open no PR unless asked.
 - Commit trailers: the `Co-Authored-By` and `Claude-Session` lines your
   session gives, plus the owner as co-author on every commit (their
   request, from 10 December 2026), with their GitHub no-reply address:
@@ -421,17 +422,51 @@ Also noticed, not changed:
 - The agent pipe lets any interactive user connect, and the shared-folder
   logon goes to whichever agent is connected. Fine for one-user VMs.
 
+## Done in the fourth session
+
+Items 1 and 2 of the third session's "worth a closer look" list, plus
+what turned up on the way. Each has a test that fails without the fix.
+
+1. **Suspend no longer freezes the engine** (dbeda34). `QemuVm` has
+   `begin_save`/`poll_save`; the engine's main loop starts the save and
+   checks it once per pass, so `status` (and the app) answer throughout.
+   While saving, requests that would change the VM (resume, reset, keys,
+   input, USB) get a `busy` error; QEMU's STOP event no longer flips the
+   state to Paused mid-save; SIGTERM lets a save finish; a save QEMU never
+   finished leaves no partial file.
+2. **Suspend was throttled to 128 MiB/s** (dbeda34). A save to a file is a
+   QEMU migration, and migrations default to `max-bandwidth` 128 MiB/s.
+   Measured with 1 GiB of random guest RAM: 7.9 s capped, 0.4 s uncapped.
+   An 8 GB Windows VM would have taken over a minute to suspend on the M4.
+   `begin_save` lifts the cap (libvirt does the same for its saves).
+3. **Snapshot restore is all-or-nothing** (99db1b7). A failure part-way
+   (e.g. config.json on a full disk) used to leave the snapshot's disk with
+   the current TPM and the old config: a BitLocker prompt, or NVMe booted
+   as virtio. Now: stage copies + new config + `.restore-journal`; keep the
+   current disk/NVRAM as hard links; swap; rename the new config over
+   config.json (the commit point). Errors roll back, never deleting an
+   original that couldn't be put back. A restore cut short by a crash is
+   undone (or tidied, if committed) by `VmBundle::try_lock`, so before any
+   VM start or change.
+4. **VNC client allocated sizes from the wire** (2dc5a36): a 65535 × 65535
+   raw rectangle or pointer tried a 16 GiB allocation and aborted the
+   engine. Raw rectangles are read in bands of at most 4 MiB; pointers
+   above `MAX_CURSOR` are skipped. A deterministic damaged-stream test
+   (1500 cases) runs in CI. The rest of the parser checked out: skips
+   stream, strings are capped, the framebuffer writer clips everything.
+
+Not done: the firmware bisect round 2 result. The owner ran it on the M4
+(11 December) but the output wasn't in the repository or any doc this
+session could reach; ask for it.
+
 ## Where CI stands at handoff
 
-- 743e456 (the first five fixes and bisect round 2): Linux and Windows
-  jobs green. Its macOS jobs were cancelled by the next push, which
-  covers them.
-- 7a16ed0 (low disk, the latest code): CI was queued at handoff. Check it
-  first: `gh api "repos/SoltyC/Perpendiculars/actions/runs?head_sha=7a16ed0..."`
-  (full sha from `git log`), then each run's `/jobs`. The Swift changes
-  (Framebuffer retry, `notice` in `VMSummary` and `VMDetail`, the test)
-  have only been compiled there, so a macOS failure most likely points at
-  them.
+- 7a16ed0 (low disk): Linux, Windows, firmware and the macOS app build
+  green (so the third session's Swift changes compile); the bundled-tools
+  job was still running.
+- 2dc5a36 (the fourth session's three fixes, Rust only): pushed at
+  handoff; check its run first with
+  `gh api "repos/SoltyC/Perpendiculars/actions/runs?head_sha=<sha>"`.
 - Firmware bisect run 48652040198 (round 2 builds): 13 of 19 builds green
   and the rest running at handoff; all builds that finished passed. Its
   job names print `{{ matrix.point }} {{ matrix.ref }}` literally: in
@@ -443,8 +478,8 @@ Also noticed, not changed:
 
 ## Next steps, in order
 
-1. The firmware hang under HVF (see "Start here"): round 2 of the bisect
-   on the M4 (if it ends in a gap, build the commits in that gap the same
+1. The firmware hang under HVF (see "Start here"): get the owner's round 2
+   bisect output (run on 11 December, not yet recorded here) (if it ends in a gap, build the commits in that gap the same
    way), then fix or patch our build, then check `msinfo32` shows Secure Boot **On** and
    offer to mark ADR 0001 accepted.
 2. Open issues from the M4 report:

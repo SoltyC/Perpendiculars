@@ -26,6 +26,7 @@ use serde_json::Value;
 pub mod agent;
 mod console;
 mod display;
+mod memory;
 pub use display::fit_size;
 #[cfg(target_os = "macos")]
 pub mod pasteboard;
@@ -80,6 +81,10 @@ struct Shared {
     suspend: Suspend,
     /// Shown in the status: why the engine paused the VM by itself.
     notice: Option<String>,
+    /// The VM's memory, and what Windows has of it now (QEMU's
+    /// BALLOON_CHANGE events): less while it has given some back to macOS.
+    ram: u64,
+    balloon_actual: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -487,6 +492,8 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
         cannot_suspend: cannot_suspend(bundle),
         suspend: Suspend::No,
         notice: None,
+        ram: bundle.config().memory_mib << 20,
+        balloon_actual: None,
     }));
 
     let listener = UnixListener::bind(&runtime.engine_socket)
@@ -534,6 +541,8 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
     let mut guest_display_size: Option<(u32, u32, u32)> = None;
     let mut next_disk_check = Instant::now();
     let mut low_disk_armed = true;
+    let mut balloon = memory::enabled().then(|| memory::Balloon::new(lock(&shared).ram));
+    let mut next_memory_check = Instant::now();
 
     loop {
         match listener.accept() {
@@ -574,6 +583,7 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
                     }
                     // Windows closed the guest tools port (tools stopped, or
                     // Windows is restarting).
+                    "BALLOON_CHANGE" => sh.balloon_actual = ev.data["actual"].as_u64(),
                     "VSERPORT_CHANGE"
                         if ev.data["id"] == perp_qemu::args::AGENT_PORT_ID
                             && ev.data["open"] == false =>
@@ -695,6 +705,38 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
                         sh.notice = None;
                     }
                     LowDisk::Nothing => {}
+                }
+            }
+        }
+
+        if let Some(b) = balloon.as_mut()
+            && Instant::now() >= next_memory_check
+        {
+            next_memory_check = Instant::now() + memory::CHECK_INTERVAL;
+            let mut sh = lock(&shared);
+            if sh.state == VmState::Running
+                && !sh.suspend.busy()
+                && let Some(pressure) = memory::host_pressure()
+                && let Some(target) = b.update(pressure, Instant::now())
+            {
+                let size = perp_vm::size::format_size;
+                log(if target < sh.ram {
+                    format!(
+                        "memory: the Mac is short of memory ({}): asking Windows to keep {} of its {}",
+                        format!("{pressure:?}").to_lowercase(),
+                        size(target),
+                        size(sh.ram)
+                    )
+                } else {
+                    format!(
+                        "memory: the Mac has memory again: Windows may use all {}",
+                        size(target)
+                    )
+                });
+                match sh.vm.set_balloon_target(target) {
+                    Ok(true) => {}
+                    Ok(false) => log("memory: Windows has no balloon driver running"),
+                    Err(e) => log(format!("memory: could not set the balloon: {e}")),
                 }
             }
         }
@@ -889,6 +931,10 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
             uptime_secs: sh.started.elapsed().as_secs(),
             watching_installer_prompt: sh.watching_installer_prompt,
             notice: sh.notice.clone(),
+            memory_returned: sh
+                .balloon_actual
+                .map(|actual| sh.ram.saturating_sub(actual))
+                .filter(|&r| r > 0),
             guest: guest_status(&sh.agent),
             display: sh.display.as_ref().map(|d| d.status()),
         }),

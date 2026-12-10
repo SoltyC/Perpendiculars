@@ -250,6 +250,10 @@ pub struct Status {
     /// VM by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+    /// Memory (bytes) Windows has given back to macOS through its balloon
+    /// driver, because the Mac ran short. Absent when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_returned: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -541,6 +545,7 @@ mod tests {
                     uptime_secs: 3,
                     watching_installer_prompt: false,
                     notice: None,
+                    memory_returned: None,
                     guest: None,
                     display: None,
                 })

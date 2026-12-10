@@ -173,6 +173,7 @@ From the `perpendiculars-preview` CI download (`Perpendiculars.zip`), after
 | Keyboard and mouse work, pointer not captured | use it | |
 | TPM 2.0 present | Win+R → `tpm.msc` | |
 | Secure Boot state: **On** with the app or preview download (they bring their own firmware); `perpctl doctor` says "Secure Boot with Microsoft's keys" | Win+R → `msinfo32` → "Secure Boot State" | |
+| Memory given back under pressure: with Windows running, fill the Mac's memory (e.g. many browser tabs, or `memory_pressure -S -l warn` in Terminal) until Activity Monitor's Memory Pressure turns yellow; within half a minute `perpctl logs` says "memory: the Mac is short of memory", and `perpctl status` (and the app) say how much Windows gave back; once pressure is green for a minute it is taken back. Task Manager in Windows shows less memory meanwhile | Activity Monitor; `perpctl status` | |
 | Sound plays (HD Audio inbox driver) | play a video / test sound | |
 | Microphone (HD Audio input), with the app or preview download (their QEMU records; `perpctl doctor` says "Microphone: Windows records…"; Homebrew's QEMU only plays and `qemu.log` says "no microphone"): macOS asks for the microphone the first time Windows records, the level meter moves when you speak, and the Mac's orange dot shows only while recording. A VM suspended by an older build gets its microphone after the next Windows restart | Sound settings → Input → Test your microphone; Voice Recorder | |
 | Network after installing NetKVM from the virtio-win disc | Device Manager → update driver | |

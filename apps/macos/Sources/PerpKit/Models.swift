@@ -48,6 +48,9 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
     /// While running: something to tell the user, such as why the engine
     /// paused the VM (the Mac's disk is nearly full).
     public let notice: String?
+    /// While running: memory (bytes) Windows has given back to the Mac
+    /// because the Mac ran short (missing when none).
+    public let memoryReturned: UInt64?
 
     public var snapshotList: [SnapshotSummary] { snapshots ?? [] }
     /// Not running: shut down, or suspended.

@@ -204,6 +204,12 @@ struct VMDetail: View {
                     Label(notice, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                 }
+                if let returned = vm.memoryReturned, vm.isRunning {
+                    Label("Windows gave \(ByteCountFormatter.string(fromByteCount: Int64(returned), countStyle: .memory)) of memory back to the Mac, which was running short. It gets it back when the Mac has memory again.",
+                          systemImage: "memorychip")
+                        .foregroundStyle(.secondary)
+                        .font(.callout)
+                }
             }
             Spacer()
             if library.busy.contains(vm.name) || vm.isChanging {

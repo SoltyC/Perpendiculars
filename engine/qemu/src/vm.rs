@@ -226,6 +226,27 @@ impl QemuVm {
         Ok(())
     }
 
+    /// The memory Windows has now: all of it, less what its balloon driver
+    /// has given back. `None` while Windows has no balloon driver running.
+    pub fn balloon_actual(&mut self) -> Result<Option<u64>, VmError> {
+        match self.qmp.execute("query-balloon", None) {
+            Ok(r) => Ok(r["actual"].as_u64()),
+            Err(QmpError::Command { class, .. }) if class == "DeviceNotActive" => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Asks Windows' balloon driver to give memory back until Windows has
+    /// `bytes` (or to take it back, up to all of it). The driver gets there
+    /// gradually. `false` while Windows has no balloon driver running.
+    pub fn set_balloon_target(&mut self, bytes: u64) -> Result<bool, VmError> {
+        match self.qmp.execute("balloon", Some(json!({ "value": bytes }))) {
+            Ok(_) => Ok(true),
+            Err(QmpError::Command { class, .. }) if class == "DeviceNotActive" => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     /// Presses the virtual power button: Windows shuts down cleanly.
     pub fn power_button(&mut self) -> Result<(), VmError> {
         self.qmp.execute("system_powerdown", None)?;

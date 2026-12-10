@@ -28,6 +28,8 @@ impl Env {
             .env("PERP_ENGINE", env!("CARGO_BIN_EXE_perp-engine"))
             // An English Mac with a Swiss German keyboard.
             .env("PERP_MAC_KEYBOARD", "com.apple.keylayout.Swiss German")
+            // A Mac short of memory: the engine asks Windows for some back.
+            .env("PERP_MEMORY_PRESSURE", "critical")
             .stdin(if stdin.is_some() {
                 Stdio::piped()
             } else {
@@ -244,6 +246,23 @@ fn create_start_control_stop_delete() {
     assert!(text.contains("is running"), "{text}");
     assert!(text.contains("First boot"), "{text}");
     let logs = env.ok(&["logs", "Test VM", "--lines", "200"], None);
+
+    // The Mac is short of memory (PERP_MEMORY_PRESSURE): Windows is asked
+    // to keep 3 GiB of its 4 (QEMU takes the target before Windows has a
+    // balloon driver; nothing is given back without one).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let logs = env.ok(&["logs", "Test VM", "--lines", "300"], None);
+        if logs.contains("memory: the Mac is short of memory (critical): asking Windows to keep 3")
+        {
+            assert!(!logs.contains("could not set the balloon"), "{logs}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{logs}");
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let status = env.ok(&["status", "Test VM"], None);
+    assert!(!status.contains("given back"), "{status}");
 
     // One file with what is needed to understand a problem.
     let report = env.home.join("report.txt");

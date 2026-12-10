@@ -172,7 +172,10 @@ Work:
 - Keyboard: Mac layouts (built: Windows gets the Mac's layout at install;
   ISO keyboards' § and ` keys go by place), Cmd ↔ Ctrl mapping options
   (built: Mac shortcuts), shortcut capture toggle.
-- Memory balloon so idle Windows gives RAM back to macOS.
+- Memory balloon so idle Windows gives RAM back to macOS (built: free page
+  reporting, and when macOS reports memory pressure the engine asks
+  Windows' balloon driver for a quarter at a time, down to half (at least
+  3 GiB), and gives it back once the Mac has been calm for a minute).
 
 Exit criteria:
 - Resize the window and Windows follows within a second, sharp on Retina.

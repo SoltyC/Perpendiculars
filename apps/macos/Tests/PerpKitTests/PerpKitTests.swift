@@ -12,6 +12,7 @@ final class PerpKitTests: XCTestCase {
         "name": "Windows 11",
         "state": "running",
         "notice": "paused: only 1.5 GiB left on the Mac's disk. Free some space, then resume.",
+        "memory_returned": 2147483648,
         "bundle": "/Users/me/Library/Application Support/Perpendiculars/VMs/Windows 11.perpvm",
         "cpus": 4,
         "memory_mib": 8192,
@@ -69,6 +70,8 @@ final class PerpKitTests: XCTestCase {
         XCTAssertEqual(win.memoryMib, 8192)
         XCTAssertEqual(win.notice?.hasPrefix("paused: only 1.5 GiB"), true)
         XCTAssertNil(vms[1].notice)
+        XCTAssertEqual(win.memoryReturned, 2 << 30)
+        XCTAssertNil(vms[1].memoryReturned)
         XCTAssertTrue(win.isRunning)
         XCTAssertTrue(win.hasGuestTools)
         XCTAssertTrue(win.guest!.sharesClipboard)

@@ -1174,6 +1174,12 @@ fn status_one(name: &str) -> Result<()> {
         }
         println!("  uptime        {} s", st.uptime_secs);
         println!("  accelerator   {}", st.accelerator);
+        if let Some(r) = st.memory_returned {
+            println!(
+                "  memory        {} given back to the Mac (it was short of memory)",
+                perp_vm::size::format_size(r)
+            );
+        }
         if let Some(d) = &st.display {
             println!(
                 "  screen        {}×{}{} ({})",
@@ -1368,6 +1374,10 @@ struct VmSummary {
     /// While running: something to tell the user, such as why the engine
     /// paused the VM (the Mac's disk is nearly full).
     notice: Option<String>,
+    /// While running: memory Windows has given back to the Mac because the
+    /// Mac ran short (bytes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memory_returned: Option<u64>,
     guest: Option<perp_engine_api::GuestStatus>,
     /// While running: the Engine API's socket, for the app's input.
     engine_socket: Option<PathBuf>,
@@ -1441,6 +1451,7 @@ fn summary(bundle: &VmBundle) -> VmSummary {
         uptime_secs: st.as_ref().map(|s| s.uptime_secs),
         accelerator: st.as_ref().map(|s| s.accelerator.clone()),
         notice: st.as_ref().and_then(|s| s.notice.clone()),
+        memory_returned: st.as_ref().and_then(|s| s.memory_returned),
         engine_socket: st
             .as_ref()
             .and_then(|_| bundle.runtime_paths().ok())

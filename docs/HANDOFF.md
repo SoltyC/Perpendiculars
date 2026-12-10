@@ -499,6 +499,28 @@ Then the polish items (the owner: "finish with the polish"):
    into `hda-duplex` (same vmstate), so VMs suspended by older builds
    resume; Windows sees the microphone after its next restart.
 
+Then, with the owner unable to test for a while ("build as much as you
+can without the M4"):
+
+8. **Generic install key** (98c2445). The owner chose Microsoft's generic
+   install key for the edition when the user gives none
+   (`Edition::generic_install_key`, all eight editions; checked against
+   published lists), so build 26300's Setup no longer stops at the key
+   page. Windows stays unactivated; perpctl and the app say so.
+9. **Memory balloon** (`engine/perp-engine/src/memory.rs`). The engine
+   reads the Mac's memory pressure (`kern.memorystatus_vm_pressure_level`)
+   every 5 s; under a warning it asks Windows' balloon driver to keep a
+   quarter less (every 30 s at most), under critical pressure it goes
+   straight to the floor (half the VM's memory, at least 3 GiB), and after
+   a calm minute it gives memory back a step at a time. QEMU's
+   BALLOON_CHANGE events give what Windows has; status has
+   `memory_returned`, shown by `perpctl status` and the app's VM page.
+   `PERP_BALLOON=0` turns it off; `PERP_MEMORY_PRESSURE` simulates the
+   Mac's reading (the e2e test runs with `critical` and checks the target
+   reaches QEMU). Without Windows' balloon driver (virtio-win Balloon,
+   installed at setup) nothing is given back. Not run against real
+   Windows: CHECKLIST row "Memory given back under pressure".
+
 Not done: the firmware bisect round 2 result. The owner ran it on the M4
 (11 December) but the output wasn't in the repository or any doc this
 session could reach; ask for it.

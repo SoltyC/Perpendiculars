@@ -454,6 +454,7 @@ dependencies = [
  "perp-unattend",
  "perp-vm",
  "rpassword",
+ "serde",
  "serde_json",
  "tempfile",
 ]

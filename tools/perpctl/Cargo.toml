@@ -27,6 +27,7 @@ perp-qemu.workspace = true
 perp-unattend.workspace = true
 perp-vm.workspace = true
 rpassword.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

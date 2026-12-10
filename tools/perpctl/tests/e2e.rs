@@ -212,6 +212,16 @@ fn create_start_control_stop_delete() {
     );
     env.ok(&["resume", "Test VM"], None);
     assert!(env.ok(&["list"], None).contains("running"));
+    // Machine-readable status, as the app reads it.
+    let json: serde_json::Value =
+        serde_json::from_str(&env.ok(&["status", "Test VM", "--json"], None)).unwrap();
+    assert_eq!(json["state"], "running");
+    assert_eq!(json["cpus"], 2);
+    assert_eq!(json["install_pending"], true);
+    assert!(json["uptime_secs"].is_u64());
+    let all: serde_json::Value = serde_json::from_str(&env.ok(&["list", "--json"], None)).unwrap();
+    assert_eq!(all[0]["name"], "Test VM");
+    assert_eq!(all[0]["discs"][0], "installer");
     // A picture of the firmware's screen.
     let shot = base.join("screen.png");
     let text = env.ok(

@@ -62,9 +62,18 @@ enum Cmd {
     /// Hard-reset a running VM.
     Reset { name: String },
     /// Show the state of one VM, or all of them.
-    Status { name: Option<String> },
+    Status {
+        name: Option<String>,
+        /// Machine-readable output (for the app and scripts).
+        #[arg(long)]
+        json: bool,
+    },
     /// List VMs (same as `status` with no name).
-    List,
+    List {
+        /// Machine-readable output (for the app and scripts).
+        #[arg(long)]
+        json: bool,
+    },
     /// Change a stopped VM's settings.
     Set(SetArgs),
     /// After Windows is installed: detach the installer discs and delete the setup disc.
@@ -191,8 +200,21 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Resume { name } => simple(&name, Request::Resume, "resumed"),
         Cmd::Restart { name } => simple(&name, Request::Shutdown { reboot: true }, "is restarting"),
         Cmd::Reset { name } => simple(&name, Request::Reset, "reset"),
-        Cmd::Status { name: Some(name) } => status_one(&name),
-        Cmd::Status { name: None } | Cmd::List => list(),
+        Cmd::Status {
+            name: Some(name),
+            json: true,
+        } => print_json(&summary(&find(&name)?)),
+        Cmd::Status {
+            name: Some(name),
+            json: false,
+        } => status_one(&name),
+        Cmd::Status { name: None, json } | Cmd::List { json } => {
+            if json {
+                list_json()
+            } else {
+                list()
+            }
+        }
         Cmd::Set(args) => set(args),
         Cmd::FinishSetup { name } => finish_setup(&name),
         Cmd::Screenshot { name, output } => screenshot(&name, output),
@@ -791,6 +813,68 @@ fn list() -> Result<()> {
 }
 
 /// Bytes actually allocated (sparse files use less than their size).
+/// One VM, for `--json`.
+#[derive(serde::Serialize)]
+struct VmSummary {
+    name: String,
+    /// stopped, starting, running, paused, stopping
+    state: String,
+    bundle: PathBuf,
+    cpus: u32,
+    memory_mib: u64,
+    disk_bytes: u64,
+    disk_used_bytes: u64,
+    /// Windows is not installed yet.
+    install_pending: bool,
+    /// Discs still attached: installer, drivers, setup.
+    discs: Vec<String>,
+    uptime_secs: Option<u64>,
+    accelerator: Option<String>,
+    guest: Option<perp_engine_api::GuestStatus>,
+}
+
+fn summary(bundle: &VmBundle) -> VmSummary {
+    let (state, st) = state_of(bundle);
+    let cfg = bundle.config();
+    VmSummary {
+        name: cfg.name.clone(),
+        state,
+        bundle: bundle.root().to_path_buf(),
+        cpus: cfg.cpu.count,
+        memory_mib: cfg.memory_mib,
+        disk_bytes: cfg.disk.size_bytes,
+        disk_used_bytes: disk_usage(&bundle.disk_path()),
+        install_pending: cfg.setup.install_pending,
+        discs: cfg
+            .media
+            .iter()
+            .map(|m| {
+                serde_json::to_value(m.kind)
+                    .ok()
+                    .and_then(|v| v.as_str().map(String::from))
+                    .unwrap_or_default()
+            })
+            .collect(),
+        uptime_secs: st.as_ref().map(|s| s.uptime_secs),
+        accelerator: st.as_ref().map(|s| s.accelerator.clone()),
+        guest: st.and_then(|s| s.guest),
+    }
+}
+
+fn print_json<T: serde::Serialize>(value: &T) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(value)?);
+    Ok(())
+}
+
+fn list_json() -> Result<()> {
+    let all: Vec<VmSummary> = VmBundle::list(&paths::library_dir())
+        .into_iter()
+        .filter_map(|b| b.ok())
+        .map(|b| summary(&b))
+        .collect();
+    print_json(&all)
+}
+
 fn disk_usage(path: &Path) -> u64 {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata(path)

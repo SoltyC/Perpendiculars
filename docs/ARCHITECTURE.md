@@ -94,7 +94,7 @@ perpendiculars/
 │  ├─ qemu/               perp-qemu: QEMU command line, firmware, TPM, QMP
 │  ├─ perp-engine/        the per-VM engine process
 │  └─ native/             Rust VMM (Stage 5: vcpu, memory, devices, virtio …)
-├─ firmware/              EDK2 build, Secure Boot key enrolment, NVRAM template
+├─ tools/firmware/        EDK2 build, Secure Boot key enrolment, NVRAM template
 ├─ guest/windows/
 │  ├─ agent/              perp-agent (Rust)
 │  ├─ service/            perp-service (Rust)
@@ -220,7 +220,7 @@ alone**, and our drivers add speed and integration afterwards.
 | CPU | ARMv8 vCPUs via HVF | inbox | Count and features from the host; see §8 |
 | Interrupts | GICv3 | inbox | QEMU: emulated. Native: in-kernel `hv_gic` (macOS 15+) |
 | Timers | ARM generic timer | inbox | Virtual timer handled by HVF |
-| Firmware | EDK2 UEFI with Secure Boot, ACPI tables | — | Enrol Microsoft's 2023 Secure Boot certificates (Microsoft's 2011 certificates expire during 2026), keeping the 2011 ones for older install media |
+| Firmware | EDK2 UEFI with Secure Boot, ACPI tables | — | Our own build (`tools/firmware/build-edk2.sh`: ArmVirtQemu with Secure Boot and TPM 2.0, no built-in shell). Microsoft's OEM platform key, both Microsoft KEKs and all Microsoft db certificates, 2011 and 2023, are enrolled in the variable template. QEMU's own aarch64 firmware has no Secure Boot |
 | TPM | TPM 2.0 via swtpm (TIS interface in the QEMU engine) | inbox | State stored per VM, encrypted with a key in the Keychain |
 | Boot disk | NVMe | inbox (`stornvme`) | Lets Windows install without extra drivers |
 | Fast disk | virtio-blk | virtio-win `viostor` | Optional switch after install |

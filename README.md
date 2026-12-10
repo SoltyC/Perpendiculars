@@ -38,7 +38,8 @@ Shared folders also need Samba: `brew install samba`.
 
 **The app.** Each green CI run (the repository's **Actions** tab) offers a
 `perpendiculars-preview` download with `Perpendiculars.zip`: the app with
-`perpctl`, the engine and the Windows guest tools inside. It is not
+`perpctl`, the engine, the Windows guest tools and our own UEFI firmware
+(with Secure Boot, which QEMU's firmware lacks) inside. It is not
 notarized yet, so after unzipping, clear the download flag once:
 
 ```bash

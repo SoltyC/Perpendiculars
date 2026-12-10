@@ -143,7 +143,7 @@ From the `perpendiculars-preview` CI download (`Perpendiculars.zip`), after
 | --- | --- | --- |
 | Keyboard and mouse work, pointer not captured | use it | |
 | TPM 2.0 present | Win+R → `tpm.msc` | |
-| Secure Boot state | Win+R → `msinfo32` → "Secure Boot State" | |
+| Secure Boot state: **On** with the app or preview download (they bring their own firmware); `perpctl doctor` says "Secure Boot with Microsoft's keys" | Win+R → `msinfo32` → "Secure Boot State" | |
 | Sound plays (HD Audio inbox driver) | play a video / test sound | |
 | Microphone (HD Audio input) | Sound settings → Input | |
 | Network after installing NetKVM from the virtio-win disc | Device Manager → update driver | |

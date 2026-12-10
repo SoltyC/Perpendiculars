@@ -30,7 +30,46 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - name: Shell scripts parse
-        run: for f in spikes/stage0/*.sh tools/perp-probe/build.sh; do bash -n "$f"; done
+        run: for f in spikes/stage0/*.sh tools/perp-probe/build.sh tools/firmware/build-edk2.sh apps/macos/build-app.sh; do bash -n "$f"; done
+
+  firmware:
+    name: UEFI firmware (Secure Boot)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the cross compiler, QEMU and swtpm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu acpica-tools uuid-dev build-essential python3-venv \
+            qemu-system-arm qemu-utils swtpm swtpm-tools mtools dosfstools
+      # The firmware changes only with the build script (which pins EDK2).
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: build/firmware
+          key: firmware-${{ hashFiles('tools/firmware/build-edk2.sh') }}
+      - name: Build EDK2 and enroll Microsoft's keys
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: tools/firmware/build-edk2.sh build/firmware
+      - run: cat build/firmware/VERSION
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Secure Boot refuses unsigned bootloaders
+        env:
+          PERP_TEST_FIRMWARE_DIR: ${{ github.workspace }}/build/firmware
+        run: |
+          cargo test -p perp-qemu --test secure_boot -- --nocapture 2>&1 | tee sb-test.log
+          grep -q "refuses_unsigned_bootloaders_with_microsofts_keys ... ok" sb-test.log
+          if grep -q "skipping" sb-test.log; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perp-firmware
+          path: |
+            build/firmware/perp-aarch64-code.fd
+            build/firmware/perp-aarch64-vars-ms.fd
+            build/firmware/EDK2-LICENSE.txt
+            build/firmware/VERSION
 
   macos:
     name: macOS (Apple silicon build)
@@ -106,7 +145,7 @@ jobs:
 
   preview:
     name: Developer preview bundle
-    needs: [macos, windows-guest]
+    needs: [macos, windows-guest, firmware]
     runs-on: macos-15
     steps:
       - uses: actions/download-artifact@v4
@@ -115,12 +154,16 @@ jobs:
           mkdir perpendiculars-preview
           tar -xzf perpctl-macos-arm64/perpctl-macos-arm64.tar.gz -C perpendiculars-preview
           cp perp-service-windows-arm64/perp-service.exe perp-service-windows-arm64/perp-agent.exe perpendiculars-preview/
+          mkdir perpendiculars-preview/firmware
+          cp perp-firmware/* perpendiculars-preview/firmware/
           tar -czf perpendiculars-preview.tar.gz perpendiculars-preview
       - name: The app, with the guest tools inside
         run: |
           tar -xzf perpctl-macos-arm64/Perpendiculars-app.tar.gz
           mkdir -p Perpendiculars.app/Contents/Resources/GuestTools
           cp perp-service-windows-arm64/*.exe Perpendiculars.app/Contents/Resources/GuestTools/
+          mkdir -p Perpendiculars.app/Contents/Resources/firmware
+          cp perp-firmware/* Perpendiculars.app/Contents/Resources/firmware/
           codesign --force --deep --sign - Perpendiculars.app
           ditto -c -k --keepParent Perpendiculars.app Perpendiculars.zip
       - uses: actions/upload-artifact@v4

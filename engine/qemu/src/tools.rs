@@ -6,6 +6,12 @@
 //! Search order for each: an environment override, the Perpendiculars app
 //! bundle (once it ships them), then common install locations (Homebrew on
 //! macOS, distribution packages on Linux).
+//!
+//! Firmware comes first from Perpendiculars' own build
+//! (`tools/firmware/build-edk2.sh`): EDK2 with Secure Boot, and Microsoft's
+//! keys enrolled. It is looked for in the app (`Contents/Resources/firmware`)
+//! and in a `firmware` folder beside the programs (the preview download).
+//! QEMU's own aarch64 firmware, which Homebrew ships, has no Secure Boot.
 
 use std::path::{Path, PathBuf};
 
@@ -83,16 +89,58 @@ fn bundled(name: &str) -> Option<PathBuf> {
     )
 }
 
+/// Perpendiculars' own firmware build: code, and variables with Microsoft's
+/// Secure Boot keys enrolled.
+pub const OWN_FIRMWARE_CODE: &str = "perp-aarch64-code.fd";
+pub const OWN_FIRMWARE_VARS: &str = "perp-aarch64-vars-ms.fd";
+
+/// Where our own firmware may be, for a program at `exe`: in the app's
+/// `Contents/Resources/firmware`, or a `firmware` folder beside it.
+pub fn own_firmware_dirs(exe: &Path) -> Vec<PathBuf> {
+    let Some(dir) = exe.parent() else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    if dir.file_name() == Some(std::ffi::OsStr::new("MacOS"))
+        && let Some(contents) = dir.parent()
+    {
+        dirs.push(contents.join("Resources/firmware"));
+    }
+    dirs.push(dir.join("firmware"));
+    dirs
+}
+
+/// A variable store with Microsoft's keys, judging by its name
+/// (`AAVMF_VARS.ms.fd`, `perp-aarch64-vars-ms.fd`).
+fn has_ms_keys(vars: &Path) -> bool {
+    let name = vars
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    name.ends_with(".ms.fd") || name.ends_with("-ms.fd")
+}
+
 fn find_firmware(qemu: &Path) -> Option<Firmware> {
     if let (Some(code), Some(vars)) = (
         std::env::var_os("PERP_FIRMWARE_CODE"),
         std::env::var_os("PERP_FIRMWARE_VARS"),
     ) {
+        let vars_template = PathBuf::from(vars);
         return Some(Firmware {
             code: code.into(),
-            vars_template: vars.into(),
-            secure_boot_keys: false,
+            secure_boot_keys: has_ms_keys(&vars_template),
+            vars_template,
         });
+    }
+    let mut candidates: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        for dir in own_firmware_dirs(&exe) {
+            candidates.push((
+                dir.join(OWN_FIRMWARE_CODE),
+                dir.join(OWN_FIRMWARE_VARS),
+                true,
+            ));
+        }
     }
     // QEMU's own share directory: <prefix>/bin/qemu → <prefix>/share/qemu.
     let real_qemu = std::fs::canonicalize(qemu).unwrap_or_else(|_| qemu.to_path_buf());
@@ -101,16 +149,15 @@ fn find_firmware(qemu: &Path) -> Option<Firmware> {
             .and_then(Path::parent)
             .map(|p| p.join("share/qemu"))
     };
-    let mut candidates: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
     for share in [qemu_share(qemu), qemu_share(&real_qemu)]
         .into_iter()
         .flatten()
     {
-        candidates.push((
-            share.join("edk2-aarch64-code.fd"),
-            share.join("edk2-arm-vars.fd"),
-            false,
-        ));
+        // Newer QEMU ships an aarch64 variable store; older ones only the
+        // arm one, which has the same layout.
+        for vars in ["edk2-aarch64-vars.fd", "edk2-arm-vars.fd"] {
+            candidates.push((share.join("edk2-aarch64-code.fd"), share.join(vars), false));
+        }
     }
     candidates.extend([
         // Debian/Ubuntu: firmware with Microsoft keys enrolled, then plain.
@@ -144,4 +191,36 @@ fn find_firmware(qemu: &Path) -> Option<Firmware> {
             vars_template,
             secure_boot_keys,
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn looks_for_our_firmware_in_the_app_and_beside_perpctl() {
+        assert_eq!(
+            own_firmware_dirs(Path::new(
+                "/Applications/Perpendiculars.app/Contents/MacOS/perp-engine"
+            )),
+            [
+                PathBuf::from("/Applications/Perpendiculars.app/Contents/Resources/firmware"),
+                PathBuf::from("/Applications/Perpendiculars.app/Contents/MacOS/firmware"),
+            ]
+        );
+        assert_eq!(
+            own_firmware_dirs(Path::new("/Users/ada/preview/perpctl")),
+            [PathBuf::from("/Users/ada/preview/firmware")]
+        );
+    }
+
+    #[test]
+    fn knows_stores_with_microsoft_keys_by_name() {
+        assert!(has_ms_keys(Path::new("/usr/share/AAVMF/AAVMF_VARS.ms.fd")));
+        assert!(has_ms_keys(Path::new("/x/perp-aarch64-vars-ms.fd")));
+        assert!(!has_ms_keys(Path::new("/usr/share/AAVMF/AAVMF_VARS.fd")));
+        assert!(!has_ms_keys(Path::new(
+            "/opt/homebrew/share/qemu/edk2-arm-vars.fd"
+        )));
+    }
 }

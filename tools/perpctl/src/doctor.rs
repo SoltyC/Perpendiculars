@@ -166,7 +166,10 @@ pub fn run(guest_tools_found: bool) -> Vec<Check> {
                     "firmware",
                     "UEFI firmware",
                     Status::Ok,
-                    "with Microsoft's Secure Boot keys",
+                    format!(
+                        "Secure Boot with Microsoft's keys ({})",
+                        tools.firmware.code.display()
+                    ),
                 )
             } else {
                 check(
@@ -174,9 +177,13 @@ pub fn run(guest_tools_found: bool) -> Vec<Check> {
                     "UEFI firmware",
                     Status::Warning,
                     format!(
-                        "{}; no Secure Boot keys enrolled, so Secure Boot is off in Windows (Windows 11 installs anyway)",
+                        "{}: no Secure Boot, so it is off in Windows (Windows 11 installs anyway)",
                         tools.firmware.code.display()
                     ),
+                )
+                .fix(
+                    "use perpctl from Perpendiculars.app or the preview download, which bring \
+                     their own firmware (or build it: tools/firmware/build-edk2.sh)",
                 )
             });
             checks.push(match &tools.swtpm {

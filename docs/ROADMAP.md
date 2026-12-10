@@ -110,8 +110,10 @@ Progress (December 2026):
   build and probe; Windows build and tests of the guest tools, with a
   downloadable preview bundle.
 - [ ] First full unattended install on real hardware (M4 MacBook Air).
-- [ ] Bundled QEMU/EDK2/swtpm build, Secure Boot keys enrolled in our own
-  firmware build.
+- [x] Our own EDK2 build with Secure Boot and TPM 2.0, Microsoft's keys
+  enrolled (`tools/firmware`), built and tested in CI (an unsigned
+  bootloader is refused) and shipped in the app and preview download.
+- [ ] Bundled QEMU and swtpm (and Samba) builds in the app.
 - [x] First Mac app (`apps/macos`): VM list, live screen preview, controls,
   New VM sheet, menu-bar menu; it drives `perpctl` (`--json`).
 - [x] Snapshots (disk, UEFI variables and TPM together), clones with a new

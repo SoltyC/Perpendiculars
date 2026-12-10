@@ -57,6 +57,8 @@ enum Cmd {
     Pause { name: String },
     /// Continue a paused VM.
     Resume { name: String },
+    /// Restart Windows cleanly (needs the guest tools).
+    Restart { name: String },
     /// Hard-reset a running VM.
     Reset { name: String },
     /// Show the state of one VM, or all of them.
@@ -175,6 +177,7 @@ fn run(cli: Cli) -> Result<()> {
         } => stop(&name, force, timeout),
         Cmd::Pause { name } => simple(&name, Request::Pause, "paused"),
         Cmd::Resume { name } => simple(&name, Request::Resume, "resumed"),
+        Cmd::Restart { name } => simple(&name, Request::Shutdown { reboot: true }, "is restarting"),
         Cmd::Reset { name } => simple(&name, Request::Reset, "reset"),
         Cmd::Status { name: Some(name) } => status_one(&name),
         Cmd::Status { name: None } | Cmd::List => list(),
@@ -536,17 +539,17 @@ fn start(name: &str) -> Result<()> {
                 perp_qemu::vm::tail(&log_path, 25)
             );
         }
-        if let Ok(mut client) = EngineClient::connect(&runtime.engine_socket) {
-            if let Ok(st) = client.status() {
-                println!("\"{name}\" is {} ({})", st.state, st.accelerator);
-                if st.watching_installer_prompt {
-                    println!("First boot: Windows Setup starts by itself and needs no input.");
-                    println!(
-                        "When Windows is installed: perpctl stop \"{name}\" && perpctl finish-setup \"{name}\""
-                    );
-                }
-                return Ok(());
+        if let Ok(mut client) = EngineClient::connect(&runtime.engine_socket)
+            && let Ok(st) = client.status()
+        {
+            println!("\"{name}\" is {} ({})", st.state, st.accelerator);
+            if st.watching_installer_prompt {
+                println!("First boot: Windows Setup starts by itself and needs no input.");
+                println!(
+                    "When Windows is installed: perpctl stop \"{name}\" && perpctl finish-setup \"{name}\""
+                );
             }
+            return Ok(());
         }
         if Instant::now() >= deadline {
             bail!(
@@ -583,7 +586,7 @@ fn stop(name: &str, force: bool, timeout: u64) -> Result<()> {
     if force {
         client.call(&Request::ForceStop)?;
     } else {
-        client.call(&Request::PowerButton)?;
+        client.call(&Request::Shutdown { reboot: false })?;
         println!("Asked Windows to shut down…");
     }
     drop(client);
@@ -630,6 +633,28 @@ fn status_one(name: &str) -> Result<()> {
             "  pids          engine {}, qemu {}",
             st.engine_pid, st.hypervisor_pid
         );
+        if let Some(g) = &st.guest {
+            let tools = g.tools.as_deref().unwrap_or("guest tools");
+            let state = if g.connected {
+                "connected"
+            } else {
+                "not running"
+            };
+            println!("  guest tools   {state} ({tools})");
+            let os: Vec<&str> = [&g.os_name, &g.os_version, &g.os_build]
+                .into_iter()
+                .filter_map(|x| x.as_deref())
+                .collect();
+            if !os.is_empty() {
+                println!("  windows       {}", os.join(" "));
+            }
+            if let Some(h) = &g.hostname {
+                println!("  hostname      {h}");
+            }
+            if !g.ip_addresses.is_empty() {
+                println!("  ip            {}", g.ip_addresses.join(", "));
+            }
+        }
         if st.state == VmState::Running && st.watching_installer_prompt {
             println!("  first boot    will answer the installer's \"press any key\" prompt");
         }

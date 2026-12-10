@@ -190,6 +190,15 @@ impl Qmp {
                     return Ok(None);
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                // macOS reports a peer hanging up as a reset; it is still a hang-up.
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
+                    ) =>
+                {
+                    return Err(QmpError::Closed);
+                }
                 Err(e) => return Err(e.into()),
             }
         }

@@ -245,6 +245,7 @@ dependencies = [
  "anyhow",
  "libc",
  "perp-engine-api",
+ "perp-proto",
  "perp-qemu",
  "perp-vm",
  "serde",

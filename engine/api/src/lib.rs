@@ -46,6 +46,11 @@ pub enum Request {
     SendKey {
         qcode: String,
     },
+    /// Shuts down (or restarts) cleanly: through the guest tools when they
+    /// run, otherwise with the power button (restart needs the tools).
+    Shutdown {
+        reboot: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +95,21 @@ pub struct Status {
     /// First boot: the engine is watching for the Windows installer's
     /// "Press any key to boot from CD or DVD" prompt, to answer it.
     pub watching_installer_prompt: bool,
+    /// The guest tools, once they have connected.
+    #[serde(default)]
+    pub guest: Option<GuestStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestStatus {
+    pub connected: bool,
+    pub tools: Option<String>,
+    pub features: Vec<String>,
+    pub os_name: Option<String>,
+    pub os_version: Option<String>,
+    pub os_build: Option<String>,
+    pub hostname: Option<String>,
+    pub ip_addresses: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
@@ -293,6 +313,7 @@ mod tests {
                     accelerator: "tcg".into(),
                     uptime_secs: 3,
                     watching_installer_prompt: false,
+                    guest: None,
                 })
                 .unwrap()),
                 _ => Err(ApiError::new("unsupported", "nope")),

@@ -12,6 +12,7 @@ authors.workspace = true
 anyhow.workspace = true
 libc.workspace = true
 perp-engine-api.workspace = true
+perp-proto.workspace = true
 perp-qemu.workspace = true
 perp-vm.workspace = true
 serde.workspace = true

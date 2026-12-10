@@ -18,6 +18,8 @@ use crate::platform::Platform;
 
 /// Name of the virtio-serial port the guest agent opens.
 pub const AGENT_PORT_NAME: &str = "org.perpendiculars.agent.0";
+/// QEMU device id of that port, as reported in `VSERPORT_CHANGE` events.
+pub const AGENT_PORT_ID: &str = "agentport";
 
 /// Everything needed to build a command line, already resolved to paths.
 #[derive(Debug, Clone)]
@@ -168,7 +170,10 @@ pub fn build(spec: &LaunchSpec<'_>) -> Vec<String> {
         push(&["-netdev", &netdev]);
         push(&[
             "-device",
-            &format!("virtio-net-pci,netdev=net0,mac={}", cfg.mac_address()),
+            &format!(
+                "virtio-net-pci,netdev=net0,mac={},romfile=",
+                cfg.mac_address()
+            ),
         ]);
     }
 
@@ -183,7 +188,9 @@ pub fn build(spec: &LaunchSpec<'_>) -> Vec<String> {
     ]);
     push(&[
         "-device",
-        &format!("virtserialport,bus=vser0.0,chardev=agent0,name={AGENT_PORT_NAME}"),
+        &format!(
+            "virtserialport,bus=vser0.0,chardev=agent0,id={AGENT_PORT_ID},name={AGENT_PORT_NAME}"
+        ),
     ]);
     push(&["-device", "virtio-balloon-pci,free-page-reporting=on"]);
     push(&["-device", "virtio-rng-pci"]);
@@ -277,11 +284,11 @@ mod tests {
                 .any(|d| d.starts_with("nvme,drive=disk0,") && d.ends_with("bootindex=0"))
         );
         assert!(devices.iter().any(|d| d.contains(AGENT_PORT_NAME)));
-        assert!(
-            devices
-                .iter()
-                .any(|d| *d == format!("virtio-net-pci,netdev=net0,mac={}", cfg.mac_address()))
-        );
+        assert!(devices.iter().any(|d| *d
+            == format!(
+                "virtio-net-pci,netdev=net0,mac={},romfile=",
+                cfg.mac_address()
+            )));
         assert!(values(&args, "-uuid") == [cfg.id.to_string()]);
         assert!(values(&args, "-qmp")[0].starts_with("unix:/tmp/perp/abc/qmp.sock,"));
         assert!(args.contains(&"-nodefaults".to_string()));

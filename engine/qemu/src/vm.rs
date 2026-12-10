@@ -288,7 +288,21 @@ fn connect_qmp(qemu: &mut Child, socket: &Path, log: &Path) -> Result<Qmp, VmErr
             });
         }
         if socket.exists() {
-            return Ok(Qmp::connect(socket, Duration::from_secs(5))?);
+            return match Qmp::connect(socket, Duration::from_secs(5)) {
+                Ok(q) => Ok(q),
+                Err(e) => {
+                    // QEMU creates the socket early and may still fail to
+                    // start; if it exited, its own error message is the useful one.
+                    std::thread::sleep(Duration::from_millis(300));
+                    match qemu.try_wait() {
+                        Ok(Some(status)) => Err(VmError::QemuFailed {
+                            status: status.to_string(),
+                            log: tail(log, 40),
+                        }),
+                        _ => Err(e.into()),
+                    }
+                }
+            };
         }
         if Instant::now() >= deadline {
             return Err(VmError::Qmp(QmpError::Timeout));

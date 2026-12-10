@@ -184,11 +184,11 @@ fn make_tree_writable(dir: &Path) {
         };
         let mode = meta.permissions().mode() | 0o200 | if meta.is_dir() { 0o700 } else { 0 };
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode));
-        if meta.is_dir() {
-            if let Ok(entries) = std::fs::read_dir(dir) {
-                for e in entries.flatten() {
-                    make_tree_writable(&e.path());
-                }
+        if meta.is_dir()
+            && let Ok(entries) = std::fs::read_dir(dir)
+        {
+            for e in entries.flatten() {
+                make_tree_writable(&e.path());
             }
         }
     }

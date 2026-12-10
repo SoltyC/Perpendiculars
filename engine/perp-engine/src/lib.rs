@@ -4,9 +4,9 @@
 //! The engine process: one per running VM (docs/ARCHITECTURE.md §4).
 //!
 //! It holds the VM bundle's run lock, starts the hypervisor (QEMU for now),
-//! serves the Engine API on a Unix socket, and exits when the VM stops.
-//! Running each VM in its own process means a crashing VM cannot take the
-//! app or other VMs with it.
+//! serves the Engine API on a Unix socket, keeps the link to the guest tools,
+//! and exits when the VM stops. Running each VM in its own process means a
+//! crashing VM cannot take the app or other VMs with it.
 
 use std::os::unix::net::UnixListener;
 use std::path::Path;
@@ -16,14 +16,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use perp_engine_api::{
-    API_VERSION, ApiError, HelloResult, Request, Status, VmState, serve_connection,
+    API_VERSION, ApiError, GuestStatus, HelloResult, Request, Status, VmState, serve_connection,
 };
+use perp_proto::{Message, ShutdownMode, feature};
 use perp_qemu::{Platform, QemuTools, QemuVm};
 use perp_vm::VmBundle;
-
-mod console;
-use console::ConsoleWatcher;
 use serde_json::Value;
+
+mod agent;
+mod console;
+use agent::AgentLink;
+use console::ConsoleWatcher;
 
 /// On the first boot, how long the engine watches the console for the
 /// Windows installer's "Press any key to boot from CD or DVD" prompt.
@@ -33,6 +36,9 @@ const INSTALLER_PROMPT_WINDOW: Duration = Duration::from_secs(180);
 const PROMPT_PRESSES: u32 = 3;
 /// After SIGTERM/SIGINT, how long Windows gets to shut down cleanly.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(90);
+/// A wall-clock jump this large between two loop iterations means the Mac
+/// slept; the guest's clock is then corrected.
+const CLOCK_JUMP: Duration = Duration::from_secs(5);
 
 static SIGNALLED: AtomicBool = AtomicBool::new(false);
 
@@ -47,6 +53,7 @@ struct Shared {
     accelerator: String,
     started: Instant,
     watching_installer_prompt: bool,
+    agent: Arc<AgentLink>,
 }
 
 fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
@@ -59,6 +66,10 @@ pub fn log(msg: impl AsRef<str>) {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     eprintln!("[{secs}] {}", msg.as_ref());
+}
+
+fn log_string(msg: String) {
+    log(msg);
 }
 
 /// Runs the VM in `bundle_path` until it stops.
@@ -99,6 +110,7 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<()> 
     log(format!("QEMU running, pid {}", vm.pid()));
 
     let install_pending = bundle.config().setup.install_pending;
+    let agent = Arc::new(AgentLink::start(runtime.agent_socket.clone(), log_string));
     let shared = Arc::new(Mutex::new(Shared {
         vm,
         state: VmState::Running,
@@ -106,6 +118,7 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<()> 
         accelerator: format!("{}", platform.accelerator),
         started: Instant::now(),
         watching_installer_prompt: install_pending,
+        agent: Arc::clone(&agent),
     }));
 
     let listener = UnixListener::bind(&runtime.engine_socket)
@@ -124,6 +137,7 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<()> 
     let mut presses_left = 0u32;
     let mut next_press = Instant::now();
     let mut shutdown_deadline: Option<Instant> = None;
+    let mut clock_check = (Instant::now(), SystemTime::now());
 
     loop {
         match listener.accept() {
@@ -148,8 +162,19 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<()> 
                 log(format!("event {} {}", ev.name, ev.data));
                 match ev.name.as_str() {
                     "STOP" => sh.state = VmState::Paused,
-                    "RESUME" => sh.state = VmState::Running,
+                    "RESUME" => {
+                        sh.state = VmState::Running;
+                        sync_guest_clock(&sh.agent, "resumed");
+                    }
                     "POWERDOWN" | "SHUTDOWN" => sh.state = VmState::Stopping,
+                    // Windows closed the guest tools port (tools stopped, or
+                    // Windows is restarting).
+                    "VSERPORT_CHANGE"
+                        if ev.data["id"] == perp_qemu::args::AGENT_PORT_ID
+                            && ev.data["open"] == false =>
+                    {
+                        sh.agent.guest_port_closed();
+                    }
                     _ => {}
                 }
             }
@@ -172,11 +197,21 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<()> 
             }
         }
 
+        let (then_mono, then_wall) = clock_check;
+        if let Ok(wall) = SystemTime::now().duration_since(then_wall)
+            && wall.saturating_sub(then_mono.elapsed()) > CLOCK_JUMP
+        {
+            sync_guest_clock(&agent, "the Mac woke from sleep");
+        }
+        clock_check = (Instant::now(), SystemTime::now());
+
         if SIGNALLED.load(Ordering::SeqCst) && shutdown_deadline.is_none() {
-            log("asked to stop: pressing the power button");
+            log("asked to stop: shutting Windows down");
             let mut sh = lock(&shared);
             sh.state = VmState::Stopping;
-            let _ = sh.vm.power_button();
+            if let Err(e) = clean_shutdown(&mut sh, false) {
+                log(format!("clean shutdown failed: {e}"));
+            }
             shutdown_deadline = Some(Instant::now() + SHUTDOWN_GRACE);
         }
         if shutdown_deadline.is_some_and(|d| Instant::now() >= d) {
@@ -186,8 +221,67 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<()> 
 
         std::thread::sleep(Duration::from_millis(50));
     }
+    agent.stop();
     lock(&shared).state = VmState::Stopped;
     Ok(())
+}
+
+/// Sets the guest's clock from the Mac's, when the guest tools can.
+fn sync_guest_clock(agent: &AgentLink, why: &str) {
+    if !agent.has(feature::TIME_SYNC) {
+        return;
+    }
+    let unix_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    if agent.send(&Message::TimeSync { unix_ms }).is_ok() {
+        log(format!("synced the guest clock ({why})"));
+    }
+}
+
+/// Clean shutdown or restart: through the guest tools when they run,
+/// otherwise the power button (which cannot restart).
+fn clean_shutdown(sh: &mut Shared, reboot: bool) -> Result<(), ApiError> {
+    if sh.agent.has(feature::SHUTDOWN) {
+        let mode = if reboot {
+            ShutdownMode::Reboot
+        } else {
+            ShutdownMode::PowerOff
+        };
+        return sh
+            .agent
+            .send(&Message::Shutdown { mode })
+            .map_err(|e| ApiError::new("guest", e));
+    }
+    if reboot {
+        return Err(ApiError::new(
+            "needs_guest_tools",
+            "restarting cleanly needs the guest tools; use reset for a hard restart",
+        ));
+    }
+    if sh.state == VmState::Paused {
+        sh.vm
+            .resume()
+            .map_err(|e| ApiError::new("engine", e.to_string()))?;
+    }
+    sh.vm
+        .power_button()
+        .map_err(|e| ApiError::new("engine", e.to_string()))
+}
+
+fn guest_status(agent: &AgentLink) -> Option<GuestStatus> {
+    let a = agent.state();
+    (a.connected || a.software.is_some()).then_some(GuestStatus {
+        connected: a.connected,
+        tools: a.software,
+        features: a.features,
+        os_name: a.os_name,
+        os_version: a.os_version,
+        os_build: a.os_build,
+        hostname: a.hostname,
+        ip_addresses: a.ip_addresses,
+    })
 }
 
 fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
@@ -207,6 +301,7 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
             accelerator: sh.accelerator.clone(),
             uptime_secs: sh.started.elapsed().as_secs(),
             watching_installer_prompt: sh.watching_installer_prompt,
+            guest: guest_status(&sh.agent),
         }),
         Request::Pause => {
             sh.vm.pause().map_err(err)?;
@@ -224,6 +319,13 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
             }
             sh.vm.power_button().map_err(err)?;
             sh.state = VmState::Stopping;
+            Ok(Value::Null)
+        }
+        Request::Shutdown { reboot } => {
+            clean_shutdown(&mut sh, reboot)?;
+            if !reboot {
+                sh.state = VmState::Stopping;
+            }
             Ok(Value::Null)
         }
         Request::Reset => {

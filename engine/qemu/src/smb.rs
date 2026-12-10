@@ -341,10 +341,28 @@ pub fn prepare(tools: &SmbTools, dir: &Path, shares: &[Share]) -> io::Result<Smb
         .create(dir)?;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
 
+    // Samba expands %-variables in `path` and a line break would end it, so
+    // the config names a link per share (names are validated: letters,
+    // digits, spaces, '-', '_'), never the Mac's folder itself. Samba
+    // resolves the link when Windows connects.
+    let links = dir.join("shares");
+    fs::create_dir(&links)?;
+    let linked: Vec<Share> = shares
+        .iter()
+        .map(|s| {
+            let link = links.join(&s.name);
+            std::os::unix::fs::symlink(&s.path, &link)?;
+            Ok(Share {
+                path: link,
+                ..s.clone()
+            })
+        })
+        .collect::<io::Result<_>>()?;
+
     let conf_path = dir.join("smb.conf");
     fs::write(
         &conf_path,
-        smb_conf(dir, &user, shares, tools.rpc.is_some()),
+        smb_conf(dir, &user, &linked, tools.rpc.is_some()),
     )?;
 
     let password = random_password();
@@ -496,7 +514,10 @@ mod tests {
             return;
         };
         let tmp = tempfile::tempdir().unwrap();
-        let shares = shares(tmp.path());
+        let mut shares = shares(tmp.path());
+        // Samba expands %-variables in `path`, so the config must not hold
+        // the Mac's folder names (%D is the domain).
+        shares[0].path = tmp.path().join("Q3 100%D plan");
         for s in &shares {
             fs::create_dir(&s.path).unwrap();
         }
@@ -641,5 +662,17 @@ mod tests {
                     .is_err(),
             "samba-dcerpcd still running"
         );
+
+        // The engine deletes the folder after each run, and again before
+        // the next: through the links, never the Mac's folders themselves.
+        assert!(server.dir.join("shares/Home").is_symlink());
+        fs::remove_dir_all(&server.dir).unwrap();
+        assert_eq!(
+            fs::read_to_string(shares[0].path.join("hello.txt")).unwrap(),
+            "from the Mac"
+        );
+        prepare(&tools, &tmp.path().join("smb"), &shares).unwrap();
+        prepare(&tools, &tmp.path().join("smb"), &shares).unwrap();
+        assert!(shares[0].path.join("hello.txt").is_file());
     }
 }

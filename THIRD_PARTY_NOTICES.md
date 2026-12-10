@@ -19,18 +19,22 @@ engine starts; they are not linked into Perpendiculars.
 |---|---|---|
 | QEMU (`qemu-system-aarch64`) | GPL-2.0-only (parts under other GPL-compatible licences) | https://www.qemu.org |
 | swtpm and libtpms | BSD-3-Clause | https://github.com/stefanberger/swtpm |
-| Samba (`smbd`, `pdbedit`) | GPL-3.0-or-later | https://www.samba.org |
+| Samba (`smbd`, `pdbedit`, `samba-dcerpcd` and its RPC services) | GPL-3.0-or-later | https://www.samba.org |
 | The libraries they load (GLib, GnuTLS, ...) | each its own, mostly LGPL | see `SOURCES.txt` |
 
-They are built by Homebrew (https://brew.sh) and copied into the app by
-`tools/bundle/bundle-macos-tools.py`, which changes only where they look
-for their libraries (and signs them again). Beside them:
+QEMU, swtpm/libtpms and Samba are built by this project from their
+pinned releases (`tools/bundle/*.pin`, `build-*.sh`), with any changes we
+make kept as patches in `tools/bundle/patches/<package>/`; the libraries
+they load are built by Homebrew (https://brew.sh).
+`tools/bundle/bundle-macos-tools.py` copies them into the app, changing
+only where they look for their libraries (and signing them again). Beside
+them:
 
 - `SOURCES.txt`: every package, its version, licence and source URL.
 - `licenses/<package>/`: the licence files each package ships.
 
-**Sources.** Each build publishes the source archives of these packages
-beside the binaries: the `perpendiculars-sources` download of the same CI
+**Sources.** Each build publishes the source archives of these packages,
+and our patches, beside the binaries: the `perpendiculars-sources` download of the same CI
 run (or the same release). If you cannot find them, ask on the project's
 GitHub issues.
 

@@ -24,10 +24,10 @@ run on real Apple hardware yet. Everything so far is verified on Linux
 | Clipboard sync logic | `core/clipboard` | `ClipSync`, shared by Mac and Windows sides |
 | QEMU engine | `engine/qemu` | `args.rs` (command line), `vm.rs`, `qmp.rs`, `tools.rs`, `smb.rs` (Samba for shared folders) |
 | Engine API + engine process | `engine/api`, `engine/perp-engine` | NDJSON over a per-VM Unix socket; `agent.rs` = host side of guest channel; `pasteboard.rs` = macOS clipboard |
-| CLI | `tools/perpctl` | `main.rs`, `doctor.rs`; `tests/e2e.rs` boots real UEFI + TPM under QEMU |
+| CLI | `tools/perpctl` | `main.rs`, `doctor.rs`, `diagnose.rs`; `tests/e2e.rs` boots real UEFI + TPM under QEMU |
 | Windows guest tools | `guest/windows/service` | `perp-service.exe` (SYSTEM service) + `perp-agent.exe` (per-user: clipboard, drive mapping) |
 | Mac app (SwiftUI) | `apps/macos` | Drives `perpctl --json`; `build-app.sh` makes `Perpendiculars.app` (`--guest-tools`, `--firmware`) |
-| Bundled QEMU, swtpm, Samba | `tools/bundle/bundle-macos-tools.py`, `build-qemu.sh`, `build-samba.sh`, `*.pin`, `patches/` | Our QEMU and Samba builds (pinned releases + our patches) and Homebrew's swtpm and libraries made self-contained (`@rpath`, ad-hoc signed, QEMU keeps the hypervisor entitlement) |
+| Bundled QEMU, swtpm, Samba | `tools/bundle/bundle-macos-tools.py`, `build-qemu.sh`, `build-samba.sh`, `build-swtpm.sh`, `*.pin`, `patches/` | Our own builds of QEMU, Samba and swtpm/libtpms (pinned releases + our patches) and Homebrew's libraries made self-contained (`@rpath`, ad-hoc signed, QEMU keeps the hypervisor entitlement) |
 | UEFI firmware | `tools/firmware/build-edk2.sh` | EDK2 `edk2-stable202608` ArmVirtQemu with Secure Boot + TPM 2.0; Microsoft keys enrolled with `virt-fw-vars` |
 | Docs | `README.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/decisions/0001–0004` | ADR 0001 (HVF + QEMU first) is still "Proposed"; ADR 0004 is SMB shared folders |
 | Hardware test list | `spikes/stage0/CHECKLIST.md` | What the owner runs on the M4 |
@@ -35,10 +35,11 @@ run on real Apple hardware yet. Everything so far is verified on Linux
 ## What is built
 
 - **CLI:** `perpctl` handles create (unattended install, with an ISO check),
-  start, stop, pause, resume, restart, reset, status and list (`--json` for
-  both), set, finish-setup, screenshot, logs and delete. It also has
-  `snapshot take|list|restore|rename|delete`, `clone`, `rename`,
-  `share list|add|remove`, `info [--json]` and `doctor [--json]`.
+  start, stop, suspend, pause, resume, restart, reset, status and list
+  (`--json` for both), set, finish-setup, resize, screenshot, logs,
+  diagnose and delete. It also has `snapshot take|list|restore|rename|delete`,
+  `clone`, `rename`, `share list|add|remove`, `usb list|attach|detach`,
+  `info [--json]` and `doctor [--json]`.
 - **Firmware with Secure Boot:** QEMU's own aarch64 firmware (Homebrew's)
   has no Secure Boot. We build EDK2 ourselves (CI job "UEFI firmware",
   cached on the script's hash) and enroll Microsoft's OEM PK, both KEKs and
@@ -261,6 +262,21 @@ run on real Apple hardware yet. Everything so far is verified on Linux
     refuses running downloaded source). On CI it builds in under 3 minutes
     (then cached), the bundle shrank from 128 to 118 libraries (129 MiB),
     and every test on the bundled tools passed with it (58607e9).
+18. Windows' pointer as the Mac pointer (resizable display). Reading
+    QEMU's source showed that with virtio-gpu the guest's pointer never
+    reaches the screen picture: QEMU's VNC server sends it only to clients
+    that ask for the alpha-cursor encoding (-314), and the app hides the
+    Mac pointer over the screen, so with item 16 on there would have been
+    no pointer at all once viogpudo loads. Now the engine's VNC client asks
+    for it, `FramebufferWriter::set_cursor` keeps it after the pixels in
+    the framebuffer file (serial at offset 60, which was reserved: 0 means
+    Windows draws its own; older readers see nothing new), and the app
+    (`Framebuffer.cursor()`, premultiplied; `ScreenView`) makes it the Mac
+    pointer at the screen's scale. With ramfb nothing changes. Tests: file
+    layout (Rust and Swift), VNC (fake server), the display/suspend/e2e
+    tests against real QEMU. Not tested with Windows: whether viogpudo's
+    pointer alpha is straight (assumed) or premultiplied, and what shows
+    while Windows hides its pointer (QEMU doesn't tell VNC clients).
 19. Our own Samba, the same way: `tools/bundle/build-samba.sh` builds the
     release in `samba.pin` (4.25.2; signature checked with Samba's key
     before pinning) as a plain file server (no AD DC, LDAP, winbind,
@@ -277,21 +293,6 @@ run on real Apple hardware yet. Everything so far is verified on Linux
     with `git archive` into the prefix for publishing. GitHub archive
     downloads aren't served in the development container (only git reads
     of public repositories), hence git.
-18. Windows' pointer as the Mac pointer (resizable display). Reading
-    QEMU's source showed that with virtio-gpu the guest's pointer never
-    reaches the screen picture: QEMU's VNC server sends it only to clients
-    that ask for the alpha-cursor encoding (-314), and the app hides the
-    Mac pointer over the screen, so with item 16 on there would have been
-    no pointer at all once viogpudo loads. Now the engine's VNC client asks
-    for it, `FramebufferWriter::set_cursor` keeps it after the pixels in
-    the framebuffer file (serial at offset 60, which was reserved: 0 means
-    Windows draws its own; older readers see nothing new), and the app
-    (`Framebuffer.cursor()`, premultiplied; `ScreenView`) makes it the Mac
-    pointer at the screen's scale. With ramfb nothing changes. Tests: file
-    layout (Rust and Swift), VNC (fake server), the display/suspend/e2e
-    tests against real QEMU. Not tested with Windows: whether viogpudo's
-    pointer alpha is straight (assumed) or premultiplied, and what shows
-    while Windows hides its pointer (QEMU doesn't tell VNC clients).
 21. `perpctl diagnose NAME` (and **Save Diagnostics** in the app's Logs
     sheet) writes one text file, by default on the Desktop: versions
     (perpctl, macOS, each tool's `--version`, the bundle's SOURCES.txt),
@@ -374,6 +375,20 @@ These are all in `spikes/stage0/CHECKLIST.md`:
   test with `PERP_TEST_FIRMWARE_DIR=<out dir>`.
 - Lint with `rustup target add aarch64-apple-darwin aarch64-pc-windows-msvc`
   for the cross-target clippy runs (no linking needed).
+- The build scripts for our own QEMU, Samba and swtpm
+  (`tools/bundle/build-*.sh`) have not been run in the cloud container:
+  the assistant's safety check refuses to run downloaded source there. CI's
+  bundled-tools job is the builder; check configure options by reading the
+  source. What the macOS builds needed, found on CI: Samba wants Perl's
+  Parse::Yapp (pinned), Homebrew's include and lib folders in
+  `CFLAGS`/`LDFLAGS`, and GNU readline (macOS's libedit lacks
+  `rl_event_hook`); libtpms finds OpenSSL with `AC_CHECK_LIB`, so the
+  keg-only openssl@3 needs `CPPFLAGS`/`LDFLAGS` as well as pkg-config.
+- The personal "perpendiculars" cloud environment allows
+  `download.qemu.org`, `download.samba.org`, `cpan.metacpan.org` and
+  GitHub's artifact storage host. GitHub source archives
+  (`codeload.github.com`) are still refused by the proxy, but `git clone`
+  of public repositories works, hence git in `build-swtpm.sh`.
 - `smbd` signals its whole process group when it exits. Anything that
   starts it directly must `setsid` first (libslirp does).
 - Never run destructive git commands (`git checkout -- .`, `reset --hard`)

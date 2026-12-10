@@ -305,6 +305,11 @@ final class PerpKitTests: XCTestCase {
         _ = keys.modifier(cmd, down: true)
         XCTAssertEqual(keys.press(e), [key(cmd, true), key(e, true), key(e, false)])
         XCTAssertEqual(keys.modifier(cmd, down: false), [key(cmd, false)])
+        // Command-arrows: Home, End, Control-Home, Control-End.
+        _ = keys.modifier(cmd, down: true)
+        XCTAssertEqual(keys.press(123), [key(115, true), key(115, false)])
+        XCTAssertEqual(keys.press(125), [key(ctrl, true), key(119, true), key(119, false), key(ctrl, false)])
+        XCTAssertEqual(keys.modifier(cmd, down: false), [])
         // Plain typing is untouched, and a key-up nobody saw go down is dropped.
         XCTAssertEqual(keys.keyDown(e), [key(e, true)])
         XCTAssertEqual(keys.keyUp(e), [key(e, false)])

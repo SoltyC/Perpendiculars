@@ -132,7 +132,7 @@ From the `perpendiculars-preview` CI download (`Perpendiculars.zip`), after
 | The screen preview updates live while Windows runs; clicking it opens the Screen window | | |
 | Start opens the VM's Screen window; Windows is usable there (click, type, scroll) | | |
 | Typing in the Screen window: letters follow the Windows keyboard layout; Option works as Alt; Cmd-Q still quits the app | | |
-| Mac shortcuts: Cmd-C / Cmd-V copy and paste inside Windows (Notepad), Cmd-Z undoes, Shift-Cmd-Z redoes; Cmd alone opens Start; Cmd-E opens Explorer | | |
+| Mac shortcuts: Cmd-C / Cmd-V copy and paste inside Windows (Notepad), Cmd-Z undoes, Shift-Cmd-Z redoes; Cmd alone opens Start; Cmd-E opens Explorer; Cmd-← / Cmd-→ go to the start / end of a line in Notepad (with Shift they select) | | |
 | Settings… (Cmd-,) › Mac shortcuts off: Cmd is the Windows key (Cmd-C does nothing special, Ctrl-C copies) | | |
 | A VM set to "In QEMU's own window" opens QEMU's window and no Perpendiculars window; "No window" opens none | | |
 | After Cmd-Tab away and back, no key is stuck down in Windows | | |

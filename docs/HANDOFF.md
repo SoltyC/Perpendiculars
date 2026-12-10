@@ -150,8 +150,9 @@ run on real Apple hardware yet. Everything so far is verified on Linux
 8. Keyboard: `KeyTranslator` (PerpKit, unit-tested) holds Command back.
    With Mac shortcuts on (the default; app Settings, Command-comma),
    Command with C, V, X, Z, A, S, F, T, W, N, O, P, R, L, B, I, U, K
-   reaches Windows as Control with that key; Command alone is a Windows
-   key press (Start); Command with anything else is the Windows key.
+   reaches Windows as Control with that key; Command-arrows are Home, End,
+   Control-Home and Control-End; Command alone is a Windows key press
+   (Start); Command with anything else is the Windows key.
 9. Window modes (`display.mode` in the bundle): `window` (default: the
    app's window, QEMU gets `-display none`), `qemu-window` (QEMU's Cocoa
    window, for perpctl without the app) and `headless` (no window opens by
@@ -184,7 +185,7 @@ run on real Apple hardware yet. Everything so far is verified on Linux
 2. Display follow-ups: try the screen window on the M4 (keyboard
    layouts, the Mac shortcuts, trackpad scroll speed, the hidden Mac
    pointer); zero-copy (IOSurface + Metal) if copying frames costs too
-   much; Command-arrow keys as Home/End.
+   much.
 3. Display resizing (needs `viogpudo` and virtio-gpu; agent sets the mode).
 4. USB passthrough (QMP `device_add usb-host`; listing devices from IOKit).
 5. Suspend/resume: QEMU's NVMe device can't migrate, so this needs

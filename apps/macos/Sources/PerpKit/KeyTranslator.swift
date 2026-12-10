@@ -6,7 +6,8 @@
 /// Keys go by position (Windows applies its own layout). Option is Alt and
 /// Control is Control. Command is the Windows key, except that with
 /// `macShortcuts` on, the usual Mac shortcuts do what they do on a Mac:
-/// Command-C sends Control-C, Command-V Control-V, and so on. A Command
+/// Command-C sends Control-C, Command-V Control-V, and so on, and
+/// Command-arrows go to the start or end of the line or document. A Command
 /// press on its own still opens the Start menu, and Command with any other
 /// key is the Windows key with it (Command-L locks Windows only when Mac
 /// shortcuts are off, since Command-L is the address bar on a Mac).
@@ -26,6 +27,16 @@ public struct KeyTranslator: Sendable {
     /// all), B, C, F, I, K, L, N, O, P, R, S, T, U, V, W, X, Z.
     public static let shortcutKeys: Set<UInt16> = [
         0, 11, 8, 3, 34, 40, 37, 45, 31, 35, 15, 1, 17, 32, 9, 13, 7, 6,
+    ]
+
+    /// Command with an arrow moves as on a Mac: to the start or end of the
+    /// line (Home, End) or of the document (Control-Home, Control-End).
+    /// With Shift it selects, as Shift passes through.
+    public static let commandArrows: [UInt16: (key: UInt16, control: Bool)] = [
+        123: (115, false), // ← : Home
+        124: (119, false), // → : End
+        126: (115, true), // ↑ : Control-Home
+        125: (119, true), // ↓ : Control-End
     ]
 
     /// Command keys held on the Mac.
@@ -70,7 +81,14 @@ public struct KeyTranslator: Sendable {
         guard !commandHeld.isEmpty, macShortcuts else { return tap(code) }
         commandUsed = true
         var events: [InputEvent] = []
-        if Self.shortcutKeys.contains(code) {
+        if let arrow = Self.commandArrows[code] {
+            for command in commandHeld where down.contains(command) {
+                events.append(set(command, false))
+            }
+            if arrow.control { events.append(set(Self.leftControl, true)) }
+            events += tap(arrow.key)
+            if arrow.control { events.append(set(Self.leftControl, false)) }
+        } else if Self.shortcutKeys.contains(code) {
             // Not the Windows key: Control instead, for this key only.
             for command in commandHeld where down.contains(command) {
                 events.append(set(command, false))

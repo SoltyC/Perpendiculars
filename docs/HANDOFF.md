@@ -354,8 +354,12 @@ run on real Apple hardware yet. Everything so far is verified on Linux
    - Product key page: build 26300's Setup ignores an empty
      `<ProductKey>`. The owner decides between Microsoft's generic install
      key for the edition (installs, never activates) and keeping the page.
-   - Windows puts its Recovery partition after C:, so `perpctl set --disk`
-     can't grow C:. Change the answer file's partition layout.
+   - Windows puts its Recovery partition after C:. The guest service now
+     handles it when the disk grows: it moves Windows RE into C:
+     (`reagentc /disable`), deletes that partition, extends C: and turns
+     Windows RE back on (`guest/windows/service/src/disk.rs`). Not run on
+     a real install yet: try `perpctl set --disk` on the M4, then check
+     `reagentc /info` says Enabled and Disk Management shows C: grown.
    - Windows' Display settings list no resolutions on virtio-gpu; check
      viogpudo's EDID and mode list, and the guest tools' resize path.
    - QEMU's reported memory is about 1.8× the VM's (7.2 GB for 4 GiB);

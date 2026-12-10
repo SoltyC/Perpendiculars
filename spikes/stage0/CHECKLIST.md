@@ -110,7 +110,7 @@ have them; the rows marked *tools* then don't apply.)
 | *tools*: note how long suspend and resume take and the size of `saved-state.bin` for an 8 GB VM | | |
 | *tools*: on an installed NVMe VM, `perpctl set --fast-disk`, start: within a few minutes `perpctl status` shows "driver ready" (Disk Management shows the extra empty disk); shut Windows down: the log says "the disk is virtio from the next start"; start: Windows boots normally, `perpctl status` shows `virtio`, and `perpctl suspend` works | | |
 | *tools*: if that boot fails (INACCESSIBLE_BOOT_DEVICE), `perpctl set --nvme` brings Windows back; note it | | |
-| *tools*: stopped, `perpctl set "Windows 11" --disk 160G`, start: File Explorer shows C: about 32 GB bigger (log: "extended C:") | | |
+| *tools*: stopped, `perpctl set "Windows 11" --disk 160G`, start: File Explorer shows C: about 32 GB bigger (log: "extended C:", after "moved Windows RE into C:" when Setup put a Recovery partition after C:); in an admin Command Prompt, `reagentc /info` says Windows RE is Enabled | | |
 
 If something fails, `perpctl logs "Windows 11" --lines 100` shows the
 engine, QEMU, TPM and firmware console logs, and `perpctl diagnose

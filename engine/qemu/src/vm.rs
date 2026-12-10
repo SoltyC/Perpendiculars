@@ -297,6 +297,17 @@ impl QemuVm {
     /// QEMU should then quit. A `file:` path must not hold commas: pass a
     /// link from the runtime folder. On failure the VM runs on.
     pub fn save(&mut self, path: &Path, timeout: Duration) -> Result<(), VmError> {
+        let save = self.begin_save(path, timeout)?;
+        while !self.poll_save(&save)? {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    }
+
+    /// Pauses the VM and starts writing its state to `path`, as
+    /// [`Self::save`] does, without waiting: QEMU writes it in the
+    /// background. Follow with [`Self::poll_save`] until it says done.
+    pub fn begin_save(&mut self, path: &Path, timeout: Duration) -> Result<PendingSave, VmError> {
         let target = path.to_string_lossy();
         if target.contains(',') {
             return Err(VmError::Io {
@@ -305,16 +316,48 @@ impl QemuVm {
             });
         }
         let was_running = self.status()? == RunState::Running;
+        // QEMU limits migrations to 128 MiB/s by default, to spare the
+        // network of a live migration; a save to the Mac's SSD needn't
+        // wait (libvirt lifts the limit for its saves too).
+        self.qmp.execute(
+            "migrate-set-parameters",
+            Some(json!({ "max-bandwidth": UNLIMITED_BANDWIDTH })),
+        )?;
         self.qmp.execute("stop", None)?;
-        let result = self
+        let started = self
             .qmp
-            .execute("migrate", Some(json!({ "uri": format!("file:{target}") })))
-            .map_err(VmError::from)
-            .and_then(|_| self.wait_migration(timeout));
-        if result.is_err() && was_running {
+            .execute("migrate", Some(json!({ "uri": format!("file:{target}") })));
+        if let Err(e) = started {
+            if was_running {
+                let _ = self.qmp.execute("cont", None);
+            }
+            return Err(e.into());
+        }
+        Ok(PendingSave {
+            was_running,
+            deadline: Instant::now() + timeout,
+            timeout,
+        })
+    }
+
+    /// `Ok(true)` once the save [`Self::begin_save`] started is complete,
+    /// `Ok(false)` while it goes on. An error means it failed or took too
+    /// long: it is cancelled, and a VM that was running runs on.
+    pub fn poll_save(&mut self, save: &PendingSave) -> Result<bool, VmError> {
+        let failure = match self.migration() {
+            Ok(Migration::Completed) => return Ok(true),
+            Ok(Migration::Active) if Instant::now() <= save.deadline => return Ok(false),
+            Ok(Migration::Active) => {
+                let _ = self.qmp.execute("migrate_cancel", None);
+                migration_error(format!("not done after {} s", save.timeout.as_secs()))
+            }
+            Ok(Migration::Failed(why)) => migration_error(why),
+            Err(e) => e,
+        };
+        if save.was_running {
             let _ = self.qmp.execute("cont", None);
         }
-        result
+        Err(failure)
     }
 
     /// Loads a state [`Self::save`] wrote, into a QEMU launched with
@@ -325,37 +368,31 @@ impl QemuVm {
             "migrate-incoming",
             Some(json!({ "uri": format!("file:{source}") })),
         )?;
-        self.wait_migration(timeout)?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.migration()? {
+                Migration::Completed => break,
+                Migration::Failed(why) => return Err(migration_error(why)),
+                Migration::Active if Instant::now() > deadline => {
+                    let _ = self.qmp.execute("migrate_cancel", None);
+                    return Err(migration_error(format!(
+                        "not done after {} s",
+                        timeout.as_secs()
+                    )));
+                }
+                Migration::Active => std::thread::sleep(Duration::from_millis(100)),
+            }
+        }
         if self.status()? != RunState::Running {
             self.qmp.execute("cont", None)?;
         }
         Ok(())
     }
 
-    fn wait_migration(&mut self, timeout: Duration) -> Result<(), VmError> {
-        let deadline = std::time::Instant::now() + timeout;
-        loop {
-            let r = self.qmp.execute("query-migrate", None)?;
-            match r["status"].as_str().unwrap_or("") {
-                "completed" => return Ok(()),
-                "failed" | "cancelled" => {
-                    let why = r["error-desc"].as_str().unwrap_or("no reason given");
-                    return Err(VmError::Io {
-                        context: "saving or loading the VM's state".into(),
-                        source: io::Error::other(why.to_string()),
-                    });
-                }
-                _ => {}
-            }
-            if std::time::Instant::now() > deadline {
-                let _ = self.qmp.execute("migrate_cancel", None);
-                return Err(VmError::Io {
-                    context: "saving or loading the VM's state".into(),
-                    source: io::Error::other(format!("not done after {} s", timeout.as_secs())),
-                });
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
+    /// How the current save or load is going (one quick QMP query).
+    fn migration(&mut self) -> Result<Migration, VmError> {
+        let r = self.qmp.execute("query-migrate", None)?;
+        Ok(migration_state(&r))
     }
 
     pub fn next_event(&mut self, timeout: Duration) -> Result<Option<Event>, VmError> {
@@ -389,6 +426,49 @@ impl QemuVm {
         }
         let _ = self.qemu.kill();
         self.qemu.wait().unwrap_or_else(|_| exit_status_unknown())
+    }
+}
+
+/// QEMU's largest migration bandwidth (bytes per second): no limit. It
+/// refuses values above `SIZE_MAX`, and QMP numbers are safe as JSON up
+/// to 2^53.
+const UNLIMITED_BANDWIDTH: u64 = 1 << 53;
+
+/// A save under way, from [`QemuVm::begin_save`].
+#[derive(Debug)]
+#[must_use = "a save goes on until polled to the end"]
+pub struct PendingSave {
+    was_running: bool,
+    deadline: Instant,
+    timeout: Duration,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Migration {
+    Active,
+    Completed,
+    Failed(String),
+}
+
+/// Reads `query-migrate`'s answer. Before anything has started QEMU
+/// answers `{}`, which counts as under way.
+fn migration_state(r: &serde_json::Value) -> Migration {
+    match r["status"].as_str().unwrap_or("") {
+        "completed" => Migration::Completed,
+        "failed" | "cancelled" => Migration::Failed(
+            r["error-desc"]
+                .as_str()
+                .unwrap_or("no reason given")
+                .to_string(),
+        ),
+        _ => Migration::Active,
+    }
+}
+
+fn migration_error(why: String) -> VmError {
+    VmError::Io {
+        context: "saving or loading the VM's state".into(),
+        source: io::Error::other(why),
     }
 }
 
@@ -571,4 +651,30 @@ pub fn shell_words(args: &[String]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_migration_states() {
+        assert_eq!(migration_state(&json!({})), Migration::Active);
+        assert_eq!(
+            migration_state(&json!({"status": "active", "ram": {}})),
+            Migration::Active
+        );
+        assert_eq!(
+            migration_state(&json!({"status": "completed"})),
+            Migration::Completed
+        );
+        assert_eq!(
+            migration_state(&json!({"status": "failed", "error-desc": "disk full"})),
+            Migration::Failed("disk full".into())
+        );
+        assert_eq!(
+            migration_state(&json!({"status": "cancelled"})),
+            Migration::Failed("no reason given".into())
+        );
+    }
 }

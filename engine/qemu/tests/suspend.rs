@@ -140,6 +140,22 @@ fn saves_the_vm_and_carries_on_from_the_file() {
         std::thread::sleep(Duration::from_secs(2));
         assert_eq!(vm.status().unwrap(), RunState::Running);
     }
+
+    // A save that cannot be written leaves the VM running, as it was.
+    let nowhere = tmp.path().join("no such folder/state.bin");
+    let failed = vm
+        .begin_save(&nowhere, Duration::from_secs(30))
+        .and_then(|save| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !vm.poll_save(&save)? {
+                assert!(Instant::now() < deadline, "the failing save never ended");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Ok(())
+        });
+    assert!(failed.is_err(), "a save to a missing folder succeeded");
+    eprintln!("failed save, as it should: {}", failed.unwrap_err());
+    assert_eq!(vm.status().unwrap(), RunState::Running);
     vm.force_stop();
 }
 

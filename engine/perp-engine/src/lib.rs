@@ -9,7 +9,7 @@
 //! crashing VM cannot take the app or other VMs with it.
 
 use std::os::unix::net::UnixListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -82,13 +82,32 @@ struct Shared {
     notice: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 enum Suspend {
     No,
-    /// Asked for; the main loop saves the VM.
+    /// Asked for; the main loop starts saving the VM.
     Requested,
+    /// QEMU is writing the VM's state; the main loop checks on it.
+    Saving(Saving),
     /// Saved: QEMU is quitting.
     Done,
+}
+
+#[derive(Debug)]
+struct Saving {
+    save: perp_qemu::PendingSave,
+    /// The VM's state before, to go back to if saving fails.
+    previous: VmState,
+    started: Instant,
+    /// Where QEMU writes; renamed to the bundle's saved state when done.
+    partial: PathBuf,
+}
+
+impl Suspend {
+    /// The VM is being saved or has been: requests that touch it must wait.
+    fn busy(&self) -> bool {
+        matches!(self, Suspend::Saving(_) | Suspend::Done)
+    }
 }
 
 fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
@@ -306,42 +325,82 @@ fn link_state(link: &Path, target: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
-/// Saves the VM to the bundle; QEMU then quits. On failure it runs on.
-fn suspend_now(sh: &mut Shared, bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) {
-    let state = bundle.saved_state_path();
-    let partial = state.with_extension("partial");
+/// Starts saving the VM to the bundle. QEMU writes it in the background,
+/// and [`poll_suspend`] finishes the job, so the engine answers requests
+/// (status above all) in the meantime.
+fn begin_suspend(sh: &mut Shared, bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) {
+    let partial = bundle.saved_state_path().with_extension("partial");
     let _ = std::fs::remove_file(&partial);
     let previous = sh.state;
-    sh.state = VmState::Stopping;
     log("suspending: saving the VM's memory and devices");
-    let started = Instant::now();
-    let saved = link_state(&runtime.saved_state_link, &partial)
+    let begun = link_state(&runtime.saved_state_link, &partial)
         .map_err(|e| e.to_string())
         .and_then(|_| {
             sh.vm
-                .save(&runtime.saved_state_link, SAVE_TIMEOUT)
+                .begin_save(&runtime.saved_state_link, SAVE_TIMEOUT)
                 .map_err(|e| e.to_string())
-        })
-        .and_then(|_| std::fs::rename(&partial, &state).map_err(|e| e.to_string()));
+        });
+    match begun {
+        Ok(save) => {
+            sh.state = VmState::Stopping;
+            sh.suspend = Suspend::Saving(Saving {
+                save,
+                previous,
+                started: Instant::now(),
+                partial,
+            });
+        }
+        Err(e) => {
+            log(format!("could not suspend: {e}"));
+            let _ = std::fs::remove_file(&runtime.saved_state_link);
+            let _ = std::fs::remove_file(&partial);
+            sh.suspend = Suspend::No;
+        }
+    }
+}
+
+/// Checks on a save [`begin_suspend`] started: once it is complete QEMU
+/// quits; if it failed the VM runs on as it was.
+fn poll_suspend(sh: &mut Shared, bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) {
+    let Suspend::Saving(saving) = &sh.suspend else {
+        return;
+    };
+    let state = bundle.saved_state_path();
+    let result = match sh.vm.poll_save(&saving.save) {
+        Ok(false) => return,
+        Ok(true) => std::fs::rename(&saving.partial, &state).map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
+    };
     let _ = std::fs::remove_file(&runtime.saved_state_link);
-    match saved {
+    match result {
         Ok(()) => {
             let mb = std::fs::metadata(&state)
                 .map(|m| m.len() / 1_000_000)
                 .unwrap_or(0);
             log(format!(
                 "suspended: saved {mb} MB in {:.1} s; the next start resumes it",
-                started.elapsed().as_secs_f64()
+                saving.started.elapsed().as_secs_f64()
             ));
             sh.suspend = Suspend::Done;
             sh.vm.force_stop();
         }
         Err(e) => {
             log(format!("could not suspend: {e}"));
-            let _ = std::fs::remove_file(&partial);
+            let _ = std::fs::remove_file(&saving.partial);
+            sh.state = saving.previous;
             sh.suspend = Suspend::No;
-            sh.state = previous;
         }
+    }
+}
+
+/// A save QEMU didn't finish (it quit or was stopped meanwhile) leaves no
+/// state behind: the next start is a fresh one.
+fn abandon_suspend(sh: &mut Shared, runtime: &perp_vm::RuntimePaths) {
+    if let Suspend::Saving(saving) = &sh.suspend {
+        log("suspend abandoned: QEMU stopped before the state was saved");
+        let _ = std::fs::remove_file(&saving.partial);
+        let _ = std::fs::remove_file(&runtime.saved_state_link);
+        sh.suspend = Suspend::No;
     }
 }
 
@@ -498,6 +557,8 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
             while let Ok(Some(ev)) = sh.vm.next_event(Duration::from_millis(1)) {
                 log(format!("event {} {}", ev.name, ev.data));
                 match ev.name.as_str() {
+                    // Saving stops the VM itself; the state stays Stopping.
+                    _ if matches!(sh.suspend, Suspend::Saving(_)) => {}
                     "STOP" => sh.state = VmState::Paused,
                     "RESUME" => {
                         sh.state = VmState::Running;
@@ -523,8 +584,10 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
                 }
             }
 
-            if sh.suspend == Suspend::Requested {
-                suspend_now(&mut sh, bundle, runtime);
+            match sh.suspend {
+                Suspend::Requested => begin_suspend(&mut sh, bundle, runtime),
+                Suspend::Saving(_) => poll_suspend(&mut sh, bundle, runtime),
+                Suspend::No | Suspend::Done => {}
             }
 
             if let Some(until) = prompt_until.filter(|_| sh.watching_installer_prompt) {
@@ -645,8 +708,14 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
         clock_check = (Instant::now(), SystemTime::now());
 
         if SIGNALLED.load(Ordering::SeqCst) && shutdown_deadline.is_none() {
-            log("asked to stop: shutting Windows down");
             let mut sh = lock(&shared);
+            if sh.suspend.busy() {
+                // Let the save finish: QEMU quits when it is done.
+                log("asked to stop while suspending: finishing the save first");
+                shutdown_deadline = Some(Instant::now() + SAVE_TIMEOUT + SHUTDOWN_GRACE);
+                continue;
+            }
+            log("asked to stop: shutting Windows down");
             sh.state = VmState::Stopping;
             if let Err(e) = clean_shutdown(&mut sh, false) {
                 log(format!("clean shutdown failed: {e}"));
@@ -665,8 +734,9 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
         d.stop();
     }
     let mut sh = lock(&shared);
+    abandon_suspend(&mut sh, runtime);
     sh.state = VmState::Stopped;
-    let suspended = sh.suspend == Suspend::Done;
+    let suspended = matches!(sh.suspend, Suspend::Done);
     if viostor_seen == Some(true) && !guest_powered_off {
         log(
             "the disk stays NVMe until Windows shuts itself down with the virtio disk driver installed",
@@ -778,8 +848,20 @@ fn set_display_size(sh: &Shared, width: u32, height: u32) -> Result<Value, ApiEr
     to_value(perp_engine_api::DisplaySize { width, height })
 }
 
+/// Requests that make sense while the VM's state is being written: the
+/// rest would change the VM under the save (or wait for it).
+fn answers_while_suspending(req: &Request) -> bool {
+    matches!(req, Request::Hello | Request::Status | Request::ForceStop)
+}
+
 fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
     let mut sh = lock(shared);
+    if sh.suspend.busy() && !answers_while_suspending(&req) {
+        return Err(ApiError::new(
+            "busy",
+            "the VM is being suspended; it stops once its state is saved",
+        ));
+    }
     let err = |e: perp_qemu::VmError| ApiError::new("engine", e.to_string());
     match req {
         Request::Hello => to_value(HelloResult {
@@ -868,7 +950,7 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
                     format!("this VM cannot be suspended: {why}"),
                 ));
             }
-            if sh.state == VmState::Stopping || sh.suspend != Suspend::No {
+            if sh.state == VmState::Stopping || !matches!(sh.suspend, Suspend::No) {
                 return Err(ApiError::new("invalid", "the VM is already stopping"));
             }
             sh.suspend = Suspend::Requested;

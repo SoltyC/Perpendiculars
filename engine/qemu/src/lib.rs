@@ -23,4 +23,4 @@ pub mod vnc;
 
 pub use platform::{Accelerator, Platform};
 pub use tools::{Firmware, QemuTools};
-pub use vm::{LaunchOptions, QemuVm, RunState, VmError};
+pub use vm::{LaunchOptions, PendingSave, QemuVm, RunState, VmError};

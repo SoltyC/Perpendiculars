@@ -162,12 +162,33 @@ pub struct DisplayConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DisplayMode {
-    /// A window on the Mac (QEMU's Cocoa display until the Perpendiculars
-    /// app renders the VM itself).
+    /// The VM's screen in a Perpendiculars window: the app opens one when
+    /// the VM starts. QEMU itself shows nothing.
     #[default]
     Window,
-    /// No display: for automation and tests.
+    /// QEMU's own window (Cocoa on a Mac), for using `perpctl` without the
+    /// app. The app's window works as well.
+    QemuWindow,
+    /// No window opens by itself (automation, tests); the app can still
+    /// show the screen.
     Headless,
+}
+
+impl DisplayMode {
+    /// As written in vm.toml and `perpctl --json`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Window => "window",
+            Self::QemuWindow => "qemu-window",
+            Self::Headless => "headless",
+        }
+    }
+}
+
+impl std::fmt::Display for DisplayMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -529,6 +550,23 @@ mod tests {
             VmConfig::new_windows("w", &h, &disk),
             Err(ConfigError::DiskTooSmall { .. })
         ));
+    }
+
+    #[test]
+    fn display_modes_in_json() {
+        for mode in [
+            DisplayMode::Window,
+            DisplayMode::QemuWindow,
+            DisplayMode::Headless,
+        ] {
+            let text = serde_json::to_string(&DisplayConfig { mode }).unwrap();
+            assert_eq!(text, format!("{{\"mode\":\"{mode}\"}}"));
+            let back: DisplayConfig = serde_json::from_str(&text).unwrap();
+            assert_eq!(back.mode, mode);
+        }
+        // Older bundles say nothing: the app's window.
+        let none: DisplayConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(none.mode, DisplayMode::Window);
     }
 
     #[test]

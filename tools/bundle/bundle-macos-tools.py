@@ -11,18 +11,22 @@ macOS's own) into OUT_DIR:
     bin/qemu-system-aarch64  bin/swtpm  bin/smbd  bin/pdbedit
     lib/*.dylib              share/qemu/ (QEMU's data, without firmware)
     SOURCES.txt              each Homebrew package, version and licence
+    licenses/<package>/      the licence files each package ships
+    licenses/packages.txt    the package names (to fetch their sources)
 
 and rewrites the library paths to point inside OUT_DIR (@rpath), then signs
 everything again (ad hoc), keeping QEMU's Hypervisor.framework entitlement.
 OUT_DIR goes to Perpendiculars.app/Contents/Resources/qemu, where the engine
 looks first. Needs macOS with Homebrew and `brew install qemu swtpm samba`.
 
-QEMU and Samba are GPL: SOURCES.txt says where their sources are.
+QEMU and Samba are GPL: SOURCES.txt says where their sources are, and CI
+publishes the source archives beside the binaries (brew fetch).
 --with-smbclient adds Samba's client too, for testing the bundled server.
 """
 
 import json
 import os
+import re
 import plistlib
 import shutil
 import subprocess
@@ -236,6 +240,27 @@ def main():
         lines.append(f"{f['name']} {version} ({f.get('license')}) {url}")
     with open(os.path.join(out, "SOURCES.txt"), "w") as fh:
         fh.write("\n".join(lines) + "\n")
+
+    # Each package's own licence files, from its keg.
+    licence_file = re.compile(r"^(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|LGPL|GPL|MIT|BSD)", re.I)
+    lic_dir = os.path.join(out, "licenses")
+    os.makedirs(lic_dir)
+    missing = []
+    for name in sorted(packages):
+        keg = os.path.realpath(os.path.join(prefix, "opt", name))
+        found = [f for f in sorted(os.listdir(keg)) if licence_file.match(f)
+                 and os.path.isfile(os.path.join(keg, f))] if os.path.isdir(keg) else []
+        if not found:
+            missing.append(name)
+            continue
+        os.makedirs(os.path.join(lic_dir, name))
+        for f in found:
+            shutil.copy2(os.path.join(keg, f), os.path.join(lic_dir, name, f))
+    with open(os.path.join(lic_dir, "packages.txt"), "w") as fh:
+        fh.write("\n".join(sorted(packages)) + "\n")
+    if missing:
+        print("no licence file in the keg of: " + ", ".join(missing)
+              + " (SOURCES.txt names their licences)")
 
     size = sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(out) for f in fs)
     print(f"{len(programs)} programs, {len(copied)} libraries, {size // (1024 * 1024)} MiB in {out}")

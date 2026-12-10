@@ -38,7 +38,8 @@ project.
 
 Work:
 - Repository, licence (Apache-2.0, done: ADR 0002), code of conduct, contribution
-  guide, security policy, `THIRD_PARTY_NOTICES`.
+  guide, security policy, `THIRD_PARTY_NOTICES` (done: with the licence
+  files and source archives of everything bundled).
 - Apple Developer Program account; request the hypervisor entitlement setup
   and, early, the `com.apple.vm.networking` entitlement (approval takes time).
 - **Spike:** boot Windows 11 ARM64 from the official ISO with upstream QEMU
@@ -131,6 +132,9 @@ Progress (December 2026):
   reads QEMU's VNC server on a private socket into a shared-memory
   framebuffer file; the app maps it and sends keyboard (by key position,
   as PC scan codes) and absolute pointer input over the Engine API.
+- [x] Mac shortcuts in Windows (Command-C is Control-C, Command alone opens
+  Start; a setting makes Command the Windows key), and the app's window as
+  the default display (QEMU's own window on request).
 - [ ] Zero-copy display: an IOSurface-backed framebuffer and a Metal view
   (the app copies each changed frame into a CGImage today).
 

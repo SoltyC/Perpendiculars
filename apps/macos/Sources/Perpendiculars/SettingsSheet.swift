@@ -51,7 +51,9 @@ struct SettingsSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 Section("Display") {
-                    Toggle("Show the VM in a window", isOn: $settings.showWindow)
+                    Picker("Show Windows", selection: $settings.display) {
+                        ForEach(DisplayChoice.allCases) { Text($0.label).tag($0) }
+                    }
                 }
                 Section {
                     ForEach($settings.forwards) { $forward in

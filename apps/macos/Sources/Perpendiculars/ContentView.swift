@@ -69,7 +69,7 @@ struct ContentView: View {
             }
             if !openedRunningVMs && !vms.isEmpty {
                 openedRunningVMs = true
-                for vm in vms where vm.isRunning || vm.isPaused {
+                for vm in vms where (vm.isRunning || vm.isPaused) && vm.opensWindow {
                     openWindow(id: "screen", value: vm.name)
                 }
             }

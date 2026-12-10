@@ -198,7 +198,7 @@ struct VMDetail: View {
             if vm.isStopped {
                 Button {
                     library.start(vm)
-                    openWindow(id: "screen", value: vm.name)
+                    if vm.opensWindow { openWindow(id: "screen", value: vm.name) }
                 } label: { Label("Start", systemImage: "play.fill") }
                     .keyboardShortcut(.defaultAction)
                 Spacer()

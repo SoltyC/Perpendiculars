@@ -5,3 +5,5 @@ build/
 *.fd
 /target/
 /apps/macos/.build/
+__pycache__/
+*.pyc

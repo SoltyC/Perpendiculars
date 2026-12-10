@@ -32,6 +32,8 @@ jobs:
       - name: Shell scripts parse
         run: for f in spikes/stage0/*.sh tools/perp-probe/build.sh tools/firmware/build-edk2.sh apps/macos/build-app.sh; do bash -n "$f"; done
       - run: python3 -m py_compile tools/bundle/bundle-macos-tools.py
+      - name: Every Rust crate has a licence we accept
+        run: python3 tools/licenses/rust-crates.py > /dev/null
 
   firmware:
     name: UEFI firmware (Secure Boot)
@@ -112,6 +114,7 @@ jobs:
             build/firmware/perp-aarch64-code.fd
             build/firmware/perp-aarch64-vars-ms.fd
             build/firmware/EDK2-LICENSE.txt
+            build/firmware/EDK2-THIRD-PARTY.txt
             build/firmware/VERSION
       # For the Secure Boot test on macOS; not shipped.
       - uses: actions/upload-artifact@v4
@@ -135,6 +138,27 @@ jobs:
         run: |
           python3 tools/bundle/bundle-macos-tools.py build/qemu
           python3 tools/bundle/bundle-macos-tools.py --with-smbclient build/qemu-test
+          ls build/qemu/licenses
+          test -d build/qemu/licenses/qemu && test -d build/qemu/licenses/samba
+      # The GPL wants the sources beside the binaries: the archives Homebrew
+      # built them from.
+      - name: Source archives of the bundled packages
+        run: |
+          mkdir -p sources
+          while read -r pkg; do
+            if brew fetch --quiet --build-from-source "$pkg"; then
+              cp "$(brew --cache --build-from-source "$pkg")" sources/
+            else
+              echo "::warning::no source archive for $pkg"
+            fi
+          done < build/qemu/licenses/packages.txt
+          cp build/qemu/SOURCES.txt sources/
+          ls -la sources
+          ls sources | grep -q -i '^.*qemu-' && ls sources | grep -q -i 'samba-' && ls sources | grep -q -i 'swtpm'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perpendiculars-sources
+          path: sources/
       - uses: actions/download-artifact@v4
         with:
           pattern: perp-firmware*
@@ -253,10 +277,35 @@ jobs:
     needs: [macos, windows-guest, firmware, macos-tools]
     runs-on: macos-15
     steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
+      # Each by name: the source archives are big and not needed here.
       - uses: actions/download-artifact@v4
+        with:
+          name: perpctl-macos-arm64
+          path: perpctl-macos-arm64
+      - uses: actions/download-artifact@v4
+        with:
+          name: perp-service-windows-arm64
+          path: perp-service-windows-arm64
+      - uses: actions/download-artifact@v4
+        with:
+          name: perp-firmware
+          path: perp-firmware
+      - uses: actions/download-artifact@v4
+        with:
+          name: perp-qemu-macos
+          path: perp-qemu-macos
+      - name: Licence notices
+        run: |
+          mkdir notices
+          cp src/THIRD_PARTY_NOTICES.md src/LICENSE notices/
+          (cd src && python3 tools/licenses/rust-crates.py) > notices/RUST-CRATES.txt
       - name: Command-line tools with the guest tools beside them
         run: |
           mkdir perpendiculars-preview
+          cp notices/* perpendiculars-preview/
           tar -xzf perpctl-macos-arm64/perpctl-macos-arm64.tar.gz -C perpendiculars-preview
           cp perp-service-windows-arm64/perp-service.exe perp-service-windows-arm64/perp-agent.exe perpendiculars-preview/
           mkdir perpendiculars-preview/firmware
@@ -266,6 +315,7 @@ jobs:
       - name: The app, with the guest tools inside
         run: |
           tar -xzf perpctl-macos-arm64/Perpendiculars-app.tar.gz
+          cp notices/* Perpendiculars.app/Contents/Resources/
           mkdir -p Perpendiculars.app/Contents/Resources/GuestTools
           cp perp-service-windows-arm64/*.exe Perpendiculars.app/Contents/Resources/GuestTools/
           mkdir -p Perpendiculars.app/Contents/Resources/firmware
@@ -289,7 +339,7 @@ jobs:
           echo x > iso/sources/install.wim
           xorriso -as mkisofs -quiet -J -R -o Win11_ARM64.iso iso
           perpctl="$PWD/Perpendiculars.app/Contents/MacOS/perpctl"
-          "$perpctl" create "Windows 11" --iso Win11_ARM64.iso --no-password --headless
+          "$perpctl" create "Windows 11" --iso Win11_ARM64.iso --no-password
           "$perpctl" start "Windows 11"
           open "$PWD/Perpendiculars.app"
           sleep 60

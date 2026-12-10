@@ -147,18 +147,37 @@ run on real Apple hardware yet. Everything so far is verified on Linux
      GitHub's artifact storage host (the personal "perpendiculars"
      environment allows `productionresultssa11.blob.core.windows.net`).
 
+8. Keyboard: `KeyTranslator` (PerpKit, unit-tested) holds Command back.
+   With Mac shortcuts on (the default; app Settings, Command-comma),
+   Command with C, V, X, Z, A, S, F, T, W, N, O, P, R, L, B, I, U, K
+   reaches Windows as Control with that key; Command alone is a Windows
+   key press (Start); Command with anything else is the Windows key.
+9. Window modes (`display.mode` in the bundle): `window` (default: the
+   app's window, QEMU gets `-display none`), `qemu-window` (QEMU's Cocoa
+   window, for perpctl without the app) and `headless` (no window opens by
+   itself). `perpctl create --qemu-window|--headless`, `perpctl set
+   --window|--qemu-window|--headless`; the app's Settings sheet has a
+   picker. The app opens the screen window on Start, from the menu-bar
+   menu (Show Screen) and for running VMs when it opens.
+10. Licences: `THIRD_PARTY_NOTICES.md`; the bundle script copies each
+    Homebrew package's licence files into `qemu/licenses/`; the firmware
+    build writes `EDK2-THIRD-PARTY.txt` (OpenSSL, Mbed TLS, Brotli, ...);
+    `tools/licenses/rust-crates.py` lists the Rust crates and fails CI on
+    an unexpected licence; the macos-tools job publishes the source
+    archives of every bundled package as `perpendiculars-sources` (GPL).
+
 ## Next steps, in order
 
 1. Bundling follow-ups: Samba starts `samba-dcerpcd` from its compiled-in
    libexec path, which isn't bundled, so browsing `\\10.0.2.4` in Explorer
    may not list shares (mapping a named share works). Later, pin our own
-   builds instead of whatever Homebrew has that day, and add a
-   THIRD_PARTY_NOTICES file with the licences.
+   builds instead of whatever Homebrew has that day. The Rust crates'
+   licence texts (MIT and Apache need their notices) are only listed, not
+   included: generate them with cargo-about.
 2. Display follow-ups: try the screen window on the M4 (keyboard
-   layouts, Cmd shortcuts, trackpad scroll speed, the hidden Mac pointer);
-   decide whether Cmd-C/V should become Ctrl-C/V; make "headless" the
-   default window mode once the app's window is proven; zero-copy
-   (IOSurface + Metal) if copying frames costs too much.
+   layouts, the Mac shortcuts, trackpad scroll speed, the hidden Mac
+   pointer); zero-copy (IOSurface + Metal) if copying frames costs too
+   much; Command-arrow keys as Home/End.
 3. Display resizing (needs `viogpudo` and virtio-gpu; agent sets the mode).
 4. USB passthrough (QMP `device_add usb-host`; listing devices from IOKit).
 5. Suspend/resume: QEMU's NVMe device can't migrate, so this needs

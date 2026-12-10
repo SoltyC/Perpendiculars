@@ -16,6 +16,8 @@
 #   perp-aarch64-vars-ms.fd  Microsoft keys enrolled: Secure Boot on
 #   Shell.efi                an unsigned UEFI program, only for tests
 #   EDK2-LICENSE.txt         EDK2's licence (BSD-2-Clause-Patent)
+#   EDK2-THIRD-PARTY.txt     licences of the code EDK2 brings in (OpenSSL,
+#                            Brotli, libfdt, ...)
 #   VERSION                  the EDK2 release and build options
 #
 # Runs on Linux (x86-64 or arm64) or macOS with an aarch64 cross compiler.
@@ -83,6 +85,25 @@ truncate -s 64M "$out/perp-aarch64-code.fd" "$out/perp-aarch64-vars.fd"
 cp "$shell_efi" "$out/Shell.efi"
 # EDK2 is BSD-2-Clause-Patent; its licence travels with the binaries.
 cp "$work/edk2/License.txt" "$out/EDK2-LICENSE.txt"
+# So do the licences of its submodules (not the test frameworks or the
+# build tools, which are not in the firmware).
+{
+  echo "Code from these projects is part of EDK2 and may be in the firmware."
+  git -C "$work/edk2" submodule foreach --quiet 'echo "$sm_path"' |
+    grep -v -e '^UnitTestFrameworkPkg/' -e '^BaseTools/' |
+    while read -r sm; do
+      echo
+      echo "==== $sm"
+      found=
+      for f in "$work/edk2/$sm"/LICENSE* "$work/edk2/$sm"/COPYING* "$work/edk2/$sm"/NOTICE*; do
+        [ -f "$f" ] || continue
+        echo "---- $(basename "$f")"
+        cat "$f"
+        found=1
+      done
+      [ -n "$found" ] || echo "(no licence file; see the licence headers in its sources, e.g. libfdt is BSD-2-Clause OR GPL-2.0-or-later)"
+    done
+} > "$out/EDK2-THIRD-PARTY.txt"
 
 # Microsoft's OEM platform key (so Microsoft can sign KEK updates), both
 # Microsoft KEKs, and every Microsoft db certificate: Windows (2011 and

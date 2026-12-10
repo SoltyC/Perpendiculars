@@ -243,9 +243,13 @@ struct CreateArgs {
     /// Windows time zone id, e.g. "GMT Standard Time" (default: your Mac's, when known).
     #[arg(long)]
     time_zone: Option<String>,
-    /// Run without a window (automation, tests).
-    #[arg(long)]
+    /// No window opens when it starts (automation, tests).
+    #[arg(long, conflicts_with = "qemu_window")]
     headless: bool,
+    /// Show the VM in QEMU's own window, for use without the app. By
+    /// default the Perpendiculars app shows it.
+    #[arg(long)]
+    qemu_window: bool,
     /// Share your Mac home folder with Windows as a drive (needs Samba:
     /// brew install samba).
     #[arg(long)]
@@ -269,10 +273,15 @@ struct SetArgs {
     /// space the next time the guest tools start. Disks can't shrink.
     #[arg(long)]
     disk: Option<String>,
-    #[arg(long, conflicts_with = "window")]
+    /// No window opens when it starts.
+    #[arg(long, conflicts_with_all = ["window", "qemu_window"])]
     headless: bool,
-    #[arg(long)]
+    /// Show the VM in a Perpendiculars window (the default).
+    #[arg(long, conflicts_with = "qemu_window")]
     window: bool,
+    /// Show the VM in QEMU's own window, for use without the app.
+    #[arg(long)]
+    qemu_window: bool,
     /// Forward a Mac port to Windows: tcp:HOST:GUEST or udp:HOST:GUEST (repeatable).
     #[arg(long = "forward")]
     forwards: Vec<String>,
@@ -506,6 +515,8 @@ fn create(a: CreateArgs) -> Result<()> {
             .transpose()?,
         display: Some(if a.headless {
             DisplayMode::Headless
+        } else if a.qemu_window {
+            DisplayMode::QemuWindow
         } else {
             DisplayMode::Window
         }),
@@ -781,6 +792,11 @@ fn start(name: &str) -> Result<()> {
             && let Ok(st) = client.status()
         {
             println!("\"{name}\" is {} ({})", st.state, st.accelerator);
+            if bundle.config().display.mode == DisplayMode::Window {
+                println!(
+                    "Its screen is in the Perpendiculars app. Without the app: perpctl set \"{name}\" --qemu-window"
+                );
+            }
             if st.watching_installer_prompt {
                 println!("First boot: Windows Setup starts by itself and needs no input.");
                 println!(
@@ -946,7 +962,7 @@ fn status_one(name: &str) -> Result<()> {
         format_size(cfg.disk.size_bytes),
         format_size(used)
     );
-    println!("  display       {:?}", cfg.display.mode);
+    println!("  display       {}", cfg.display.mode);
     for f in &cfg.network.port_forwards {
         println!(
             "  forward       {:?} localhost:{} -> {}",
@@ -1057,7 +1073,7 @@ struct VmSummary {
     screen: Option<perp_engine_api::DisplayStatus>,
     snapshots: Vec<SnapshotSummary>,
     shared_folders: Vec<perp_vm::config::SharedFolder>,
-    /// window or headless
+    /// window (the app's), qemu-window or headless
     display: String,
     port_forwards: Vec<PortForward>,
 }
@@ -1112,10 +1128,7 @@ fn summary(bundle: &VmBundle) -> VmSummary {
             .map(|r| r.engine_socket),
         screen: st.as_ref().and_then(|s| s.display.clone()),
         guest: st.and_then(|s| s.guest),
-        display: match cfg.display.mode {
-            DisplayMode::Window => "window".into(),
-            DisplayMode::Headless => "headless".into(),
-        },
+        display: cfg.display.mode.to_string(),
         port_forwards: cfg.network.port_forwards.clone(),
         shared_folders: cfg.sharing.folders.clone(),
         snapshots: bundle
@@ -1174,6 +1187,9 @@ fn set(a: SetArgs) -> Result<()> {
         }
         if a.window {
             cfg.display.mode = DisplayMode::Window;
+        }
+        if a.qemu_window {
+            cfg.display.mode = DisplayMode::QemuWindow;
         }
         if a.clear_forwards {
             cfg.network.port_forwards.clear();

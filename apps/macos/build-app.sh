@@ -56,7 +56,11 @@ if [ -n "$firmware" ]; then
   mkdir -p "$app/Contents/Resources/firmware"
   cp "$firmware/perp-aarch64-code.fd" "$firmware/perp-aarch64-vars-ms.fd" \
     "$firmware/EDK2-LICENSE.txt" "$app/Contents/Resources/firmware/"
+  if [ -f "$firmware/EDK2-THIRD-PARTY.txt" ]; then
+    cp "$firmware/EDK2-THIRD-PARTY.txt" "$app/Contents/Resources/firmware/"
+  fi
 fi
+cp "$root/THIRD_PARTY_NOTICES.md" "$root/LICENSE" "$app/Contents/Resources/"
 if [ -n "$bundled_tools" ]; then
   # ditto keeps the signatures and QEMU's entitlements.
   ditto "$bundled_tools" "$app/Contents/Resources/qemu"

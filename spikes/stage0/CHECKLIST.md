@@ -131,7 +131,10 @@ From the `perpendiculars-preview` CI download (`Perpendiculars.zip`), after
 | Logs… on a VM shows the engine, QEMU and TPM logs; Copy All and Show in Finder work | | |
 | The screen preview updates live while Windows runs; clicking it opens the Screen window | | |
 | Start opens the VM's Screen window; Windows is usable there (click, type, scroll) | | |
-| Typing in the Screen window: letters follow the Windows keyboard layout; Option works as Alt, Command as the Windows key; Cmd-Q still quits the app | | |
+| Typing in the Screen window: letters follow the Windows keyboard layout; Option works as Alt; Cmd-Q still quits the app | | |
+| Mac shortcuts: Cmd-C / Cmd-V copy and paste inside Windows (Notepad), Cmd-Z undoes, Shift-Cmd-Z redoes; Cmd alone opens Start; Cmd-E opens Explorer | | |
+| Settings… (Cmd-,) › Mac shortcuts off: Cmd is the Windows key (Cmd-C does nothing special, Ctrl-C copies) | | |
+| A VM set to "In QEMU's own window" opens QEMU's window and no Perpendiculars window; "No window" opens none | | |
 | After Cmd-Tab away and back, no key is stuck down in Windows | | |
 | The Mac pointer hides over the screen; Windows' pointer follows exactly, also after resizing the window | | |
 | Trackpad and mouse-wheel scrolling feel right in Edge and Explorer | | |

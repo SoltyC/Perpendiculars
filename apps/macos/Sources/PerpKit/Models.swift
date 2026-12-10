@@ -24,7 +24,8 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
     public let guest: GuestStatus?
     /// Missing from older perpctl versions.
     public let snapshots: [SnapshotSummary]?
-    /// "window" or "headless" (missing from older perpctl versions).
+    /// "window", "qemu-window" or "headless" (missing from older perpctl
+    /// versions); see `DisplayChoice`.
     public let display: String?
     public let portForwards: [PortForward]?
     /// Mac folders Windows sees as drives.
@@ -41,6 +42,9 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
     /// Starting or stopping: wait.
     public var isChanging: Bool { state == "starting" || state == "stopping" }
     public var hasGuestTools: Bool { guest?.connected == true }
+    public var displayChoice: DisplayChoice { DisplayChoice(rawValue: display ?? "") ?? .window }
+    /// The app opens a window with the screen when the VM starts.
+    public var opensWindow: Bool { displayChoice == .window }
 
     public var stateLabel: String {
         switch state {
@@ -252,13 +256,36 @@ public struct SetupReport: Hashable, Sendable {
 }
 
 /// The settings a stopped VM can change, turned into `perpctl set`.
+/// Where a VM's screen is shown.
+public enum DisplayChoice: String, CaseIterable, Identifiable, Sendable {
+    /// In a Perpendiculars window, which opens when the VM starts.
+    case window
+    /// In QEMU's own window (for using perpctl without the app).
+    case qemuWindow = "qemu-window"
+    /// No window opens by itself.
+    case headless
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .window: return "In a Perpendiculars window"
+        case .qemuWindow: return "In QEMU's own window"
+        case .headless: return "No window"
+        }
+    }
+
+    /// The `perpctl set` flag.
+    public var flag: String { "--\(rawValue)" }
+}
+
 public struct VMSettings: Equatable, Sendable {
     public static let gib: UInt64 = 1024 * 1024 * 1024
 
     public var cpus: Int
     public var memoryGiB: Int
     public var diskGiB: Int
-    public var showWindow: Bool
+    public var display: DisplayChoice
     public var forwards: [PortForward]
     public var sharedFolders: [SharedFolderSetting]
 
@@ -266,7 +293,7 @@ public struct VMSettings: Equatable, Sendable {
         cpus = vm.cpus
         memoryGiB = Int(vm.memoryMib / 1024)
         diskGiB = Int(vm.diskBytes / VMSettings.gib)
-        showWindow = vm.display != "headless"
+        display = vm.displayChoice
         forwards = vm.portForwards ?? []
         sharedFolders = vm.sharedFolders ?? []
     }
@@ -278,7 +305,7 @@ public struct VMSettings: Equatable, Sendable {
         if cpus != original.cpus { args += ["--cpus", "\(cpus)"] }
         if memoryGiB != original.memoryGiB { args += ["--memory", "\(memoryGiB)G"] }
         if diskGiB > original.diskGiB { args += ["--disk", "\(diskGiB)G"] }
-        if showWindow != original.showWindow { args.append(showWindow ? "--window" : "--headless") }
+        if display != original.display { args.append(display.flag) }
         if forwards != original.forwards {
             args.append("--clear-forwards")
             for f in forwards where f.isValid { args += ["--forward", f.argument] }

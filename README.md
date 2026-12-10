@@ -44,9 +44,16 @@ xattr -dr com.apple.quarantine Perpendiculars.app
 Then open it, choose **New Windows VM**, pick the Windows 11 ARM64 ISO
 (and the virtio-win ISO for drivers) and press **Start**. Windows opens in
 its own window: click into it to type and use the mouse. Keys go by their
-place on the keyboard, so Windows' own keyboard layout applies; Option is
-Alt and Command is the Windows key (Command-Q still quits the app). To
-build the app yourself: `apps/macos/build-app.sh` (needs Xcode and Rust).
+place on the keyboard, so Windows' own keyboard layout applies. Mac
+shortcuts work as on a Mac: Command-C, V, X, Z, A, S, F, T, W and the like
+reach Windows as Control-C and so on, Command on its own opens the Start
+menu, and Option is Alt (Settings… can make Command the Windows key
+instead; Command-Q always quits the app). To build the app yourself:
+`apps/macos/build-app.sh` (needs Xcode and Rust).
+
+Using `perpctl` without the app? `perpctl create … --qemu-window` (or
+`perpctl set NAME --qemu-window`) shows the VM in QEMU's own window
+instead.
 
 **The command line.** `perpctl` does everything the app does. To build it
 yourself you need [Rust](https://rustup.rs), and
@@ -140,4 +147,6 @@ instant and use space only for what changes afterwards:
 
 ## Licence
 
-Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The app
+and the preview also carry QEMU, swtpm, Samba and EDK2 under their own
+licences: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

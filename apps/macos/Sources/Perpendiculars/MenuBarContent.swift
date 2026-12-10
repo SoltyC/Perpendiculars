@@ -17,8 +17,15 @@ struct MenuBarContent: View {
         ForEach(library.vms) { vm in
             Menu("\(vm.name): \(vm.stateLabel)") {
                 if vm.isStopped {
-                    Button("Start") { library.start(vm) }
-                } else if vm.isPaused {
+                    Button("Start") {
+                        library.start(vm)
+                        if vm.opensWindow { show(vm) }
+                    }
+                } else {
+                    Button("Show Screen") { show(vm) }
+                    Divider()
+                }
+                if vm.isPaused {
                     Button("Resume") { library.resume(vm) }
                 } else if vm.isRunning {
                     Button("Shut Down") { library.shutDown(vm) }
@@ -35,5 +42,10 @@ struct MenuBarContent: View {
         }
         Button("Quit Perpendiculars") { NSApp.terminate(nil) }
             .keyboardShortcut("q")
+    }
+
+    private func show(_ vm: VMSummary) {
+        openWindow(id: "screen", value: vm.name)
+        NSApp.activate(ignoringOtherApps: true)
     }
 }

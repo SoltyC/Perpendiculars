@@ -143,14 +143,14 @@ final class PerpKitTests: XCTestCase {
         let win = VMSettings(vms[0])
         XCTAssertEqual(win.memoryGiB, 8)
         XCTAssertEqual(win.diskGiB, 128)
-        XCTAssertTrue(win.showWindow)
+        XCTAssertEqual(win.display, .window)
         XCTAssertNil(win.arguments(name: "Windows 11", from: win))
 
         var changed = win
         changed.cpus = 6
         changed.memoryGiB = 12
         changed.diskGiB = 256
-        changed.showWindow = false
+        changed.display = .headless
         changed.forwards = [PortForward(hostPort: 8080, guestPort: 80), PortForward(proto: "udp", hostPort: 0, guestPort: 53)]
         XCTAssertEqual(changed.arguments(name: "Windows 11", from: win), [
             "set", "Windows 11", "--cpus", "6", "--memory", "12G", "--disk", "256G", "--headless",
@@ -173,7 +173,10 @@ final class PerpKitTests: XCTestCase {
 
         // Removing the last forward clears them.
         let fresh = VMSettings(vms[1])
-        XCTAssertFalse(fresh.showWindow)
+        XCTAssertEqual(fresh.display, .headless)
+        var qemu = fresh
+        qemu.display = .qemuWindow
+        XCTAssertEqual(qemu.arguments(name: "Fresh", from: fresh), ["set", "Fresh", "--qemu-window"])
         var none = fresh
         none.forwards.removeAll()
         XCTAssertEqual(none.arguments(name: "Fresh", from: fresh), ["set", "Fresh", "--clear-forwards"])
@@ -276,5 +279,47 @@ final class PerpKitTests: XCTestCase {
         XCTAssertEqual(vm.screen?.width, 1280)
         XCTAssertEqual(vm.screen?.framebuffer, "/tmp/perpendiculars-501/abcd/screen.fb")
         XCTAssertEqual(vm.engineSocket, "/tmp/perpendiculars-501/abcd/engine.sock")
+    }
+
+    func testTranslatesMacShortcuts() {
+        let cmd = KeyTranslator.leftCommand
+        let ctrl = KeyTranslator.leftControl
+        let c: UInt16 = 8, e: UInt16 = 14, shift: UInt16 = 56, z: UInt16 = 6
+        func key(_ code: UInt16, _ down: Bool) -> InputEvent { .key(macKeycode: code, down: down) }
+
+        var keys = KeyTranslator()
+        // Command-C is Control-C; Windows never sees the Windows key.
+        XCTAssertEqual(keys.modifier(cmd, down: true), [])
+        XCTAssertEqual(keys.press(c), [key(ctrl, true), key(c, true), key(c, false), key(ctrl, false)])
+        XCTAssertEqual(keys.modifier(cmd, down: false), [])
+        // Shift-Command-Z: Shift passes through, Command becomes Control.
+        XCTAssertEqual(keys.modifier(shift, down: true), [key(shift, true)])
+        _ = keys.modifier(cmd, down: true)
+        XCTAssertEqual(keys.press(z), [key(ctrl, true), key(z, true), key(z, false), key(ctrl, false)])
+        _ = keys.modifier(cmd, down: false)
+        XCTAssertEqual(keys.modifier(shift, down: false), [key(shift, false)])
+        // Command on its own: a Windows key press (the Start menu).
+        _ = keys.modifier(cmd, down: true)
+        XCTAssertEqual(keys.modifier(cmd, down: false), [key(cmd, true), key(cmd, false)])
+        // Command-E (no Mac meaning): Windows-E, released with Command.
+        _ = keys.modifier(cmd, down: true)
+        XCTAssertEqual(keys.press(e), [key(cmd, true), key(e, true), key(e, false)])
+        XCTAssertEqual(keys.modifier(cmd, down: false), [key(cmd, false)])
+        // Plain typing is untouched, and a key-up nobody saw go down is dropped.
+        XCTAssertEqual(keys.keyDown(e), [key(e, true)])
+        XCTAssertEqual(keys.keyUp(e), [key(e, false)])
+        XCTAssertEqual(keys.keyUp(c), [])
+        // Losing focus lets go of whatever is held.
+        _ = keys.modifier(shift, down: true)
+        _ = keys.keyDown(e)
+        XCTAssertEqual(keys.releaseAll(), [key(e, false), key(shift, false)])
+        XCTAssertEqual(keys.releaseAll(), [])
+
+        // Off: Command is the Windows key, as on a PC.
+        var pc = KeyTranslator(macShortcuts: false)
+        XCTAssertEqual(pc.modifier(cmd, down: true), [key(cmd, true)])
+        XCTAssertEqual(pc.press(c), [key(c, true), key(c, false)])
+        XCTAssertEqual(pc.modifier(cmd, down: false), [key(cmd, false)])
+        XCTAssertEqual(pc.capsLock(), [key(KeyTranslator.capsLock, true), key(KeyTranslator.capsLock, false)])
     }
 }

@@ -32,6 +32,10 @@ struct PerpendicularsApp: App {
         }
         .defaultSize(width: 1280, height: 800)
 
+        Settings {
+            AppSettingsView()
+        }
+
         MenuBarExtra("Perpendiculars", systemImage: "rectangle.split.2x1") {
             MenuBarContent()
                 .environmentObject(library)

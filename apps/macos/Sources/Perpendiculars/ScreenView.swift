@@ -50,15 +50,19 @@ struct ScreenView: NSViewRepresentable {
     let framebuffer: String
     let engineSocket: String?
     var interactive = true
+    /// Command-C is Control-C in Windows, and so on (Settings, Keyboard).
+    @AppStorage(AppSettings.macShortcuts) private var macShortcuts = true
 
     func makeNSView(context: Context) -> VMScreenView {
         let view = VMScreenView()
-        view.configure(framebuffer: framebuffer, engineSocket: engineSocket, interactive: interactive)
+        view.configure(framebuffer: framebuffer, engineSocket: engineSocket, interactive: interactive,
+                       macShortcuts: macShortcuts)
         return view
     }
 
     func updateNSView(_ view: VMScreenView, context: Context) {
-        view.configure(framebuffer: framebuffer, engineSocket: engineSocket, interactive: interactive)
+        view.configure(framebuffer: framebuffer, engineSocket: engineSocket, interactive: interactive,
+                       macShortcuts: macShortcuts)
     }
 
     static func dismantleNSView(_ view: VMScreenView, coordinator: ()) {
@@ -78,7 +82,7 @@ final class VMScreenView: NSView {
     /// The guest's screen in pixels.
     private var screenSize = CGSize.zero
     private var buttons: UInt8 = 0
-    private var heldKeys = Set<UInt16>()
+    private var keys = KeyTranslator()
     /// Trackpad scrolling, in points, not yet sent as wheel steps.
     private var scrollRemainder = CGPoint.zero
     private var resignObserver: NSObjectProtocol?
@@ -99,7 +103,9 @@ final class VMScreenView: NSView {
         fatalError("not used")
     }
 
-    func configure(framebuffer path: String, engineSocket: String?, interactive: Bool) {
+    func configure(framebuffer path: String, engineSocket: String?, interactive: Bool,
+                   macShortcuts: Bool = true) {
+        keys.macShortcuts = macShortcuts
         if path != framebufferPath {
             framebufferPath = path
             framebuffer = nil
@@ -280,15 +286,14 @@ final class VMScreenView: NSView {
         }
     }
 
-    // Keys go by position; Windows applies its own keyboard layout.
+    // Keys go by position; Windows applies its own keyboard layout. The
+    // translator decides what Command means (KeyTranslator).
     override func keyDown(with event: NSEvent) {
-        heldKeys.insert(event.keyCode)
-        send([.key(macKeycode: event.keyCode, down: true)])
+        send(keys.keyDown(event.keyCode))
     }
 
     override func keyUp(with event: NSEvent) {
-        heldKeys.remove(event.keyCode)
-        send([.key(macKeycode: event.keyCode, down: false)])
+        send(keys.keyUp(event.keyCode))
     }
 
     /// Modifier keys, told apart left and right by the device-dependent
@@ -297,33 +302,31 @@ final class VMScreenView: NSView {
         56: 0x02, 60: 0x04, // shift
         59: 0x01, 62: 0x2000, // control
         58: 0x20, 61: 0x40, // option (Alt)
-        55: 0x08, 54: 0x10, // command (Windows key)
+        55: 0x08, 54: 0x10, // command
     ]
 
     override func flagsChanged(with event: NSEvent) {
         let code = event.keyCode
-        if code == 57 {
-            // Caps Lock reports its state, not the key: press it once.
-            send([.key(macKeycode: code, down: true), .key(macKeycode: code, down: false)])
+        if code == KeyTranslator.capsLock {
+            send(keys.capsLock())
             return
         }
         guard let bit = Self.modifierBits[code] else { return }
-        let down = event.modifierFlags.rawValue & bit != 0
-        if down { heldKeys.insert(code) } else { heldKeys.remove(code) }
-        send([.key(macKeycode: code, down: down)])
+        send(keys.modifier(code, down: event.modifierFlags.rawValue & bit != 0))
     }
 
-    /// Shortcuts with Command go to Windows too (Command is its Windows
-    /// key), except Command-Q, so the app can still quit. macOS sends no
-    /// key-up for them, so the key is pressed and released at once.
+    /// Keys with Command go to Windows too, except Command-Q, so the app
+    /// can still quit.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard interactive, window?.firstResponder === self, event.type == .keyDown else {
+        guard interactive, window?.firstResponder === self, event.type == .keyDown,
+              event.modifierFlags.contains(.command)
+        else {
             return super.performKeyEquivalent(with: event)
         }
-        if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "q" {
+        if event.charactersIgnoringModifiers == "q" {
             return super.performKeyEquivalent(with: event)
         }
-        send([.key(macKeycode: event.keyCode, down: true), .key(macKeycode: event.keyCode, down: false)])
+        send(keys.press(event.keyCode))
         return true
     }
 
@@ -347,8 +350,7 @@ final class VMScreenView: NSView {
 
     /// Lets go of every key and button Windows thinks is held.
     private func releaseEverything() {
-        var events = heldKeys.map { InputEvent.key(macKeycode: $0, down: false) }
-        heldKeys.removeAll()
+        var events = keys.releaseAll()
         if buttons != 0 {
             buttons = 0
             if let last = lastPointer { events.append(.pointer(x: last.0, y: last.1, buttons: 0)) }

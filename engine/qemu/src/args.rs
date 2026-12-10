@@ -137,8 +137,9 @@ pub fn build(spec: &LaunchSpec<'_>) -> Vec<String> {
     // Display: boot framebuffer (Microsoft Basic Display Adapter in Windows).
     push(&["-device", "ramfb"]);
     match cfg.display.mode {
-        DisplayMode::Window => push(&["-display", spec.platform.window_display]),
-        DisplayMode::Headless => push(&["-display", "none"]),
+        DisplayMode::QemuWindow => push(&["-display", spec.platform.window_display]),
+        // The app shows the screen (through VNC below), or nothing does.
+        DisplayMode::Window | DisplayMode::Headless => push(&["-display", "none"]),
     }
     // The screen for the app, through the engine: VNC on a private socket.
     push(&["-vnc", &format!("unix:{}", p(&spec.runtime.display_socket))]);
@@ -283,7 +284,14 @@ mod tests {
         assert_eq!(values(&args, "-cpu"), ["host"]);
         assert_eq!(values(&args, "-smp"), ["4"]);
         assert_eq!(values(&args, "-m"), ["5120M"]);
-        assert_eq!(values(&args, "-display"), ["cocoa"]);
+        // The app shows the screen; QEMU's window only when asked for.
+        assert_eq!(values(&args, "-display"), ["none"]);
+        let mut qemu_window = cfg.clone();
+        qemu_window.display.mode = DisplayMode::QemuWindow;
+        assert_eq!(
+            values(&build_for(&qemu_window, vec![]), "-display"),
+            ["cocoa"]
+        );
         // The app's screen: VNC on the private runtime socket only.
         let vnc = values(&args, "-vnc");
         assert_eq!(vnc.len(), 1);

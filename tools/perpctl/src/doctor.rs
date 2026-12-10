@@ -255,7 +255,7 @@ pub fn run(guest_tools_found: bool) -> Vec<Check> {
     });
 
     let library = paths::library_dir();
-    checks.push(match free_space(&library) {
+    checks.push(match paths::free_space(&library) {
         Some(free) if free >= MIN_FREE => check(
             "disk-space",
             "Free space",
@@ -314,21 +314,6 @@ fn hv_support() -> bool {
 #[cfg(not(target_os = "macos"))]
 fn hv_support() -> bool {
     false
-}
-
-/// Free bytes on the volume holding `path` (or its nearest existing parent).
-fn free_space(path: &Path) -> Option<u64> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let existing = path.ancestors().find(|p| p.exists())?;
-    let c = CString::new(existing.as_os_str().as_bytes()).ok()?;
-    // SAFETY: statvfs fills the struct for a valid path.
-    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
-        return None;
-    }
-    #[allow(clippy::unnecessary_cast)] // the field types differ between systems
-    Some(st.f_bavail as u64 * st.f_frsize as u64)
 }
 
 /// Prints the checks; returns whether VMs can start.

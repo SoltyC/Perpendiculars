@@ -70,3 +70,32 @@ pub fn ensure_private_dir(dir: &std::path::Path) -> io::Result<()> {
     }
     Ok(())
 }
+
+/// Free bytes on the volume holding `path` (or its nearest existing
+/// parent), as an unprivileged process may use them.
+#[cfg(unix)]
+pub fn free_space(path: &std::path::Path) -> Option<u64> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let existing = path.ancestors().find(|p| p.exists())?;
+    let c = CString::new(existing.as_os_str().as_bytes()).ok()?;
+    // SAFETY: statvfs fills the struct for a valid path.
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    #[allow(clippy::unnecessary_cast)] // the field types differ between systems
+    Some(st.f_bavail as u64 * st.f_frsize as u64)
+}
+
+#[cfg(all(test, unix))]
+mod free_space_tests {
+    #[test]
+    fn measures_an_existing_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let here = super::free_space(tmp.path()).unwrap();
+        assert!(here > 0);
+        // A path that doesn't exist yet: its volume.
+        assert!(super::free_space(&tmp.path().join("not/yet")).is_some());
+    }
+}

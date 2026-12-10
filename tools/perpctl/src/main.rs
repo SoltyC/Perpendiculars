@@ -1126,6 +1126,9 @@ fn status_one(name: &str) -> Result<()> {
     let (state, st) = state_of(&bundle);
     println!("{}: {state}", cfg.name);
     if let Some(st) = &st {
+        if let Some(notice) = &st.notice {
+            println!("  {notice}");
+        }
         println!("  uptime        {} s", st.uptime_secs);
         println!("  accelerator   {}", st.accelerator);
         if let Some(d) = &st.display {
@@ -1316,6 +1319,9 @@ struct VmSummary {
     discs: Vec<String>,
     uptime_secs: Option<u64>,
     accelerator: Option<String>,
+    /// While running: something to tell the user, such as why the engine
+    /// paused the VM (the Mac's disk is nearly full).
+    notice: Option<String>,
     guest: Option<perp_engine_api::GuestStatus>,
     /// While running: the Engine API's socket, for the app's input.
     engine_socket: Option<PathBuf>,
@@ -1388,6 +1394,7 @@ fn summary(bundle: &VmBundle) -> VmSummary {
             .collect(),
         uptime_secs: st.as_ref().map(|s| s.uptime_secs),
         accelerator: st.as_ref().map(|s| s.accelerator.clone()),
+        notice: st.as_ref().and_then(|s| s.notice.clone()),
         engine_socket: st
             .as_ref()
             .and_then(|_| bundle.runtime_paths().ok())

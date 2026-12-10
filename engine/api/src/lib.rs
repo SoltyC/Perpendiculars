@@ -235,6 +235,10 @@ pub struct Status {
     /// The screen, when the engine shares it.
     #[serde(default)]
     pub display: Option<DisplayStatus>,
+    /// Something the user should know, such as why the engine paused the
+    /// VM by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -522,6 +526,7 @@ mod tests {
                     accelerator: "tcg".into(),
                     uptime_secs: 3,
                     watching_installer_prompt: false,
+                    notice: None,
                     guest: None,
                     display: None,
                 })

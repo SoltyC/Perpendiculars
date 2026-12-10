@@ -49,6 +49,13 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(90);
 const CLOCK_JUMP: Duration = Duration::from_secs(5);
 /// How long to keep greeting the guest tools after a resume.
 const GREET_WINDOW: Duration = Duration::from_secs(120);
+/// Below this much free space on the bundle's volume the engine pauses the
+/// VM: a full disk stalls macOS (swap) and fails Windows' disk writes.
+const LOW_DISK: u64 = 2 << 30;
+/// The pause happens once per shortage: after the user resumes, again only
+/// once free space has been back above this.
+const LOW_DISK_REARM: u64 = 3 << 30;
+const DISK_CHECK_INTERVAL: Duration = Duration::from_secs(10);
 
 static SIGNALLED: AtomicBool = AtomicBool::new(false);
 
@@ -71,6 +78,8 @@ struct Shared {
     /// Why this VM cannot be suspended, if it cannot.
     cannot_suspend: Option<String>,
     suspend: Suspend,
+    /// Shown in the status: why the engine paused the VM by itself.
+    notice: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -418,6 +427,7 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
         usb_next: 1,
         cannot_suspend: cannot_suspend(bundle),
         suspend: Suspend::No,
+        notice: None,
     }));
 
     let listener = UnixListener::bind(&runtime.engine_socket)
@@ -463,6 +473,8 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
     // The window size the guest tools were last told (none since they
     // last connected).
     let mut guest_display_size: Option<(u32, u32)> = None;
+    let mut next_disk_check = Instant::now();
+    let mut low_disk_armed = true;
 
     loop {
         match listener.accept() {
@@ -489,6 +501,7 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
                     "STOP" => sh.state = VmState::Paused,
                     "RESUME" => {
                         sh.state = VmState::Running;
+                        sh.notice = None;
                         sync_guest_clock(&sh.agent, "resumed");
                     }
                     "POWERDOWN" | "SHUTDOWN" => {
@@ -594,6 +607,35 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
             }
         }
 
+        if Instant::now() >= next_disk_check {
+            next_disk_check = Instant::now() + DISK_CHECK_INTERVAL;
+            if let Some(free) = perp_vm::paths::free_space(bundle.root()) {
+                let mut sh = lock(&shared);
+                match low_disk(free, low_disk_armed, sh.state) {
+                    LowDisk::Pause => {
+                        low_disk_armed = false;
+                        let notice = format!(
+                            "paused: only {} left on the Mac's disk. Free some space, then resume.",
+                            perp_vm::size::format_size(free)
+                        );
+                        log(&notice);
+                        match sh.vm.pause() {
+                            Ok(()) => {
+                                sh.state = VmState::Paused;
+                                sh.notice = Some(notice);
+                            }
+                            Err(e) => log(format!("could not pause: {e}")),
+                        }
+                    }
+                    LowDisk::Rearm => {
+                        low_disk_armed = true;
+                        sh.notice = None;
+                    }
+                    LowDisk::Nothing => {}
+                }
+            }
+        }
+
         let (then_mono, then_wall) = clock_check;
         if let Ok(wall) = SystemTime::now().duration_since(then_wall)
             && wall.saturating_sub(then_mono.elapsed()) > CLOCK_JUMP
@@ -635,6 +677,25 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
         suspended,
         virtio_ready: viostor_seen == Some(true) && guest_powered_off && !suspended,
     })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LowDisk {
+    Pause,
+    Rearm,
+    Nothing,
+}
+
+/// What to do with `free` bytes left: pause a running VM once per
+/// shortage, and arm again once space is back.
+fn low_disk(free: u64, armed: bool, state: VmState) -> LowDisk {
+    if armed && free < LOW_DISK && state == VmState::Running {
+        LowDisk::Pause
+    } else if !armed && free > LOW_DISK_REARM {
+        LowDisk::Rearm
+    } else {
+        LowDisk::Nothing
+    }
 }
 
 /// Sets the guest's clock from the Mac's, when the guest tools can.
@@ -734,6 +795,7 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
             accelerator: sh.accelerator.clone(),
             uptime_secs: sh.started.elapsed().as_secs(),
             watching_installer_prompt: sh.watching_installer_prompt,
+            notice: sh.notice.clone(),
             guest: guest_status(&sh.agent),
             display: sh.display.as_ref().map(|d| d.status()),
         }),
@@ -916,4 +978,28 @@ fn usb_target(a: &perp_engine_api::UsbAttachment) -> perp_qemu::usb::Target {
 
 fn to_value<T: serde::Serialize>(v: T) -> Result<Value, ApiError> {
     serde_json::to_value(v).map_err(|e| ApiError::new("internal", e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pauses_once_per_disk_shortage() {
+        const GIB: u64 = 1 << 30;
+        // Plenty of space: nothing.
+        assert_eq!(low_disk(50 * GIB, true, VmState::Running), LowDisk::Nothing);
+        // Running low: pause, but only a running VM.
+        assert_eq!(low_disk(GIB, true, VmState::Running), LowDisk::Pause);
+        assert_eq!(low_disk(GIB, true, VmState::Paused), LowDisk::Nothing);
+        assert_eq!(low_disk(GIB, true, VmState::Stopping), LowDisk::Nothing);
+        // Resumed by the user while still low: left alone.
+        assert_eq!(low_disk(GIB, false, VmState::Running), LowDisk::Nothing);
+        assert_eq!(
+            low_disk(5 * GIB / 2, false, VmState::Running),
+            LowDisk::Nothing
+        );
+        // Space back: armed again.
+        assert_eq!(low_disk(4 * GIB, false, VmState::Running), LowDisk::Rearm);
+    }
 }

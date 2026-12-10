@@ -45,6 +45,9 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
     public let engineSocket: String?
     /// While running: the live screen (missing from older perpctl versions).
     public let screen: ScreenStatus?
+    /// While running: something to tell the user, such as why the engine
+    /// paused the VM (the Mac's disk is nearly full).
+    public let notice: String?
 
     public var snapshotList: [SnapshotSummary] { snapshots ?? [] }
     /// Not running: shut down, or suspended.

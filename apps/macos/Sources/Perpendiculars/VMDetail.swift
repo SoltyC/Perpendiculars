@@ -200,6 +200,10 @@ struct VMDetail: View {
                     Circle().fill(stateColor(vm)).frame(width: 8, height: 8)
                     Text(vm.stateLabel).foregroundStyle(.secondary)
                 }
+                if let notice = vm.notice {
+                    Label(notice, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
             }
             Spacer()
             if library.busy.contains(vm.name) || vm.isChanging {

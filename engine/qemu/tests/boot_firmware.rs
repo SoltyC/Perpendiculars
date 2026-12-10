@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Boots a real QEMU with UEFI firmware and a software TPM, then drives it
-//! over QMP. Uses whatever accelerator the host has (software emulation on
-//! non-ARM machines). Skipped when QEMU, swtpm or firmware are missing.
+//! over QMP. Uses whatever accelerator the host has: Hypervisor.framework on
+//! a Mac (opt in with PERP_RUN_HVF_TESTS=1), software emulation on non-ARM
+//! machines. Skipped when QEMU, swtpm or firmware are missing.
 
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,12 @@ use perp_vm::{HostInfo, RuntimePaths, VmBundle, VmConfig};
 
 #[test]
 fn boots_uefi_with_tpm_and_obeys_qmp() {
+    // On a Mac this boots with Hypervisor.framework, which CI runners (VMs
+    // themselves) cannot do. Opt in on a real Mac: PERP_RUN_HVF_TESTS=1.
+    if cfg!(target_os = "macos") && std::env::var_os("PERP_RUN_HVF_TESTS").is_none() {
+        eprintln!("skipping on macOS: set PERP_RUN_HVF_TESTS=1 to boot with Hypervisor.framework");
+        return;
+    }
     let tools = match QemuTools::discover() {
         Ok(t) if t.swtpm.is_some() => t,
         other => {

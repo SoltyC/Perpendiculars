@@ -20,9 +20,51 @@ in a window:
 - **Fast and light**: built directly on Apple's Hypervisor.framework, with
   snapshots and clones on APFS.
 
-> Status: **Stage 0 (feasibility)**. There is no app yet. The Stage 0 test
-> kit (capability probe and Windows boot test) is in
-> [spikes/stage0](spikes/stage0/CHECKLIST.md).
+> Status: **Stage 0 → Stage 1**. There is no app yet, but the core, the QEMU
+> engine and the `perpctl` command line work (see below). Hardware testing
+> is in progress: [spikes/stage0](spikes/stage0/CHECKLIST.md).
+
+## Try it (developer preview)
+
+There is no app yet. The `perpctl` command line can already create a
+Windows 11 VM that installs itself, and run it with QEMU on Apple's
+Hypervisor.framework. You need an Apple silicon Mac,
+[Homebrew](https://brew.sh) and [Rust](https://rustup.rs).
+
+```bash
+brew install qemu swtpm
+```
+
+```bash
+cargo build --release
+```
+
+```bash
+./target/release/perpctl info
+```
+
+Download the Windows 11 ARM64 ISO from Microsoft ("Download Windows 11 for
+Arm-based PCs") and, for network and other drivers, `virtio-win.iso` from the
+Fedora virtio-win project (stable release). Then:
+
+```bash
+./target/release/perpctl create "Windows 11" --iso ~/Downloads/Win11_ARM64.iso --drivers ~/Downloads/virtio-win.iso
+```
+
+```bash
+./target/release/perpctl start "Windows 11"
+```
+
+Windows installs without questions and logs in once by itself. Afterwards,
+detach the installer discs (this also deletes the setup disc, which holds
+your password in reversible form):
+
+```bash
+./target/release/perpctl stop "Windows 11" && ./target/release/perpctl finish-setup "Windows 11"
+```
+
+`perpctl --help` lists the other commands (`status`, `list`, `pause`,
+`resume`, `set`, `logs`, `delete`, ...).
 
 ## Documents
 

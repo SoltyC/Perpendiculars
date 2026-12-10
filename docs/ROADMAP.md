@@ -83,6 +83,27 @@ Work:
 - VM bundles on disk, raw sparse disk images.
 - Audio out (and in) through HD Audio, if the Stage 0 audit confirmed it.
 
+Progress (December 2026):
+- [x] Rust core: VM bundles and config with defaults sized to the Mac
+  (`core/vm`).
+- [x] Unattended setup: `autounattend.xml` for ARM64, ISO checks (refuses
+  x64 ISOs), ARM64 driver extraction from virtio-win, setup disc built with
+  `hdiutil`/`xorriso` (`core/unattend`).
+- [x] QEMU engine: command line for the §5 platform, firmware and swtpm
+  discovery, QMP control (`engine/qemu`).
+- [x] Engine API v1 and the per-VM engine process; it answers the
+  installer's "Press any key to boot from CD" prompt by watching the serial
+  console (`engine/api`, `engine/perp-engine`).
+- [x] `perpctl`: create, start, stop, pause, resume, reset, status, list,
+  set, finish-setup, logs, delete (`tools/perpctl`).
+- [x] Guest agent protocol, ready for Stage 2 (`core/proto`).
+- [x] CI: Linux tests boot real UEFI firmware with a TPM under QEMU; macOS
+  build and probe; Windows ARM64 type-check of the guest protocol.
+- [ ] First full unattended install on real hardware (M4 MacBook Air).
+- [ ] Bundled QEMU/EDK2/swtpm build, Secure Boot keys enrolled in our own
+  firmware build.
+- [ ] IOSurface display backend and the Swift app.
+
 Exit criteria:
 - From a fresh Mac and a downloaded ISO, a user reaches a Windows desktop with
   network and sound, without touching QEMU or a terminal.

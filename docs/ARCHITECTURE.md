@@ -45,7 +45,7 @@ the rust-vmm project, Cloud Hypervisor, libkrun.
 │  ├─ Intersect mode    one NSWindow per Windows app window           │
 │  ├─ Integration svc   clipboard, drag & drop, file shares, Dock     │
 │  └─ Menu bar extra    quick actions                                 │
-│           │  Engine API (XPC)        ▲ IOSurface frames (shared mem) │
+│           │  Engine API (JSON/socket)▲ IOSurface frames (shared mem) │
 │           ▼                          │                              │
 │  perp-engine  (one process per VM, sandboxed, hypervisor entitled)  │
 │  ├─ Engine A: QEMU + hvf accelerator     (Stages 1–4)               │
@@ -70,31 +70,39 @@ the rust-vmm project, Cloud Hypervisor, libkrun.
 | Component | Language / tech | Why |
 | --- | --- | --- |
 | Host app | Swift, SwiftUI, AppKit, Metal | Native look, windowing, Metal rendering, Keychain, Dock integration |
-| Engine API | XPC with Codable messages, mirrored as a C ABI for the Rust engine | Process isolation, crash containment |
+| Engine API | Newline-delimited JSON over a per-VM Unix socket ([ADR 0003](decisions/0003-rust-core-and-engine-transport.md)) | Process isolation, crash containment, testable anywhere |
+| Shared core | Rust crates (`perp-vm`, `perp-unattend`, `perp-proto`), C ABI for Swift | One implementation for app, CLI, engines and guest tools |
 | Native engine | Rust | Device emulation is the VM's security boundary; memory safety matters most here |
 | QEMU engine | Upstream QEMU + small patch set, C | Proven Windows ARM64 support |
 | Firmware | EDK2 `ArmVirtPkg`, built by us | Open-source UEFI with Secure Boot |
 | TPM | swtpm / libtpms | Software TPM 2.0 |
 | Guest agent and service | Rust (`windows-rs`), cross-compiled to `aarch64-pc-windows-msvc` | One language with the engine; no runtime to install |
 | Guest installer | WiX (MSI), signed | Silent install during setup, clean upgrades |
-| CLI | Swift (`perpctl`) talking to the same Engine API | Scripting and automation |
+| CLI | Rust (`perpctl`) talking to the same Engine API | First UI, then scripting and automation |
 
 ### Proposed repository layout
 
 ```
 perpendiculars/
 ├─ apps/macos/            Perpendiculars.app (Xcode project, Swift packages)
+├─ core/
+│  ├─ vm/                 perp-vm: VM bundles, config.json, defaults per Mac
+│  ├─ unattend/           perp-unattend: autounattend.xml, drivers, setup disc
+│  └─ proto/              perp-proto: guest agent protocol (host and guest)
 ├─ engine/
-│  ├─ api/                Engine API schema (shared by app, CLI and engines)
-│  ├─ native/             Rust VMM (workspace: vcpu, memory, devices, virtio …)
-│  └─ qemu/               QEMU build scripts, pinned version, patch set
+│  ├─ api/                perp-engine-api: Engine API messages and transport
+│  ├─ qemu/               perp-qemu: QEMU command line, firmware, TPM, QMP
+│  ├─ perp-engine/        the per-VM engine process
+│  └─ native/             Rust VMM (Stage 5: vcpu, memory, devices, virtio …)
 ├─ firmware/              EDK2 build, Secure Boot key enrolment, NVRAM template
 ├─ guest/windows/
 │  ├─ agent/              perp-agent (Rust)
 │  ├─ service/            perp-service (Rust)
 │  ├─ drivers/            driver sources (ours) and pinned third-party drivers
 │  └─ installer/          WiX MSI + guest tools ISO builder
-├─ tools/perpctl/         command-line tool
+├─ tools/perpctl/         command-line tool (and the perp-engine binary)
+├─ tools/perp-probe/      chip and Hypervisor.framework capability probe
+├─ spikes/                throwaway experiments (Stage 0)
 ├─ ci/                    build, signing, notarization, test-farm scripts
 └─ docs/                  architecture, roadmap, ADRs
 ```
@@ -170,8 +178,17 @@ Windows Settings.
 
 ## 4. Engine API
 
-A small, versioned API every engine implements. Messages are defined once in
-`engine/api` and generated for Swift and Rust.
+A small, versioned API every engine implements, defined in `engine/api`.
+It is newline-delimited JSON over a Unix socket at
+`<runtime dir>/<vm id>/engine.sock`, for example:
+
+```
+→ {"id": 1, "method": "status"}
+← {"id": 1, "result": {"state": "running", "accelerator": "hvf", ...}}
+```
+
+Implemented today: `hello`, `status`, `pause`, `resume`, `power_button`,
+`reset`, `force_stop`, `send_key`. The full planned surface:
 
 ```
 create(config) / destroy
@@ -202,7 +219,7 @@ alone**, and our drivers add speed and integration afterwards.
 | Interrupts | GICv3 | inbox | QEMU: emulated. Native: in-kernel `hv_gic` (macOS 15+) |
 | Timers | ARM generic timer | inbox | Virtual timer handled by HVF |
 | Firmware | EDK2 UEFI with Secure Boot, ACPI tables | — | Enrol Microsoft's 2023 Secure Boot certificates (Microsoft's 2011 certificates expire during 2026), keeping the 2011 ones for older install media |
-| TPM | TPM 2.0 (CRB interface) via swtpm | inbox | State stored per VM, encrypted with a key in the Keychain |
+| TPM | TPM 2.0 via swtpm (TIS interface in the QEMU engine) | inbox | State stored per VM, encrypted with a key in the Keychain |
 | Boot disk | NVMe | inbox (`stornvme`) | Lets Windows install without extra drivers |
 | Fast disk | virtio-blk | virtio-win `viostor` | Optional switch after install |
 | Network | virtio-net | virtio-win `NetKVM` (ARM64) | Installed from the guest tools ISO during setup |

@@ -265,6 +265,11 @@ dependencies = [
 [[package]]
 name = "perp-proto"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "perp-qemu"

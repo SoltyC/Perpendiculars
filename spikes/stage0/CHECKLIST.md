@@ -46,6 +46,49 @@ driver gap. Copy this file to `results/<chip>-<macOS>.md` (for example
 | Local account possible (which bypass command worked) | | |
 | Reaches the desktop | | |
 
+## 3b. Unattended install with perpctl
+
+The same install, but automated by Perpendiculars' own engine. Build it
+first (needs Rust from rustup.rs):
+
+```bash
+cargo build --release
+```
+
+```bash
+./target/release/perpctl info
+```
+
+```bash
+./target/release/perpctl create "Windows 11" --iso ~/Downloads/Win11_ARM64.iso --drivers ~/Downloads/virtio-win.iso
+```
+
+```bash
+./target/release/perpctl start "Windows 11"
+```
+
+| Check | Result | Notes |
+| --- | --- | --- |
+| `perpctl info` shows hvf and finds QEMU, swtpm, firmware | | |
+| `create` accepts the ISO and lists the drivers it found | | |
+| Installer starts without pressing a key (engine.log: "installer prompt on the console") | | |
+| No questions during setup (if the product-key page appears without a key, note it) | | |
+| Logs in by itself once, then the setup script runs (C:\Windows\Temp\perpendiculars-setup.log) | | |
+| Network works straight away (NetKVM installed from the setup disc) | | |
+| Computer name, language, keyboard and time zone are right | | |
+| `perpctl stop` shuts Windows down cleanly | | |
+| `perpctl finish-setup`, then `start` boots straight into Windows | | |
+
+If something fails, `perpctl logs "Windows 11" --lines 100` shows the
+engine, QEMU, TPM and firmware console logs.
+
+Optional: boot test on real hardware (UEFI firmware + TPM under
+Hypervisor.framework, about a second):
+
+```bash
+PERP_RUN_HVF_TESTS=1 cargo test -p perp-qemu --test boot_firmware
+```
+
 ## 4. In Windows
 
 | Check | How | Result |

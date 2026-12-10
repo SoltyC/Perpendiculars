@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # Copyright 2026 The Perpendiculars Authors
 # SPDX-License-Identifier: Apache-2.0
-"""Makes QEMU, swtpm and Samba from Homebrew self-contained, for the app.
+"""Makes QEMU, swtpm and Samba self-contained, for the app.
 
-    tools/bundle/bundle-macos-tools.py [--with-smbclient] OUT_DIR
+    tools/bundle/bundle-macos-tools.py [--qemu PREFIX] [--with-smbclient] OUT_DIR
 
 Copies the programs the engine runs and every library they load (except
 macOS's own) into OUT_DIR:
@@ -18,10 +18,16 @@ macOS's own) into OUT_DIR:
 and rewrites the library paths to point inside OUT_DIR (@rpath), then signs
 everything again (ad hoc), keeping QEMU's Hypervisor.framework entitlement.
 OUT_DIR goes to Perpendiculars.app/Contents/Resources/qemu, where the engine
-looks first. Needs macOS with Homebrew and `brew install qemu swtpm samba`.
+looks first. Needs macOS with Homebrew and `brew install swtpm samba`.
+
+--qemu PREFIX takes QEMU from our own build (tools/bundle/build-qemu.sh: the
+release pinned in qemu.pin, with our patches); without it, from Homebrew
+(`brew install qemu`). Its libraries (glib, pixman, ...) come from Homebrew
+either way.
 
 QEMU and Samba are GPL: SOURCES.txt says where their sources are, and CI
-publishes the source archives beside the binaries (brew fetch).
+publishes the source archives beside the binaries (brew fetch, and QEMU's
+pinned archive with our patches).
 --with-smbclient adds Samba's client too, for testing the bundled server.
 """
 
@@ -119,6 +125,15 @@ def entitlements(path):
 def main():
     args = sys.argv[1:]
     programs = dict(PROGRAMS)
+    own_qemu = None
+    if "--qemu" in args:
+        i = args.index("--qemu")
+        if i + 1 >= len(args):
+            sys.exit(__doc__)
+        own_qemu = os.path.abspath(args[i + 1])
+        del args[i:i + 2]
+        if not os.path.isfile(os.path.join(own_qemu, "PERP-BUILD.txt")):
+            sys.exit(f"{own_qemu} is not a build from tools/bundle/build-qemu.sh")
     if "--with-smbclient" in args:
         args.remove("--with-smbclient")
         programs["smbclient"] = ("samba", ["bin/smbclient", "bin/samba-dot-org-smbclient"])
@@ -136,27 +151,33 @@ def main():
     ents = {}
     packages = set()
     for name, (package, rels) in programs.items():
-        src = next((os.path.join(prefix, r) for r in rels
-                    if os.path.exists(os.path.join(prefix, r))), None)
+        base = prefix
+        if package == "qemu" and own_qemu:
+            base = own_qemu
+        src = next((os.path.join(base, r) for r in rels
+                    if os.path.exists(os.path.join(base, r))), None)
         if src is None:
+            if base == own_qemu:
+                sys.exit(f"{name} not found under {own_qemu}")
             sys.exit(f"{name} not found under {prefix}: brew install {package}")
         real = os.path.realpath(src)
         dest = os.path.join(out, "bin", name)
         ents[dest] = entitlements(real)
         todo.append((real, dest, real, []))
-        packages.add(package)
+        if base == prefix:
+            packages.add(package)
     ents[os.path.join(out, "bin", "qemu-system-aarch64")].update(HYPERVISOR)
 
     # QEMU's data (keymaps, option ROMs), without the big firmware images:
     # Perpendiculars brings its own firmware.
-    qemu_share = os.path.join(prefix, "share", "qemu")
+    qemu_share = os.path.join(own_qemu or prefix, "share", "qemu")
     shutil.copytree(os.path.realpath(qemu_share), os.path.join(out, "share", "qemu"),
                     ignore=shutil.ignore_patterns("edk2-*", "*.fd", "firmware"))
 
     # QEMU's loadable modules, if this build has them (found at ../lib/qemu).
     qemu_exe = todo[0][0]
     modules = os.path.join(prefix, "opt", "qemu", "lib", "qemu")
-    if os.path.isdir(modules):
+    if not own_qemu and os.path.isdir(modules):
         os.makedirs(os.path.join(out, "lib", "qemu"))
         for f in sorted(os.listdir(modules)):
             src = os.path.realpath(os.path.join(modules, f))
@@ -238,6 +259,14 @@ def main():
     # Where it all came from, for the licences.
     info = json.loads(run("brew", "info", "--json=v2", "--installed"))
     lines = ["Built from Homebrew packages; sources at the URLs below.", ""]
+    if own_qemu:
+        with open(os.path.join(own_qemu, "PERP-BUILD.txt")) as fh:
+            build = dict(line.rstrip("\n").split(": ", 1) if ": " in line else ("name", line.strip())
+                         for line in fh if line.strip())
+        lines = ["QEMU is our own build; the rest comes from Homebrew packages.",
+                 "Sources at the URLs below.", "",
+                 f"qemu {build['name'].split()[-1]} (GPL-2.0-only) {build['source']}"
+                 f" (sha256 {build['sha256']}; our patches: {build['patches']})"]
     for f in sorted(info.get("formulae", []), key=lambda f: f["name"]):
         if f["name"] not in packages:
             continue
@@ -252,6 +281,8 @@ def main():
     lic_dir = os.path.join(out, "licenses")
     os.makedirs(lic_dir)
     missing = []
+    if own_qemu:
+        shutil.copytree(os.path.join(own_qemu, "licenses"), os.path.join(lic_dir, "qemu"))
     for name in sorted(packages):
         keg = os.path.realpath(os.path.join(prefix, "opt", name))
         found = [f for f in sorted(os.listdir(keg)) if licence_file.match(f)

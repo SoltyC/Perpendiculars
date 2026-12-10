@@ -27,7 +27,7 @@ run on real Apple hardware yet. Everything so far is verified on Linux
 | CLI | `tools/perpctl` | `main.rs`, `doctor.rs`; `tests/e2e.rs` boots real UEFI + TPM under QEMU |
 | Windows guest tools | `guest/windows/service` | `perp-service.exe` (SYSTEM service) + `perp-agent.exe` (per-user: clipboard, drive mapping) |
 | Mac app (SwiftUI) | `apps/macos` | Drives `perpctl --json`; `build-app.sh` makes `Perpendiculars.app` (`--guest-tools`, `--firmware`) |
-| Bundled QEMU, swtpm, Samba | `tools/bundle/bundle-macos-tools.py` | Homebrew's builds made self-contained (`@rpath`, ad-hoc signed, QEMU keeps the hypervisor entitlement) |
+| Bundled QEMU, swtpm, Samba | `tools/bundle/bundle-macos-tools.py`, `build-qemu.sh`, `qemu.pin`, `patches/qemu/` | Our QEMU build (pinned release + our patches) and Homebrew's swtpm, Samba and libraries made self-contained (`@rpath`, ad-hoc signed, QEMU keeps the hypervisor entitlement) |
 | UEFI firmware | `tools/firmware/build-edk2.sh` | EDK2 `edk2-stable202608` ArmVirtQemu with Secure Boot + TPM 2.0; Microsoft keys enrolled with `virt-fw-vars` |
 | Docs | `README.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/decisions/0001–0004` | ADR 0001 (HVF + QEMU first) is still "Proposed"; ADR 0004 is SMB shared folders |
 | Hardware test list | `spikes/stage0/CHECKLIST.md` | What the owner runs on the M4 |
@@ -111,7 +111,7 @@ run on real Apple hardware yet. Everything so far is verified on Linux
    smbd. The preview's codesign uses `--preserve-metadata=entitlements`
    and CI checks QEMU still has `com.apple.security.hypervisor`.
    `SOURCES.txt` lists every package, version, licence and source URL
-   (QEMU and Samba are GPL).
+   (QEMU and Samba are GPL). QEMU is now our own build (item 17).
 6. Fixed a race in `perp-service`: it now joins the relay before its first
    Hello, so an agent that connects at that moment still announces the
    clipboard (found as a flaky Linux test).
@@ -246,11 +246,26 @@ run on real Apple hardware yet. Everything so far is verified on Linux
     rules, the guest's mode choice and worker, service ↔ agent relay, e2e
     against real QEMU (forwarded), suspend test now on virtio-gpu. Not
     tested with Windows (M4 checklist).
+17. Our own QEMU: `tools/bundle/build-qemu.sh` builds the release pinned
+    in `tools/bundle/qemu.pin` (11.1.3, checked by SHA-256; the archive's
+    size matched the one Homebrew fetched and verified) with the patches
+    in `tools/bundle/patches/qemu/` (none yet; that's where the IOSurface
+    display patch will go), configured `--without-default-features` plus
+    only what the engine uses (aarch64, HVF, TCG, VNC, Cocoa, Core Audio,
+    slirp, libusb, TPM; no qemu-img). CI's bundled-tools job builds it
+    (cached on the pin, script, patches and the Homebrew library
+    versions), bundles it with `bundle-macos-tools.py --qemu PREFIX`,
+    publishes the archive and the patches with the other sources, and
+    runs the TPM/Secure Boot, display, suspend and SMB tests on it. The
+    build was not run in the development container (its safety check
+    refuses running downloaded source), so CI is its first run.
 
 ## Next steps, in order
 
-1. Bundling follow-up: pin our own builds instead of whatever Homebrew
-   has that day.
+1. Bundling follow-up: QEMU is pinned (item 17); swtpm, Samba and the
+   libraries (glib, pixman, libslirp, libusb, ...) still come from
+   whatever Homebrew has that day. Pin those next (sources with SHA-256,
+   like `qemu.pin`), Samba first (biggest, and the one CI saw flake).
 2. Display follow-ups: try the screen window on the M4 (keyboard
    layouts, the Mac shortcuts, trackpad scroll speed, the hidden Mac
    pointer); zero-copy (IOSurface + Metal) if copying frames costs too

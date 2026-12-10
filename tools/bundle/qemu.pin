@@ -1,0 +1,7 @@
+# The QEMU release Perpendiculars ships, built by tools/bundle/build-qemu.sh.
+# Sourced by bash and read by bundle-macos-tools.py: NAME="value" lines only.
+# To move to a new release, change all three and check the archive's
+# signature (the .sig beside it on download.qemu.org) before committing.
+QEMU_VERSION="11.1.3"
+QEMU_URL="https://download.qemu.org/qemu-11.1.3.tar.xz"
+QEMU_SHA256="5a8289c7940dc77d3873c81a6c29ba3afe1446fc9d36e77fa1658cdbecb84b22"

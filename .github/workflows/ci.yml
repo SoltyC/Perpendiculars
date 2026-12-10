@@ -149,21 +149,41 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - run: brew install qemu swtpm samba mtools dosfstools
+      # QEMU is our own build of the release pinned in tools/bundle/qemu.pin;
+      # its libraries, swtpm and Samba come from Homebrew.
+      - run: brew install ninja pkgconf glib pixman libslirp libusb swtpm samba mtools dosfstools
+      - name: Versions of QEMU's libraries (part of the build cache key)
+        run: brew list --versions glib pixman libslirp libusb | tee qemu-deps.txt
+      - uses: actions/cache@v4
+        id: qemu-cache
+        with:
+          path: build/qemu-prefix
+          key: qemu-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/bundle/qemu.pin', 'tools/bundle/build-qemu.sh', 'tools/bundle/patches/qemu/**', 'qemu-deps.txt') }}
+      - name: Build QEMU (pinned release, our patches)
+        if: steps.qemu-cache.outputs.cache-hit != 'true'
+        run: tools/bundle/build-qemu.sh build/qemu-prefix
+      - run: cat build/qemu-prefix/PERP-BUILD.txt
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p perp-qemu --no-run
       - name: Bundle QEMU, swtpm and Samba
         run: |
-          python3 tools/bundle/bundle-macos-tools.py build/qemu
-          python3 tools/bundle/bundle-macos-tools.py --with-smbclient build/qemu-test
+          python3 tools/bundle/bundle-macos-tools.py --qemu build/qemu-prefix build/qemu
+          python3 tools/bundle/bundle-macos-tools.py --qemu build/qemu-prefix --with-smbclient build/qemu-test
+          grep -q "^qemu .*our patches" build/qemu/SOURCES.txt
           ls build/qemu/licenses
           test -d build/qemu/licenses/qemu && test -d build/qemu/licenses/samba
-      # The GPL wants the sources beside the binaries: the archives Homebrew
-      # built them from.
+      # The GPL wants the sources beside the binaries: QEMU's pinned archive
+      # with our patches, and the archives Homebrew built the rest from.
       - name: Source archives of the bundled packages
         run: |
-          mkdir -p sources
+          mkdir -p sources/qemu-patches
+          . tools/bundle/qemu.pin
+          archive="build/sources/$(basename "$QEMU_URL")"
+          [ -f "$archive" ] || curl --fail --location --retry 5 -sS -o "$archive" --create-dirs "$QEMU_URL"
+          echo "$QEMU_SHA256  $archive" | shasum -a 256 -c
+          cp "$archive" sources/
+          cp tools/bundle/patches/qemu/* sources/qemu-patches/
           while read -r pkg; do
             if brew fetch --quiet --build-from-source "$pkg"; then
               cp "$(brew --cache --build-from-source "$pkg")" sources/
@@ -184,7 +204,7 @@ jobs:
           merge-multiple: true
           path: build/firmware
       # From here on only the bundled copies exist.
-      - run: brew uninstall --ignore-dependencies qemu swtpm samba
+      - run: brew uninstall --ignore-dependencies swtpm samba glib pixman libslirp libusb
       - name: The bundled programs start and load nothing from Homebrew
         run: |
           for p in qemu-system-aarch64 swtpm smbd pdbedit samba-dcerpcd; do

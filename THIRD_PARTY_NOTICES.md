@@ -53,7 +53,8 @@ TianoCore EDK2 by `tools/firmware/build-edk2.sh`, unmodified.
 `perpctl`, the engine and the guest tools are built with the crates listed
 in `RUST-CRATES.txt` (made by `tools/licenses/rust-crates.py`, which fails
 CI when a crate's licence is not one we accept). They are all under
-permissive licences (MIT, Apache-2.0, BSD, Zlib and similar).
+permissive licences (MIT, Apache-2.0, BSD, Zlib and similar). Their
+licence and notice texts are in `RUST-CRATE-LICENSES.txt`, beside it.
 
 ## virtio-win drivers
 

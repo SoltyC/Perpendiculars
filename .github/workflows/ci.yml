@@ -33,7 +33,9 @@ jobs:
         run: for f in spikes/stage0/*.sh tools/perp-probe/build.sh tools/firmware/build-edk2.sh apps/macos/build-app.sh tools/release/sign-macos.sh tools/release/make-dmg.sh; do bash -n "$f"; done
       - run: python3 -m py_compile tools/bundle/bundle-macos-tools.py
       - name: Every Rust crate has a licence we accept
-        run: python3 tools/licenses/rust-crates.py > /dev/null
+        run: |
+          cargo fetch --locked
+          python3 tools/licenses/rust-crates.py --texts /tmp/texts.txt > /dev/null
 
   firmware:
     name: UEFI firmware (Secure Boot)
@@ -302,7 +304,8 @@ jobs:
         run: |
           mkdir notices
           cp src/THIRD_PARTY_NOTICES.md src/LICENSE notices/
-          (cd src && python3 tools/licenses/rust-crates.py) > notices/RUST-CRATES.txt
+          (cd src && cargo fetch --locked && python3 tools/licenses/rust-crates.py --texts ../notices/RUST-CRATE-LICENSES.txt) > notices/RUST-CRATES.txt
+          grep -q "^MIT License" notices/RUST-CRATE-LICENSES.txt
       - name: Command-line tools with the guest tools beside them
         run: |
           mkdir perpendiculars-preview

@@ -164,7 +164,8 @@ run on real Apple hardware yet. Everything so far is verified on Linux
     Homebrew package's licence files into `qemu/licenses/`; the firmware
     build writes `EDK2-THIRD-PARTY.txt` (OpenSSL, Mbed TLS, Brotli, ...);
     `tools/licenses/rust-crates.py` lists the Rust crates and fails CI on
-    an unexpected licence; the macos-tools job publishes the source
+    an unexpected licence, and with `--texts` gathers their licence texts
+    (`RUST-CRATE-LICENSES.txt` in the app and the preview); the macos-tools job publishes the source
     archives of every bundled package as `perpendiculars-sources` (GPL).
 
 11. Releases (docs/RELEASING.md): `tools/release/sign-macos.sh` (ad hoc,
@@ -185,9 +186,8 @@ run on real Apple hardware yet. Everything so far is verified on Linux
 
 ## Next steps, in order
 
-1. Bundling follow-ups: pin our own builds instead of whatever Homebrew has that day. The Rust crates'
-   licence texts (MIT and Apache need their notices) are only listed, not
-   included: generate them with cargo-about.
+1. Bundling follow-up: pin our own builds instead of whatever Homebrew
+   has that day.
 2. Display follow-ups: try the screen window on the M4 (keyboard
    layouts, the Mac shortcuts, trackpad scroll speed, the hidden Mac
    pointer); zero-copy (IOSurface + Metal) if copying frames costs too

@@ -10,7 +10,9 @@ run on real Apple hardware yet. Everything so far is verified on Linux
   `claude/great-mccarthy-jum13s`). Use the branch your session names; open no
   PR unless asked.
 - Commit trailers: the `Co-Authored-By` and `Claude-Session` lines your
-  session gives.
+  session gives, plus the owner as co-author on every commit (their
+  request, from 10 December 2026), with their GitHub no-reply address:
+  `Co-Authored-By: SoltyC <142778469+SoltyC@users.noreply.github.com>`.
   Put no model names in commits or code.
 - Never ship or redistribute Windows images or product keys.
 

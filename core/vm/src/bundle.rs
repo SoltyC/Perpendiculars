@@ -391,8 +391,17 @@ impl VmBundle {
 
     /// Takes the bundle's run lock without waiting. `Ok(None)` means another
     /// process (a running engine) holds it.
+    ///
+    /// With the lock, it first finishes a snapshot restore that was cut
+    /// short, so nothing starts or changes a VM whose files are half
+    /// swapped. The lock is released when a process dies, so holding it
+    /// means no restore is under way.
     pub fn try_lock(&self) -> Result<Option<BundleLock>, BundleError> {
-        BundleLock::try_acquire(&self.root.join(".lock"))
+        let Some(lock) = BundleLock::try_acquire(&self.root.join(".lock"))? else {
+            return Ok(None);
+        };
+        self.recover_interrupted_restore()?;
+        Ok(Some(lock))
     }
 
     pub fn is_running(&self) -> bool {

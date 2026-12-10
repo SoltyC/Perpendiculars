@@ -117,10 +117,10 @@ Progress (December 2026):
 - [x] QEMU, swtpm and Samba inside the app: Homebrew's builds made
   self-contained by `tools/bundle/bundle-macos-tools.py`, checked in CI
   with Homebrew's copies uninstalled (boot with TPM and Secure Boot, SMB).
-- [x] QEMU is our own build: the release pinned in `tools/bundle/qemu.pin`
-  (checked by SHA-256) with our patch folder, only the features the engine
-  uses, built and tested in CI. swtpm, Samba and the libraries still come
-  from Homebrew; pinning them is next.
+- [x] QEMU and Samba are our own builds: the releases pinned in
+  `tools/bundle/*.pin` (checked by SHA-256) with our patch folders, only
+  the features the engine uses, built and tested in CI. swtpm and the
+  libraries still come from Homebrew; pinning them is next.
 - [x] First Mac app (`apps/macos`): VM list, live screen preview, controls,
   New VM sheet, menu-bar menu; it drives `perpctl` (`--json`).
 - [x] Snapshots (disk, UEFI variables and TPM together), clones with a new

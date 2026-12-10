@@ -27,7 +27,7 @@ run on real Apple hardware yet. Everything so far is verified on Linux
 | CLI | `tools/perpctl` | `main.rs`, `doctor.rs`; `tests/e2e.rs` boots real UEFI + TPM under QEMU |
 | Windows guest tools | `guest/windows/service` | `perp-service.exe` (SYSTEM service) + `perp-agent.exe` (per-user: clipboard, drive mapping) |
 | Mac app (SwiftUI) | `apps/macos` | Drives `perpctl --json`; `build-app.sh` makes `Perpendiculars.app` (`--guest-tools`, `--firmware`) |
-| Bundled QEMU, swtpm, Samba | `tools/bundle/bundle-macos-tools.py`, `build-qemu.sh`, `qemu.pin`, `patches/qemu/` | Our QEMU build (pinned release + our patches) and Homebrew's swtpm, Samba and libraries made self-contained (`@rpath`, ad-hoc signed, QEMU keeps the hypervisor entitlement) |
+| Bundled QEMU, swtpm, Samba | `tools/bundle/bundle-macos-tools.py`, `build-qemu.sh`, `build-samba.sh`, `*.pin`, `patches/` | Our QEMU and Samba builds (pinned releases + our patches) and Homebrew's swtpm and libraries made self-contained (`@rpath`, ad-hoc signed, QEMU keeps the hypervisor entitlement) |
 | UEFI firmware | `tools/firmware/build-edk2.sh` | EDK2 `edk2-stable202608` ArmVirtQemu with Secure Boot + TPM 2.0; Microsoft keys enrolled with `virt-fw-vars` |
 | Docs | `README.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/decisions/0001–0004` | ADR 0001 (HVF + QEMU first) is still "Proposed"; ADR 0004 is SMB shared folders |
 | Hardware test list | `spikes/stage0/CHECKLIST.md` | What the owner runs on the M4 |
@@ -261,6 +261,14 @@ run on real Apple hardware yet. Everything so far is verified on Linux
     refuses running downloaded source). On CI it builds in under 3 minutes
     (then cached), the bundle shrank from 128 to 118 libraries (129 MiB),
     and every test on the bundled tools passed with it (58607e9).
+19. Our own Samba, the same way: `tools/bundle/build-samba.sh` builds the
+    release in `samba.pin` (4.25.2; signature checked with Samba's key
+    before pinning) as a plain file server (no AD DC, LDAP, winbind,
+    printing or Python; MIT Kerberos from Homebrew as in Homebrew's own
+    formula; every module built in, so nothing is looked up under the
+    build's paths after bundling), with `patches/samba/`. CI builds it
+    (cached), bundles it with `--samba PREFIX` and runs the SMB test with
+    share listing on it.
 18. Windows' pointer as the Mac pointer (resizable display). Reading
     QEMU's source showed that with virtio-gpu the guest's pointer never
     reaches the screen picture: QEMU's VNC server sends it only to clients
@@ -279,10 +287,11 @@ run on real Apple hardware yet. Everything so far is verified on Linux
 
 ## Next steps, in order
 
-1. Bundling follow-up: QEMU is pinned (item 17); swtpm, Samba and the
-   libraries (glib, pixman, libslirp, libusb, ...) still come from
-   whatever Homebrew has that day. Pin those next (sources with SHA-256,
-   like `qemu.pin`), Samba first (biggest, and the one CI saw flake).
+1. Bundling follow-up: QEMU and Samba are pinned (items 17, 19); swtpm
+   (with libtpms) and the libraries (glib, gnutls, krb5, ...) still come
+   from whatever Homebrew has that day. swtpm next; its sources are on
+   GitHub (stefanberger/swtpm, libtpms), so the environment needs
+   codeload.github.com.
 2. Display follow-ups: try the screen window on the M4 (keyboard
    layouts, the Mac shortcuts, trackpad scroll speed, the hidden Mac
    pointer); zero-copy (IOSurface + Metal) if copying frames costs too

@@ -1,0 +1,9 @@
+# The Samba release Perpendiculars ships, built by tools/bundle/build-samba.sh.
+# Sourced by bash and read by bundle-macos-tools.py: NAME="value" lines only.
+# To move to a new release, change all three and check the signature first:
+# the .tar.asc beside the archive signs the uncompressed .tar, with Samba's
+# key 81F5 E283 2BD2 545A 1897 B713 AA99 442F B680 B620
+# (https://download.samba.org/pub/samba/samba-pubkey.asc).
+SAMBA_VERSION="4.25.2"
+SAMBA_URL="https://download.samba.org/pub/samba/stable/samba-4.25.2.tar.gz"
+SAMBA_SHA256="d9b01dace5cadbc39f103eec4def471edce9af6c84f5ade95ecf47ddf0509f26"

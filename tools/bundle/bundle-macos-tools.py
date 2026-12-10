@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Makes QEMU, swtpm and Samba self-contained, for the app.
 
-    tools/bundle/bundle-macos-tools.py [--qemu PREFIX] [--with-smbclient] OUT_DIR
+    tools/bundle/bundle-macos-tools.py [--qemu PREFIX] [--samba PREFIX]
+                                       [--with-smbclient] OUT_DIR
 
 Copies the programs the engine runs and every library they load (except
 macOS's own) into OUT_DIR:
@@ -20,10 +21,11 @@ everything again (ad hoc), keeping QEMU's Hypervisor.framework entitlement.
 OUT_DIR goes to Perpendiculars.app/Contents/Resources/qemu, where the engine
 looks first. Needs macOS with Homebrew and `brew install swtpm samba`.
 
---qemu PREFIX takes QEMU from our own build (tools/bundle/build-qemu.sh: the
-release pinned in qemu.pin, with our patches); without it, from Homebrew
-(`brew install qemu`). Its libraries (glib, pixman, ...) come from Homebrew
-either way.
+--qemu PREFIX and --samba PREFIX take QEMU and Samba from our own builds
+(tools/bundle/build-qemu.sh, build-samba.sh: the releases pinned in
+qemu.pin and samba.pin, with our patches); without them, from Homebrew
+(`brew install qemu samba`). The libraries they use (glib, gnutls, ...)
+come from Homebrew either way.
 
 QEMU and Samba are GPL: SOURCES.txt says where their sources are, and CI
 publishes the source archives beside the binaries (brew fetch, and QEMU's
@@ -125,15 +127,18 @@ def entitlements(path):
 def main():
     args = sys.argv[1:]
     programs = dict(PROGRAMS)
-    own_qemu = None
-    if "--qemu" in args:
-        i = args.index("--qemu")
-        if i + 1 >= len(args):
-            sys.exit(__doc__)
-        own_qemu = os.path.abspath(args[i + 1])
-        del args[i:i + 2]
-        if not os.path.isfile(os.path.join(own_qemu, "PERP-BUILD.txt")):
-            sys.exit(f"{own_qemu} is not a build from tools/bundle/build-qemu.sh")
+    own = {}   # package -> prefix of our own build
+    for package in ("qemu", "samba"):
+        flag = "--" + package
+        if flag in args:
+            i = args.index(flag)
+            if i + 1 >= len(args):
+                sys.exit(__doc__)
+            own[package] = os.path.abspath(args[i + 1])
+            del args[i:i + 2]
+            if not os.path.isfile(os.path.join(own[package], "PERP-BUILD.txt")):
+                sys.exit(f"{own[package]} is not a build from tools/bundle/build-{package}.sh")
+    own_qemu = own.get("qemu")
     if "--with-smbclient" in args:
         args.remove("--with-smbclient")
         programs["smbclient"] = ("samba", ["bin/smbclient", "bin/samba-dot-org-smbclient"])
@@ -151,14 +156,15 @@ def main():
     ents = {}
     packages = set()
     for name, (package, rels) in programs.items():
-        base = prefix
-        if package == "qemu" and own_qemu:
-            base = own_qemu
+        base = own.get(package, prefix)
+        if base != prefix:
+            # Homebrew's paths without its opt/<package>/ part.
+            rels = [r.removeprefix(f"opt/{package}/") for r in rels]
         src = next((os.path.join(base, r) for r in rels
                     if os.path.exists(os.path.join(base, r))), None)
         if src is None:
-            if base == own_qemu:
-                sys.exit(f"{name} not found under {own_qemu}")
+            if base != prefix:
+                sys.exit(f"{name} not found under {base}")
             sys.exit(f"{name} not found under {prefix}: brew install {package}")
         real = os.path.realpath(src)
         dest = os.path.join(out, "bin", name)
@@ -251,22 +257,26 @@ def main():
                 continue
             ident, deps, rpaths = load_commands(p)
             for d in deps + rpaths:
-                if prefix in d or "/Cellar/" in d or d.startswith("/usr/local/"):
+                if (prefix in d or "/Cellar/" in d or d.startswith("/usr/local/")
+                        or any(b in d for b in own.values())):
                     leaks.append(f"{p}: {d}")
     if leaks:
-        sys.exit("still pointing into Homebrew:\n" + "\n".join(leaks))
+        sys.exit("still pointing outside the bundle:\n" + "\n".join(leaks))
 
     # Where it all came from, for the licences.
     info = json.loads(run("brew", "info", "--json=v2", "--installed"))
     lines = ["Built from Homebrew packages; sources at the URLs below.", ""]
-    if own_qemu:
-        with open(os.path.join(own_qemu, "PERP-BUILD.txt")) as fh:
+    licences = {"qemu": "GPL-2.0-only", "samba": "GPL-3.0-or-later"}
+    if own:
+        names = " and ".join(sorted(own))
+        lines = [f"Our own builds of {names}; the rest comes from Homebrew packages.",
+                 "Sources at the URLs below.", ""]
+    for package, base in sorted(own.items()):
+        with open(os.path.join(base, "PERP-BUILD.txt")) as fh:
             build = dict(line.rstrip("\n").split(": ", 1) if ": " in line else ("name", line.strip())
                          for line in fh if line.strip())
-        lines = ["QEMU is our own build; the rest comes from Homebrew packages.",
-                 "Sources at the URLs below.", "",
-                 f"qemu {build['name'].split()[-1]} (GPL-2.0-only) {build['source']}"
-                 f" (sha256 {build['sha256']}; our patches: {build['patches']})"]
+        lines.append(f"{package} {build['name'].split()[-1]} ({licences[package]}) {build['source']}"
+                     f" (sha256 {build['sha256']}; our patches: {build['patches']})")
     for f in sorted(info.get("formulae", []), key=lambda f: f["name"]):
         if f["name"] not in packages:
             continue
@@ -281,8 +291,8 @@ def main():
     lic_dir = os.path.join(out, "licenses")
     os.makedirs(lic_dir)
     missing = []
-    if own_qemu:
-        shutil.copytree(os.path.join(own_qemu, "licenses"), os.path.join(lic_dir, "qemu"))
+    for package, base in sorted(own.items()):
+        shutil.copytree(os.path.join(base, "licenses"), os.path.join(lic_dir, package))
     for name in sorted(packages):
         keg = os.path.realpath(os.path.join(prefix, "opt", name))
         found = [f for f in sorted(os.listdir(keg)) if licence_file.match(f)

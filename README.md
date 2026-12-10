@@ -20,20 +20,35 @@ in a window:
 - **Fast and light**: built directly on Apple's Hypervisor.framework, with
   snapshots and clones on APFS.
 
-> Status: **Stage 0 → Stage 1**. There is no app yet, but the core, the QEMU
-> engine and the `perpctl` command line work (see below). Hardware testing
-> is in progress: [spikes/stage0](spikes/stage0/CHECKLIST.md).
+> Status: **Stage 1, with early Stage 2 pieces**. A first Mac app, the core,
+> the QEMU engine, the `perpctl` command line and the Windows guest tools
+> (shared clipboard, clean shutdown) are built; hardware testing is in
+> progress: [spikes/stage0](spikes/stage0/CHECKLIST.md).
 
 ## Try it (developer preview)
 
-There is no app yet. The `perpctl` command line can already create a
-Windows 11 VM that installs itself, and run it with QEMU on Apple's
-Hypervisor.framework. You need an Apple silicon Mac,
-[Homebrew](https://brew.sh) and [Rust](https://rustup.rs).
+You need an Apple silicon Mac with macOS 14 or later and
+[Homebrew](https://brew.sh) (for QEMU and swtpm, which are not bundled yet):
 
 ```bash
 brew install qemu swtpm
 ```
+
+**The app.** Each green CI run (the repository's **Actions** tab) offers a
+`perpendiculars-preview` download with `Perpendiculars.zip`: the app with
+`perpctl`, the engine and the Windows guest tools inside. It is not
+notarized yet, so after unzipping, clear the download flag once:
+
+```bash
+xattr -dr com.apple.quarantine Perpendiculars.app
+```
+
+Then open it, choose **New Windows VM**, pick the Windows 11 ARM64 ISO
+(and the virtio-win ISO for drivers) and press **Start**. To build the app
+yourself: `apps/macos/build-app.sh` (needs Xcode and Rust).
+
+**The command line.** `perpctl` does everything the app does. To build it
+you also need [Rust](https://rustup.rs).
 
 ```bash
 cargo build --release

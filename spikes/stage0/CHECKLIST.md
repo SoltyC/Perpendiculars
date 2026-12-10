@@ -100,6 +100,20 @@ Hypervisor.framework, about a second):
 PERP_RUN_HVF_TESTS=1 cargo test -p perp-qemu --test boot_firmware
 ```
 
+## 3c. The app
+
+From the `perpendiculars-preview` CI download (`Perpendiculars.zip`), after
+`xattr -dr com.apple.quarantine Perpendiculars.app`. It shows the VMs
+`perpctl` made, so this can follow 3b.
+
+| Check | Result | Notes |
+| --- | --- | --- |
+| The app opens and lists the VM with its state | | |
+| The screen preview updates while Windows runs | | |
+| Shut Down, Start, Restart and Pause/Resume work from the window and from the menu-bar menu | | |
+| New Windows VM: a second VM can be created and starts installing | | |
+| Quitting the app leaves running VMs running | | |
+
 ## 4. In Windows
 
 | Check | How | Result |

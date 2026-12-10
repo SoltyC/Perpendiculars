@@ -112,7 +112,10 @@ Progress (December 2026):
 - [ ] First full unattended install on real hardware (M4 MacBook Air).
 - [ ] Bundled QEMU/EDK2/swtpm build, Secure Boot keys enrolled in our own
   firmware build.
-- [ ] IOSurface display backend and the Swift app.
+- [x] First Mac app (`apps/macos`): VM list, live screen preview, controls,
+  New VM sheet, menu-bar menu; it drives `perpctl` (`--json`).
+- [ ] IOSurface display backend (the VM's screen inside the app; QEMU's own
+  window shows it today).
 
 Exit criteria:
 - From a fresh Mac and a downloaded ISO, a user reaches a Windows desktop with

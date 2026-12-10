@@ -18,8 +18,9 @@
 #
 # Kerberos is MIT's (Homebrew's krb5 on macOS, as Homebrew's own Samba does),
 # not the embedded Heimdal, which is for domain controllers.
-# macOS: brew install gnutls krb5 bison pkgconf (Python 3, Perl and flex come
-#   with the system and Xcode's tools)
+# macOS: brew install gnutls krb5 bison readline pkgconf (Python 3, Perl and
+#   flex come with the system and Xcode's tools; macOS's own readline is
+#   libedit, which smbclient's line editing doesn't compile against)
 # Linux (to try the build): apt-get install libgnutls28-dev libkrb5-dev
 #   pkg-config python3 perl bison flex
 # The source archive is kept in $PERP_SOURCE_CACHE (default build/sources).
@@ -82,8 +83,9 @@ if [ "$(uname -s)" = Darwin ]; then
     # Not every Samba target takes gnutls' flags from pkg-config; Homebrew's
     # own builds get its include folder from its compiler wrapper.
     brew_prefix="$(brew --prefix)"
-    export CFLAGS="-I$brew_prefix/include${CFLAGS:+ $CFLAGS}"
-    export LDFLAGS="-L$brew_prefix/lib${LDFLAGS:+ $LDFLAGS}"
+    readline="$(brew --prefix readline)"
+    export CFLAGS="-I$readline/include -I$brew_prefix/include${CFLAGS:+ $CFLAGS}"
+    export LDFLAGS="-L$readline/lib -L$brew_prefix/lib${LDFLAGS:+ $LDFLAGS}"
 fi
 
 rm -rf "$prefix"

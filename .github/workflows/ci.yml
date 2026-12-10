@@ -152,12 +152,12 @@ jobs:
       # QEMU, Samba and swtpm are our own builds of the releases pinned in
       # tools/bundle/*.pin; their libraries come from Homebrew.
       - run: |
-          brew install ninja pkgconf glib pixman libslirp libusb gnutls krb5 bison \
+          brew install ninja pkgconf glib pixman libslirp libusb gnutls krb5 bison readline \
             autoconf automake libtool openssl@3 json-glib libtasn1 mtools dosfstools
       - name: Versions of the libraries (part of the build cache keys)
         run: |
           brew list --versions glib pixman libslirp libusb | tee qemu-deps.txt
-          brew list --versions gnutls krb5 | tee samba-deps.txt
+          brew list --versions gnutls krb5 readline | tee samba-deps.txt
           brew list --versions glib json-glib libtasn1 openssl@3 | tee swtpm-deps.txt
       - uses: actions/cache@v4
         id: qemu-cache

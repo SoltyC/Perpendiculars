@@ -475,7 +475,7 @@ Then the polish items (the owner: "finish with the polish"):
    language uses an input method (ja, zh, ko). On ISO keyboards the app
    swaps the `§` and `` ` `` key codes so each key types what its place
    says in Windows (`KeyTranslator.isoKeyboard`).
-7. **Microphone** (this commit). QEMU's Core Audio driver only played
+7. **Microphone** (3a36554). QEMU's Core Audio driver only played
    sound. `tools/bundle/patches/qemu/0001-coreaudio-input.patch` adds
    recording from the Mac's default input: the device stays in its own
    format (32-bit float at its rate; up to two channels), an IOProc fills
@@ -493,8 +493,7 @@ Then the polish items (the owner: "finish with the polish"):
    to 11.1.3, and its new code, built against stub Core Audio/QEMU
    headers, passed a test of mono, 4-channel, non-interleaved, overflow,
    device switch, refused format and no-device cases under ASan/UBSan.
-   Not compiled against the real SDK until CI's bundled-tools job, and not
-   heard on a Mac. Also checked: a saved state from `hda-output` restores
+   CI run 48663344328 built it with the real SDK; not yet heard on a Mac. Also checked: a saved state from `hda-output` restores
    into `hda-duplex` (same vmstate), so VMs suspended by older builds
    resume; Windows sees the microphone after its next restart.
 
@@ -504,6 +503,11 @@ session could reach; ask for it.
 
 ## Where CI stands at handoff
 
+- 3a36554 (microphone, on top of Retina c10c929 and keyboard 6dc2b5f):
+  run 48663344328 all green: Linux, Windows, firmware, the macOS app
+  build (so the Retina and keyboard Swift compiles), bundled tools (our
+  QEMU with the Core Audio patch; its version names `coreaudio-input`)
+  and the developer preview bundle. The entries below are older.
 - 7a16ed0 (low disk): Linux, Windows, firmware and the macOS app build
   green (so the third session's Swift changes compile); the bundled-tools
   job was still running.

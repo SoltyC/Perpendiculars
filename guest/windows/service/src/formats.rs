@@ -120,7 +120,7 @@ pub fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
     }
     // Most 32-bit DIBs leave the fourth byte at zero: that means opaque.
     if bits == 32 && !any_alpha {
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
     }

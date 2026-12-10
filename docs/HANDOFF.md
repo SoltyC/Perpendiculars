@@ -258,7 +258,9 @@ run on real Apple hardware yet. Everything so far is verified on Linux
     publishes the archive and the patches with the other sources, and
     runs the TPM/Secure Boot, display, suspend and SMB tests on it. The
     build was not run in the development container (its safety check
-    refuses running downloaded source), so CI is its first run.
+    refuses running downloaded source). On CI it builds in under 3 minutes
+    (then cached), the bundle shrank from 128 to 118 libraries (129 MiB),
+    and every test on the bundled tools passed with it (58607e9).
 18. Windows' pointer as the Mac pointer (resizable display). Reading
     QEMU's source showed that with virtio-gpu the guest's pointer never
     reaches the screen picture: QEMU's VNC server sends it only to clients

@@ -9,6 +9,10 @@
 //! refuses it. Needs the firmware built by `tools/firmware/build-edk2.sh`:
 //! set PERP_TEST_FIRMWARE_DIR to its output folder. Also needs QEMU, swtpm,
 //! mkfs.vfat and mtools; skipped without them.
+//!
+//! With PERP_TEST_SIGNED_EFI set to a program signed by Microsoft's UEFI CA
+//! (an arm64 `shimaa64.efi.signed`), it also checks that signed programs
+//! still start with the keys enrolled.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -64,12 +68,14 @@ fn refuses_unsigned_bootloaders_with_microsofts_keys() {
         ..tools.clone()
     };
 
+    const SHELL: &[&str] = &["UEFI Interactive Shell"];
     // Without keys (setup mode), anything boots: the disk and console work.
     let open = boot(
         tmp.path(),
         "Open",
         &firmware("perp-aarch64-vars.fd", false),
         &esp,
+        SHELL,
     );
     assert_eq!(open.0, Outcome::Ran, "{}", open.1);
 
@@ -78,9 +84,31 @@ fn refuses_unsigned_bootloaders_with_microsofts_keys() {
         "Locked",
         &firmware(OWN_FIRMWARE_VARS, true),
         &esp,
+        SHELL,
     );
     assert_eq!(locked.0, Outcome::Refused, "{}", locked.1);
     assert!(locked.1.contains("Secure Boot"), "{}", locked.1);
+
+    let Some(signed) = std::env::var_os("PERP_TEST_SIGNED_EFI").map(PathBuf::from) else {
+        eprintln!("not checking a signed program: PERP_TEST_SIGNED_EFI is not set");
+        return;
+    };
+    let signed_esp = tmp.path().join("signed.img");
+    make_esp(&signed_esp, &signed).expect("FAT disk with the signed program");
+    // shim starts, then looks for its next stage (grub), which isn't there.
+    let shim = boot(
+        tmp.path(),
+        "Signed",
+        &firmware(OWN_FIRMWARE_VARS, true),
+        &signed_esp,
+        &[
+            "grubaa64.efi",
+            "start_image",
+            "Failed to open",
+            "fbaa64.efi",
+        ],
+    );
+    assert_eq!(shim.0, Outcome::Ran, "{}", shim.1);
 }
 
 /// A FAT disk with `program` as the removable-media bootloader.
@@ -117,7 +145,7 @@ fn make_esp(path: &Path, program: &Path) -> Result<(), String> {
 }
 
 /// Starts a VM whose disk is `esp` and watches its console.
-fn boot(dir: &Path, name: &str, tools: &QemuTools, esp: &Path) -> (Outcome, String) {
+fn boot(dir: &Path, name: &str, tools: &QemuTools, esp: &Path, ran: &[&str]) -> (Outcome, String) {
     let host = HostInfo {
         chip: "Test".into(),
         performance_cores: 2,
@@ -148,7 +176,7 @@ fn boot(dir: &Path, name: &str, tools: &QemuTools, esp: &Path) -> (Outcome, Stri
     let deadline = Instant::now() + Duration::from_secs(240);
     let outcome = loop {
         let text = std::fs::read_to_string(&serial).unwrap_or_default();
-        if text.contains("UEFI Interactive Shell") {
+        if ran.iter().any(|m| text.contains(m)) {
             break Some(Outcome::Ran);
         }
         if text.contains("Access Denied") || text.contains("Security Violation") {

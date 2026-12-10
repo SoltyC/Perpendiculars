@@ -1,4 +1,4 @@
-# Handoff — 10 December 2026
+# Handoff — 10 December 2026 (second session)
 
 Perpendiculars is a free, Apache-2.0 alternative to Parallels: Windows 11
 ARM64 on Apple silicon (M1–M6), seamless from macOS, needing only the user's
@@ -6,11 +6,11 @@ own Windows licence. The owner tests on an **M4 MacBook Air**. Nothing has
 run on real Apple hardware yet. Everything so far is verified on Linux
 (QEMU/TCG), in CI (macOS VM runner and Windows runner), or by compiling only.
 
-- Branch: `claude/great-mccarthy-jum13s`. Commit and push only there, and
-  open no PR unless asked.
-- Commit trailers:
-  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and
-  `Claude-Session: https://claude.ai/code/session_013tqswE9Qh5D5wxSDSqMGnk`.
+- Branch: `claude/focused-archimedes-scg4h8` (continues from
+  `claude/great-mccarthy-jum13s`). Use the branch your session names; open no
+  PR unless asked.
+- Commit trailers: the `Co-Authored-By` and `Claude-Session` lines your
+  session gives.
   Put no model names in commits or code.
 - Never ship or redistribute Windows images or product keys.
 
@@ -26,7 +26,8 @@ run on real Apple hardware yet. Everything so far is verified on Linux
 | Engine API + engine process | `engine/api`, `engine/perp-engine` | NDJSON over a per-VM Unix socket; `agent.rs` = host side of guest channel; `pasteboard.rs` = macOS clipboard |
 | CLI | `tools/perpctl` | `main.rs`, `doctor.rs`; `tests/e2e.rs` boots real UEFI + TPM under QEMU |
 | Windows guest tools | `guest/windows/service` | `perp-service.exe` (SYSTEM service) + `perp-agent.exe` (per-user: clipboard, drive mapping) |
-| Mac app (SwiftUI) | `apps/macos` | Drives `perpctl --json`; `build-app.sh` makes `Perpendiculars.app` |
+| Mac app (SwiftUI) | `apps/macos` | Drives `perpctl --json`; `build-app.sh` makes `Perpendiculars.app` (`--guest-tools`, `--firmware`) |
+| UEFI firmware | `tools/firmware/build-edk2.sh` | EDK2 `edk2-stable202608` ArmVirtQemu with Secure Boot + TPM 2.0; Microsoft keys enrolled with `virt-fw-vars` |
 | Docs | `README.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/decisions/0001–0004` | ADR 0001 (HVF + QEMU first) is still "Proposed"; ADR 0004 is SMB shared folders |
 | Hardware test list | `spikes/stage0/CHECKLIST.md` | What the owner runs on the M4 |
 
@@ -37,6 +38,16 @@ run on real Apple hardware yet. Everything so far is verified on Linux
   both), set, finish-setup, screenshot, logs and delete. It also has
   `snapshot take|list|restore|rename|delete`, `clone`, `rename`,
   `share list|add|remove`, `info [--json]` and `doctor [--json]`.
+- **Firmware with Secure Boot:** QEMU's own aarch64 firmware (Homebrew's)
+  has no Secure Boot. We build EDK2 ourselves (CI job "UEFI firmware",
+  cached on the script's hash) and enroll Microsoft's OEM PK, both KEKs and
+  all Microsoft db certs. `QemuTools::discover` prefers it in
+  `Contents/Resources/firmware` or `<perpctl dir>/firmware`.
+  `engine/qemu/tests/secure_boot.rs` boots the engine's real command line
+  with an unsigned bootloader: it runs with empty vars and is refused
+  ("Access Denied") with the Microsoft vars. EDK2 is pinned to 202608
+  because 202611 doesn't map the TPM in PEI (faults in `Tcg2ConfigPei`);
+  worth reporting upstream.
 - **Guest tools:**
   - Guest info and clean shutdown.
   - Time sync after the Mac sleeps.
@@ -65,77 +76,57 @@ run on real Apple hardware yet. Everything so far is verified on Linux
   - Settings sheet: CPUs, memory, disk growth, window, port forwards and
     shared folders.
   - Snapshots section, Clone and Rename.
+  - Logs window, and Check Setup (runs `perpctl doctor --json`): a banner
+    under the VM list while something required is missing, a sheet with
+    every check and one `brew install …` to copy, and a fresh check when
+    the app comes back to the front.
 - **CI** (`.github/workflows/ci.yml`):
   - The Linux job runs fmt, clippy and the full tests, including the e2e
     QEMU boot and a real Samba test.
   - The macOS job builds, tests and runs the Swift tests, then builds the
-    app.
+    app. It also runs the real SMB test against Homebrew's Samba (now
+    required to pass).
+  - The firmware job builds EDK2 and runs the Secure Boot test.
   - The Windows job runs clippy and tests, and builds the ARM64 `.exe`
     files.
-  - The preview job publishes `perpendiculars-preview` (CLI and guest
-    tools) and `Perpendiculars.zip`.
+  - The preview job publishes `perpendiculars-preview` (CLI, guest tools,
+    `firmware/`) and `Perpendiculars.zip` (with all of them inside).
 
-Last pushed commit: `5ba4410` (shared folders). CI is green on all four jobs.
+## Done in the second session
 
-## Uncommitted when this was written
-
-These were in the working tree and should be committed with this file:
-
-- `tools/perpctl/src/doctor.rs` plus wiring in `main.rs`: `perpctl doctor
-  [--json]` checks:
-  - Apple silicon, the macOS version, HVF (`kern.hv_support`);
-  - QEMU (8.2 or later), firmware and Secure Boot keys, swtpm;
-  - the ISO tool, Samba, the guest tools and free space.
-
-  It gives fixes and exits 1 if anything required is missing. Tested here
-  and clean under clippy for Linux and macOS.
-- `core/unattend/src/drivers.rs`: `which` made `pub` for doctor.
-- `guest/windows/service/src/{agent.rs,shares.rs}`: drive mapping retries on
-  transient network errors (`is_transient_error`, 24 tries, 5 s apart).
-  Tested, and clean under Windows clippy.
-- `apps/macos/…/LogsSheet.swift`, `Perpctl.logs()`, and a "Logs…" link in
-  `VMDetail`. Not compiled yet: CI is the only Swift compiler.
+1. Samba on macOS: `SmbTools::discover` finds Homebrew's
+   `samba-dot-org-smbd` (and `pdbedit` in `<prefix>/bin`). CI proved it: the
+   real SMB3-with-signing test passes on the macOS runner.
+2. App side of doctor (see above); `perpctl` inside the app finds the
+   bundled guest tools in `Contents/Resources/GuestTools`.
+3. README/CHECKLIST: `perpctl doctor` first, Check Setup, Logs, Secure Boot.
+4. Our own Secure Boot firmware (see above). This was the firmware half of
+   the Stage 1 item "Bundled QEMU/EDK2/swtpm".
 
 ## Next steps, in order
 
-1. **Fix Samba discovery on macOS (a real bug, found in CI).** Homebrew
-   installs the server as `/opt/homebrew/sbin/samba-dot-org-smbd`, not
-   `smbd`. `SmbTools::discover()` in `engine/qemu/src/smb.rs` only looks for
-   `smbd`, so shared folders never start on a Mac.
-   - Add `samba-dot-org-smbd` to the candidates in `/opt/homebrew/sbin` and
-     `/usr/local/sbin`.
-   - Check that `pdbedit` is at `/opt/homebrew/bin/pdbedit`.
-   - The CI step "Shared folders with Homebrew's Samba" reported success
-     although the test printed `skipping`: `! grep -q …` doesn't trip
-     `bash -e`. Replace it with `if grep -q skipping smb-test.log; then
-     exit 1; fi`. Once it passes for real, consider removing
-     `continue-on-error`.
-2. Finish the app side of doctor:
-   - Load `perpctl doctor --json` in `Library`.
-   - Show a banner when any check is `missing`, plus a "Check Setup" sheet.
-   - Ignore the `guest-tools` warning when the app bundles
-     `Resources/GuestTools`.
-   - `HostSummary.samba` already exists for the Settings note.
-3. Commit, push and watch CI. The Swift code is only ever compiled there.
-   Use the watcher loop on `gh api repos/SoltyC/Perpendiculars/actions/runs?head_sha=…`.
-4. Update `README.md`/`CHECKLIST.md` for `perpctl doctor` (a good first step
-   on the M4) and the app's Logs window.
-5. Then, from the roadmap:
-   - an IOSurface display in the app (QEMU's Cocoa window is used today);
-   - bundling QEMU, EDK2 (our own Secure Boot keys), swtpm and Samba in the
-     app;
-   - display resizing (needs a Windows display driver);
-   - USB passthrough;
-   - suspend/resume. QEMU's NVMe device can't migrate, so this needs
-     virtio-blk or another approach.
-6. After the M4 tests, offer to mark ADR 0001 accepted.
+1. Bundle QEMU and swtpm (and Samba) in the app so Homebrew isn't needed:
+   a macOS CI job building pinned versions into
+   `Contents/Resources/qemu/{bin,share}` (`tools.rs` already looks for
+   `Resources/qemu/bin/<name>`), with `install_name_tool`/rpath fixes for
+   their dylibs (glib, pixman, libtpms, gnutls, ...). Then doctor's fixes
+   change accordingly.
+2. IOSurface display in the app (QEMU's Cocoa window is used today).
+3. Display resizing (needs `viogpudo` and virtio-gpu; agent sets the mode).
+4. USB passthrough (QMP `device_add usb-host`; listing devices from IOKit).
+5. Suspend/resume: QEMU's NVMe device can't migrate, so this needs
+   virtio-blk or another approach.
+6. After the M4 tests (including `msinfo32` showing Secure Boot **On**),
+   offer to mark ADR 0001 accepted.
 
 ## Not verified anywhere yet (needs the M4)
 
 These are all in `spikes/stage0/CHECKLIST.md`:
 
 - **Install:** HVF boot, the full unattended Windows 11 install, NetKVM
-  drivers.
+  drivers, and Windows booting with our firmware with Secure Boot on (only
+  tested with an unsigned bootloader under TCG; never with Windows' own
+  Microsoft-signed boot manager).
 - **Guest tools on real Windows:**
   - service install and the agent at logon;
   - clipboard with real apps;
@@ -152,7 +143,8 @@ These are all in `spikes/stage0/CHECKLIST.md`:
 
 ## Environment notes for the next session
 
-- Rust 1.100.1 locally, matching CI. Clippy 1.100 wants `as_chunks` rather
+- CI uses stable Rust (1.100 when written); the container may have an older
+  one (1.97 in the second session), so CI's clippy can be stricter. Clippy 1.100 wants `as_chunks` rather
   than `chunks_exact` with a constant.
 - Lint all three targets before pushing:
   - `cargo clippy --workspace --all-targets -- -D warnings`
@@ -161,8 +153,14 @@ These are all in `spikes/stage0/CHECKLIST.md`:
 - Windows binaries can't be linked here (cargo-xwin needs aka.ms, which the
   proxy blocks); CI builds them.
 - There's no Swift toolchain here.
-- The container had `samba` and `smbclient` installed with apt for the SMB
-  test. A fresh container skips that test unless they're installed.
+- A fresh container lacks QEMU, swtpm, Samba and the EDK2 cross compiler;
+  `apt-get install qemu-system-arm qemu-efi-aarch64 qemu-utils swtpm
+  swtpm-tools samba smbclient xorriso mtools dosfstools gcc-aarch64-linux-gnu
+  acpica-tools uuid-dev` and `pip install virt-firmware` bring everything.
+  The EDK2 build takes about two minutes on 4 cores; run the Secure Boot
+  test with `PERP_TEST_FIRMWARE_DIR=<out dir>`.
+- Lint with `rustup target add aarch64-apple-darwin aarch64-pc-windows-msvc`
+  for the cross-target clippy runs (no linking needed).
 - `smbd` signals its whole process group when it exits. Anything that
   starts it directly must `setsid` first (libslirp does).
 - Never run destructive git commands (`git checkout -- .`, `reset --hard`)

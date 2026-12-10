@@ -16,9 +16,10 @@ run on real Apple hardware yet. Everything so far is verified on Linux
 
 ## Start here
 
-- **State:** everything listed below builds and passes CI. On ab404ad
-  every build and test job passed (the preview bundle job was still
-  running when this was written; check the Actions tab). Nothing has run
+- **State:** everything listed below builds and passes CI: run
+  48494952176 on ab404ad passed every job, the preview bundle included
+  (only the draft release is skipped, as on every push without a `v*`
+  tag). Later commits only change Markdown, which CI skips. Nothing has run
   on a real Mac with Windows yet; that is the next milestone.
 - **The owner, on the M4:** download `perpendiculars-preview` from the
   latest green CI run (Actions tab), then work through

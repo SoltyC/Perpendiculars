@@ -166,6 +166,13 @@ run on real Apple hardware yet. Everything so far is verified on Linux
     an unexpected licence; the macos-tools job publishes the source
     archives of every bundled package as `perpendiculars-sources` (GPL).
 
+11. Releases (docs/RELEASING.md): `tools/release/sign-macos.sh` (ad hoc,
+    or Developer ID with the hardened runtime when the secrets exist) and
+    `tools/release/make-dmg.sh` (disk image; signed, notarized and stapled
+    with the secrets). Every CI run makes `Perpendiculars-<version>.dmg`;
+    a `v*` tag makes a draft GitHub release with it, the preview, the
+    third-party sources and SHA256SUMS.
+
 ## Next steps, in order
 
 1. Bundling follow-ups: Samba starts `samba-dcerpcd` from its compiled-in

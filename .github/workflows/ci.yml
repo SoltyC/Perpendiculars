@@ -30,7 +30,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - name: Shell scripts parse
-        run: for f in spikes/stage0/*.sh tools/perp-probe/build.sh tools/firmware/build-edk2.sh apps/macos/build-app.sh; do bash -n "$f"; done
+        run: for f in spikes/stage0/*.sh tools/perp-probe/build.sh tools/firmware/build-edk2.sh apps/macos/build-app.sh tools/release/sign-macos.sh tools/release/make-dmg.sh; do bash -n "$f"; done
       - run: python3 -m py_compile tools/bundle/bundle-macos-tools.py
       - name: Every Rust crate has a licence we accept
         run: python3 tools/licenses/rust-crates.py > /dev/null
@@ -321,11 +321,24 @@ jobs:
           mkdir -p Perpendiculars.app/Contents/Resources/firmware
           cp perp-firmware/* Perpendiculars.app/Contents/Resources/firmware/
           tar -xzf perp-qemu-macos/perp-qemu-macos.tar.gz -C Perpendiculars.app/Contents/Resources
-          codesign --force --deep --preserve-metadata=entitlements --sign - Perpendiculars.app
-          # QEMU keeps the right to use Hypervisor.framework.
-          codesign -d --entitlements - --xml Perpendiculars.app/Contents/Resources/qemu/bin/qemu-system-aarch64 | grep -q com.apple.security.hypervisor
-          codesign --verify --deep --strict Perpendiculars.app
+      # Developer ID signing and notarization once the repository has the
+      # secrets (docs/RELEASING.md); ad hoc until then.
+      - name: Sign the app and make the disk image
+        env:
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          MACOS_SIGNING_CERT_P12_BASE64: ${{ secrets.MACOS_SIGNING_CERT_P12_BASE64 }}
+          MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+          NOTARY_API_KEY_P8_BASE64: ${{ secrets.NOTARY_API_KEY_P8_BASE64 }}
+          NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_API_ISSUER: ${{ secrets.NOTARY_API_ISSUER }}
+        run: |
+          version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Perpendiculars.app/Contents/Info.plist)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]] && [ "${GITHUB_REF#refs/tags/v}" != "$version" ]; then
+            echo "::error::tag ${GITHUB_REF#refs/tags/} but the app says $version"; exit 1
+          fi
+          src/tools/release/sign-macos.sh Perpendiculars.app
           ditto -c -k --keepParent Perpendiculars.app Perpendiculars.zip
+          src/tools/release/make-dmg.sh Perpendiculars.app "Perpendiculars-$version.dmg"
       # Best effort: GitHub's Macs cannot use Hypervisor.framework, so the VM
       # is emulated and only gets as far as the firmware.
       - name: Screenshots of the app with a running VM
@@ -362,3 +375,34 @@ jobs:
           path: |
             perpendiculars-preview.tar.gz
             Perpendiculars.zip
+            Perpendiculars-*.dmg
+
+  # A tag like v0.1.0 makes a draft release with the disk image, the
+  # command-line preview and the sources of everything bundled.
+  release:
+    name: Draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, preview]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: perpendiculars-preview
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: perpendiculars-sources
+          path: sources
+      - name: Make the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          tar -czf "dist/perpendiculars-$TAG-third-party-sources.tar.gz" -C sources .
+          (cd dist && sha256sum * > SHA256SUMS)
+          cat dist/SHA256SUMS
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --draft \
+            --title "Perpendiculars ${TAG#v}" \
+            --notes "Draft: see docs/RELEASING.md for the checklist before publishing."

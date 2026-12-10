@@ -135,6 +135,10 @@ Progress (December 2026):
 - [x] Mac shortcuts in Windows (Command-C is Control-C, Command alone opens
   Start; a setting makes Command the Windows key), and the app's window as
   the default display (QEMU's own window on request).
+- [x] Release pipeline: disk image on every build; a tag makes a draft
+  release with the third-party sources; Developer ID signing and
+  notarization switch on with the repository secrets (needs the Apple
+  Developer Program account from Stage 0).
 - [ ] Zero-copy display: an IOSurface-backed framebuffer and a Metal view
   (the app copies each changed frame into a CGImage today).
 

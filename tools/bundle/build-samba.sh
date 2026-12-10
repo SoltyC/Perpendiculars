@@ -34,27 +34,36 @@ jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
 
 # shellcheck source=samba.pin
 . "$here/samba.pin"
-archive="$cache/$(basename "$SAMBA_URL")"
 
 sha256() {
     if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1
     else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 
-if [ ! -f "$archive" ] || [ "$(sha256 "$archive")" != "$SAMBA_SHA256" ]; then
-    echo "downloading $SAMBA_URL"
-    curl --fail --location --retry 5 --silent --show-error -o "$archive.part" "$SAMBA_URL"
-    mv "$archive.part" "$archive"
-fi
-got="$(sha256 "$archive")"
-if [ "$got" != "$SAMBA_SHA256" ]; then
-    echo "$archive: SHA-256 is $got, samba.pin says $SAMBA_SHA256" >&2
-    exit 1
-fi
+# fetch URL SHA256: the archive in the cache, checked.
+fetch() {
+    local file="$cache/$(basename "$1")"
+    if [ ! -f "$file" ] || [ "$(sha256 "$file")" != "$2" ]; then
+        echo "downloading $1" >&2
+        curl --fail --location --retry 5 --silent --show-error -o "$file.part" "$1"
+        mv "$file.part" "$file"
+    fi
+    local got
+    got="$(sha256 "$file")"
+    if [ "$got" != "$2" ]; then
+        echo "$file: SHA-256 is $got, samba.pin says $2" >&2
+        exit 1
+    fi
+    echo "$file"
+}
+archive="$(fetch "$SAMBA_URL" "$SAMBA_SHA256")"
+yapp="$(fetch "$PARSE_YAPP_URL" "$PARSE_YAPP_SHA256")"
 
 rm -rf "$work"
 mkdir -p "$work"
 tar -xf "$archive" -C "$work"
+tar -xf "$yapp" -C "$work"
+export PERL5LIB="$work/$(basename "$yapp" .tar.gz)/lib${PERL5LIB:+:$PERL5LIB}"
 src="$work/samba-$SAMBA_VERSION"
 patches=()
 for p in "$here"/patches/samba/*.patch; do

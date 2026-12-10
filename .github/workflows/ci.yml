@@ -193,7 +193,8 @@ jobs:
           mkdir -p sources/qemu-patches sources/samba-patches
           . tools/bundle/qemu.pin
           . tools/bundle/samba.pin
-          for pair in "$QEMU_URL $QEMU_SHA256" "$SAMBA_URL $SAMBA_SHA256"; do
+          for pair in "$QEMU_URL $QEMU_SHA256" "$SAMBA_URL $SAMBA_SHA256" \
+                      "$PARSE_YAPP_URL $PARSE_YAPP_SHA256"; do
             set -- $pair
             archive="build/sources/$(basename "$1")"
             [ -f "$archive" ] || curl --fail --location --retry 5 -sS -o "$archive" --create-dirs "$1"

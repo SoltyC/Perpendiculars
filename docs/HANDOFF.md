@@ -14,6 +14,22 @@ run on real Apple hardware yet. Everything so far is verified on Linux
   Put no model names in commits or code.
 - Never ship or redistribute Windows images or product keys.
 
+## Start here
+
+- **State:** everything listed below builds and passes CI. On ab404ad
+  every build and test job passed (the preview bundle job was still
+  running when this was written; check the Actions tab). Nothing has run
+  on a real Mac with Windows yet; that is the next milestone.
+- **The owner, on the M4:** download `perpendiculars-preview` from the
+  latest green CI run (Actions tab), then work through
+  `spikes/stage0/CHECKLIST.md`. When anything goes wrong, run
+  `perpctl diagnose "Windows 11"` (or **Save Diagnostics** in the app's
+  Logs sheet), read the file it puts on the Desktop, and send it.
+- **The next development session:** read this file, then
+  `docs/ARCHITECTURE.md`; work from "Next steps" below and from whatever
+  the M4 diagnostics show. Run the checks in "Environment notes" before
+  each push.
+
 ## Where things are
 
 | Area | Path | Notes |
@@ -286,13 +302,18 @@ run on real Apple hardware yet. Everything so far is verified on Linux
     (cached), bundles it with `--samba PREFIX` and runs the SMB test with
     share listing on it. Its configure needs the Perl module Parse::Yapp,
     pinned in `samba.pin` too (CPAN, by the SHA-256 in CPAN's CHECKSUMS).
+    On CI it builds in under 5 minutes (then cached).
 20. Our own swtpm and libtpms: `tools/bundle/build-swtpm.sh` fetches both
     with git at the release tags in `swtpm.pin` (0.10.2 each) and refuses
     to build unless each tag is the pinned commit; only the `swtpm`
     program (no gnutls/swtpm_cert, CUSE or tests); source archives made
     with `git archive` into the prefix for publishing. GitHub archive
     downloads aren't served in the development container (only git reads
-    of public repositories), hence git.
+    of public repositories), hence git. On CI it builds in about 75
+    seconds. With all three of our own builds (ab404ad) the bundle is 9
+    programs and 123 libraries, 107 MiB (was 129), nothing loads from
+    Homebrew, and the TPM/Secure Boot boot and the SMB test with share
+    listing pass on it. Only the libraries now come from Homebrew.
 21. `perpctl diagnose NAME` (and **Save Diagnostics** in the app's Logs
     sheet) writes one text file, by default on the Desktop: versions
     (perpctl, macOS, each tool's `--version`, the bundle's SOURCES.txt),

@@ -113,7 +113,10 @@ Progress (December 2026):
 - [x] Our own EDK2 build with Secure Boot and TPM 2.0, Microsoft's keys
   enrolled (`tools/firmware`), built and tested in CI (an unsigned
   bootloader is refused) and shipped in the app and preview download.
-- [ ] Bundled QEMU and swtpm (and Samba) builds in the app.
+- [x] QEMU, swtpm and Samba inside the app: Homebrew's builds made
+  self-contained by `tools/bundle/bundle-macos-tools.py`, checked in CI
+  with Homebrew's copies uninstalled (boot with TPM and Secure Boot, SMB).
+  Our own pinned builds of them can replace Homebrew's later.
 - [x] First Mac app (`apps/macos`): VM list, live screen preview, controls,
   New VM sheet, menu-bar menu; it drives `perpctl` (`--json`).
 - [x] Snapshots (disk, UEFI variables and TPM together), clones with a new

@@ -125,6 +125,8 @@ From the `perpendiculars-preview` CI download (`Perpendiculars.zip`), after
 | Check | Result | Notes |
 | --- | --- | --- |
 | The app opens and lists the VM with its state | | |
+| With Homebrew's qemu, swtpm and samba uninstalled (`brew uninstall qemu swtpm samba`), Check Setup is all green and a VM starts: the app uses its own copies (`perpctl doctor` shows paths inside Perpendiculars.app) | | |
+| The first VM start asks nothing about Hypervisor access and Windows runs at full speed (`perpctl status` shows hvf) | | |
 | Perpendiculars → Check Setup… lists the same checks as `perpctl doctor`; with QEMU uninstalled (`brew uninstall qemu`, reinstall after), a "Setup isn't finished" banner appears under the VM list and goes away on its own after `brew install qemu` | | |
 | Logs… on a VM shows the engine, QEMU and TPM logs; Copy All and Show in Finder work | | |
 | The screen preview updates while Windows runs | | |

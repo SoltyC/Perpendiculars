@@ -27,6 +27,7 @@ run on real Apple hardware yet. Everything so far is verified on Linux
 | CLI | `tools/perpctl` | `main.rs`, `doctor.rs`; `tests/e2e.rs` boots real UEFI + TPM under QEMU |
 | Windows guest tools | `guest/windows/service` | `perp-service.exe` (SYSTEM service) + `perp-agent.exe` (per-user: clipboard, drive mapping) |
 | Mac app (SwiftUI) | `apps/macos` | Drives `perpctl --json`; `build-app.sh` makes `Perpendiculars.app` (`--guest-tools`, `--firmware`) |
+| Bundled QEMU, swtpm, Samba | `tools/bundle/bundle-macos-tools.py` | Homebrew's builds made self-contained (`@rpath`, ad-hoc signed, QEMU keeps the hypervisor entitlement) |
 | UEFI firmware | `tools/firmware/build-edk2.sh` | EDK2 `edk2-stable202608` ArmVirtQemu with Secure Boot + TPM 2.0; Microsoft keys enrolled with `virt-fw-vars` |
 | Docs | `README.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/decisions/0001–0004` | ADR 0001 (HVF + QEMU first) is still "Proposed"; ADR 0004 is SMB shared folders |
 | Hardware test list | `spikes/stage0/CHECKLIST.md` | What the owner runs on the M4 |
@@ -100,17 +101,28 @@ run on real Apple hardware yet. Everything so far is verified on Linux
 2. App side of doctor (see above); `perpctl` inside the app finds the
    bundled guest tools in `Contents/Resources/GuestTools`.
 3. README/CHECKLIST: `perpctl doctor` first, Check Setup, Logs, Secure Boot.
-4. Our own Secure Boot firmware (see above). This was the firmware half of
-   the Stage 1 item "Bundled QEMU/EDK2/swtpm".
+4. Our own Secure Boot firmware (see above).
+5. QEMU, swtpm and Samba bundled in the app and the CLI preview (in
+   `Contents/Resources/qemu` / `qemu/` beside perpctl): 4 programs and
+   about 120 libraries, 130 MiB. CI job "macOS (bundled QEMU, swtpm,
+   Samba)" bundles them, uninstalls Homebrew's, checks with
+   `DYLD_PRINT_LIBRARIES` that nothing loads from Homebrew, then boots
+   (TCG) with the TPM and our firmware and serves SMB with the bundled
+   smbd. The preview's codesign uses `--preserve-metadata=entitlements`
+   and CI checks QEMU still has `com.apple.security.hypervisor`.
+   `SOURCES.txt` lists every package, version, licence and source URL
+   (QEMU and Samba are GPL).
+6. Fixed a race in `perp-service`: it now joins the relay before its first
+   Hello, so an agent that connects at that moment still announces the
+   clipboard (found as a flaky Linux test).
 
 ## Next steps, in order
 
-1. Bundle QEMU and swtpm (and Samba) in the app so Homebrew isn't needed:
-   a macOS CI job building pinned versions into
-   `Contents/Resources/qemu/{bin,share}` (`tools.rs` already looks for
-   `Resources/qemu/bin/<name>`), with `install_name_tool`/rpath fixes for
-   their dylibs (glib, pixman, libtpms, gnutls, ...). Then doctor's fixes
-   change accordingly.
+1. Bundling follow-ups: Samba starts `samba-dcerpcd` from its compiled-in
+   libexec path, which isn't bundled, so browsing `\\10.0.2.4` in Explorer
+   may not list shares (mapping a named share works). Later, pin our own
+   builds instead of whatever Homebrew has that day, and add a
+   THIRD_PARTY_NOTICES file with the licences.
 2. IOSurface display in the app (QEMU's Cocoa window is used today).
 3. Display resizing (needs `viogpudo` and virtio-gpu; agent sets the mode).
 4. USB passthrough (QMP `device_add usb-host`; listing devices from IOKit).
@@ -136,6 +148,8 @@ These are all in `spikes/stage0/CHECKLIST.md`:
   - SMB drive mapping (Windows 11 signing/NTLM against Samba, labels in
     Explorer).
 - **macOS pasteboard:** works in CI only as an opt-in round-trip test.
+- **Bundled programs on a real Mac:** HVF with the re-signed QEMU (CI can
+  only use TCG), the Cocoa window and Core Audio from the bundled QEMU.
 - **App UI behaviour:** it has been compiled and unit-tested, but nobody has
   clicked through it.
 - **macOS privacy prompts:** TCC prompts when `smbd` reads Desktop,

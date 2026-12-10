@@ -172,9 +172,17 @@ where
         wake: Condvar::new(),
         relay: relay.clone(),
     });
-    shared.send(&Message::Hello(shared.hello()))?;
+    // Join the relay before the first Hello: an agent that connects in
+    // between would otherwise find no engine to announce its features to,
+    // and the engine would never hear of the clipboard.
     if let Some(relay) = &relay {
         relay.set_host(Some(shared.clone()));
+    }
+    if let Err(e) = shared.send(&Message::Hello(shared.hello())) {
+        if let Some(relay) = &relay {
+            relay.set_host(None);
+        }
+        return Err(e.into());
     }
 
     let helper = {

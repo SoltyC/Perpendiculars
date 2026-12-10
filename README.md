@@ -27,19 +27,14 @@ in a window:
 
 ## Try it (developer preview)
 
-You need an Apple silicon Mac with macOS 14 or later and
-[Homebrew](https://brew.sh) (for QEMU and swtpm, which are not bundled yet):
-
-```bash
-brew install qemu swtpm
-```
-
-Shared folders also need Samba: `brew install samba`.
+You need an Apple silicon Mac with macOS 14 or later.
 
 **The app.** Each green CI run (the repository's **Actions** tab) offers a
 `perpendiculars-preview` download with `Perpendiculars.zip`: the app with
-`perpctl`, the engine, the Windows guest tools and our own UEFI firmware
-(with Secure Boot, which QEMU's firmware lacks) inside. It is not
+`perpctl`, the engine, the Windows guest tools, our own UEFI firmware (with
+Secure Boot, which QEMU's firmware lacks), and QEMU, swtpm and Samba
+inside, so nothing else needs installing. (The same download has the
+command-line tools with all of these beside them.) It is not
 notarized yet, so after unzipping, clear the download flag once:
 
 ```bash
@@ -51,7 +46,9 @@ Then open it, choose **New Windows VM**, pick the Windows 11 ARM64 ISO
 yourself: `apps/macos/build-app.sh` (needs Xcode and Rust).
 
 **The command line.** `perpctl` does everything the app does. To build it
-you also need [Rust](https://rustup.rs).
+yourself you need [Rust](https://rustup.rs), and
+[Homebrew](https://brew.sh) for QEMU, swtpm and Samba:
+`brew install qemu swtpm samba`.
 
 ```bash
 cargo build --release
@@ -104,7 +101,7 @@ the first time you stop the VM after Windows is installed.
 logs.
 
 Shared folders put Mac folders in Windows as drives ("Mac Home"). They need
-Samba (`brew install samba`) and the guest tools:
+Samba (in the app, or `brew install samba`) and the guest tools:
 
 ```bash
 ./target/release/perpctl share add "Windows 11" ~

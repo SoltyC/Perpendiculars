@@ -318,8 +318,13 @@ struct ScreenPreview: View {
             if let screen = vm.screen, !vm.isStopped {
                 ScreenView(framebuffer: screen.framebuffer, engineSocket: nil, interactive: false)
                     .opacity(vm.isPaused ? 0.5 : 1)
-                    .onTapGesture { openWindow(id: "screen", value: vm.name) }
-                    .help("Click to show Windows in its own window")
+                    .overlay {
+                        // Clicks land here, not on the (non-interactive) screen.
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture { openWindow(id: "screen", value: vm.name) }
+                            .help("Click to show Windows in its own window")
+                    }
             } else if let image = library.screens[vm.name], !vm.isStopped {
                 Image(nsImage: image)
                     .resizable()

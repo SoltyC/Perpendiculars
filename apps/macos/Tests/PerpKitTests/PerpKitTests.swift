@@ -228,7 +228,7 @@ final class PerpKitTests: XCTestCase {
         put32(2, at: 32)
         put32(1, at: 36)
         put32(8, at: 40)
-        file.replaceSubrange(64..<72, with: [0, 0, 255, 0, 255, 0, 0, 0]) // red, blue
+        file.replaceSubrange(64..<72, with: [UInt8]([0, 0, 255, 0, 255, 0, 0, 0])) // red, blue
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("perp-test-\(UUID()).fb")
         try file.write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }

@@ -160,12 +160,12 @@ Work:
   pinned virtio-win drivers (NetKVM, vioser, balloon, viorng, viostor).
 - Display driver: virtio-gpu + `viogpudo` (ARM64). Live resize (built,
   opt-in after install), any resolution, Retina (DPI set by the agent),
-  hardware cursor.
+  hardware cursor (built: Windows' pointer becomes the Mac pointer).
 - Agent channel over virtio-serial; agent protocol v1 with feature
   negotiation.
 - `perp-service`: time sync after sleep, graceful shutdown/restart on request.
 - `perp-agent`: clipboard (text, RTF, HTML, images), resolution and DPI
-  changes, cursor shape.
+  changes. (Cursor shape comes from virtio-gpu instead; see above.)
 - Shared folders v1 (WinFsp over the agent channel): Mac home folders as
   Windows drive letters.
 - Keyboard: Mac layouts, Cmd ↔ Ctrl mapping options, shortcut capture toggle.

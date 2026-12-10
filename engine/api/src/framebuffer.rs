@@ -20,13 +20,19 @@
 //! 40  u32        stride (bytes per row)
 //! 44  u32        dirty x        48  u32  dirty y
 //! 52  u32        dirty width    56  u32  dirty height
-//! 60  u32        reserved
+//! 60  u32        cursor serial: 0 while the guest draws its own pointer
+//!                into the screen; changes with each new pointer shape
+//! 64  pixels     capacity bytes
+//! 64 + capacity  the guest's pointer, when the display has one (virtio-gpu):
+//!     u32 width  u32 height  u32 hot spot x  u32 hot spot y
+//!     then width × height 32-bit pixels, BGRA (straight alpha)
 //! ```
 //!
 //! A reader copies the pixels between two reads of the sequence, and uses
 //! them only if both reads are the same even number (a seqlock). A reader
 //! that just wants to know whether to redraw compares the sequence with the
-//! one it last drew.
+//! one it last drew. The pointer is read the same way; readers of older
+//! files find a zero serial (the field was reserved) and no pointer.
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -50,6 +56,13 @@ const OFF_WIDTH: usize = 32;
 const OFF_HEIGHT: usize = 36;
 const OFF_STRIDE: usize = 40;
 const OFF_DIRTY: usize = 44;
+const OFF_CURSOR_SERIAL: usize = 60;
+/// The biggest pointer the file has room for (Windows' are 32 to 64 pixels,
+/// up to 256 at its largest pointer size).
+pub const MAX_CURSOR: u32 = 256;
+const CURSOR_HEADER: usize = 16;
+const CURSOR_ROOM: usize = CURSOR_HEADER + (MAX_CURSOR * MAX_CURSOR * 4) as usize;
+const CAPACITY: usize = MAX_WIDTH as usize * MAX_HEIGHT as usize * 4;
 
 /// A rectangle of the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -159,8 +172,8 @@ impl FramebufferWriter {
             .create_new(true)
             .mode(0o600)
             .open(path)?;
-        let capacity = MAX_WIDTH as usize * MAX_HEIGHT as usize * 4;
-        let len = HEADER_SIZE + capacity;
+        let capacity = CAPACITY;
+        let len = HEADER_SIZE + capacity + CURSOR_ROOM;
         file.set_len(len as u64)?;
         let map = Mapping::new(&file, len, true)?;
         // SAFETY: the header is within the mapping.
@@ -240,6 +253,36 @@ impl FramebufferWriter {
         });
     }
 
+    /// The guest's pointer: `width` × `height` BGRA pixels (straight alpha),
+    /// the hot spot at (`hot_x`, `hot_y`). Call between [`Self::begin`] and
+    /// [`Self::end`]. Bigger than [`MAX_CURSOR`] or empty: ignored.
+    pub fn set_cursor(&mut self, width: u32, height: u32, hot_x: u32, hot_y: u32, pixels: &[u8]) {
+        let len = width as usize * height as usize * 4;
+        if width == 0 || height == 0 || width > MAX_CURSOR || height > MAX_CURSOR {
+            return;
+        }
+        if pixels.len() < len {
+            return;
+        }
+        let base = HEADER_SIZE + CAPACITY;
+        for (i, v) in [width, height, hot_x.min(width - 1), hot_y.min(height - 1)]
+            .into_iter()
+            .enumerate()
+        {
+            self.map.set_u32(base + 4 * i, v);
+        }
+        // SAFETY: len <= MAX_CURSOR² × 4, the room after the cursor header.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                pixels.as_ptr(),
+                self.map.ptr.add(base + CURSOR_HEADER),
+                len,
+            )
+        };
+        let serial = self.map.u32_at(OFF_CURSOR_SERIAL).wrapping_add(1).max(1);
+        self.map.set_u32(OFF_CURSOR_SERIAL, serial);
+    }
+
     /// Copies a rectangle of the screen to another place (VNC CopyRect).
     pub fn copy_within(&mut self, from_x: u32, from_y: u32, to: Rect) {
         let (w, h) = (self.width, self.height);
@@ -271,6 +314,18 @@ pub struct Frame {
     pub width: u32,
     pub height: u32,
     /// BGRX, `width * 4` bytes per row.
+    pub pixels: Vec<u8>,
+}
+
+/// The guest's pointer (see [`FramebufferWriter::set_cursor`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cursor {
+    pub serial: u32,
+    pub width: u32,
+    pub height: u32,
+    pub hot_x: u32,
+    pub hot_y: u32,
+    /// BGRA, straight alpha, `width * 4` bytes per row.
     pub pixels: Vec<u8>,
 }
 
@@ -308,6 +363,44 @@ impl FramebufferReader {
     /// The screen's size now (0×0 before the first frame).
     pub fn size(&self) -> (u32, u32) {
         (self.map.u32_at(OFF_WIDTH), self.map.u32_at(OFF_HEIGHT))
+    }
+
+    /// The guest's pointer, or None while it draws its own into the screen.
+    pub fn cursor(&self) -> Option<Cursor> {
+        let base = HEADER_SIZE + CAPACITY;
+        if self.map.len < base + CURSOR_ROOM {
+            return None;
+        }
+        loop {
+            let before = self.sequence();
+            if before % 2 == 1 {
+                std::thread::yield_now();
+                continue;
+            }
+            let serial = self.map.u32_at(OFF_CURSOR_SERIAL);
+            let [width, height, hot_x, hot_y] = [0, 1, 2, 3].map(|i| self.map.u32_at(base + 4 * i));
+            let len = width.min(MAX_CURSOR) as usize * height.min(MAX_CURSOR) as usize * 4;
+            let mut pixels = vec![0u8; len];
+            // SAFETY: len is within the pointer's room.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    self.map.ptr.add(base + CURSOR_HEADER),
+                    pixels.as_mut_ptr(),
+                    len,
+                )
+            };
+            std::sync::atomic::fence(Ordering::Acquire);
+            if self.sequence() == before {
+                return (serial != 0 && len > 0).then_some(Cursor {
+                    serial,
+                    width,
+                    height,
+                    hot_x,
+                    hot_y,
+                    pixels,
+                });
+            }
+        }
     }
 
     /// A consistent copy of the screen, or None if it has no size yet.
@@ -407,6 +500,40 @@ mod tests {
         assert_eq!(r.map.u32_at(OFF_DIRTY), 0);
         assert_eq!(r.map.u32_at(OFF_DIRTY + 8), 4);
         assert!(FramebufferReader::open(&tmp.path().join("nope")).is_err());
+    }
+
+    #[test]
+    fn carries_the_guests_pointer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("screen.fb");
+        let mut w = FramebufferWriter::create(&path).unwrap();
+        let r = FramebufferReader::open(&path).unwrap();
+        // Until the guest has a pointer of its own, it draws one.
+        assert_eq!(r.cursor(), None);
+
+        let arrow: Vec<u8> = (0..2 * 3 * 4).map(|i| i as u8).collect();
+        w.begin();
+        w.set_cursor(2, 3, 1, 9, &arrow);
+        w.end();
+        let c = r.cursor().unwrap();
+        // The hot spot stays inside the pointer.
+        assert_eq!(
+            (c.serial, c.width, c.height, c.hot_x, c.hot_y),
+            (1, 2, 3, 1, 2)
+        );
+        assert_eq!(c.pixels, arrow);
+        assert_eq!(r.sequence(), 2);
+
+        // Each new shape has a new serial; impossible ones are ignored.
+        w.begin();
+        w.set_cursor(1, 1, 0, 0, &[1, 2, 3, 4]);
+        w.set_cursor(MAX_CURSOR + 1, 1, 0, 0, &[0; 4 * (MAX_CURSOR as usize + 1)]);
+        w.set_cursor(0, 0, 0, 0, &[]);
+        w.set_cursor(2, 2, 0, 0, &[0; 4]);
+        w.end();
+        let c = r.cursor().unwrap();
+        assert_eq!((c.serial, c.width, c.height), (2, 1, 1));
+        assert_eq!(c.pixels, [1, 2, 3, 4]);
     }
 
     use std::os::unix::fs::PermissionsExt;

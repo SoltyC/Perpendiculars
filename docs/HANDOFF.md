@@ -259,6 +259,21 @@ run on real Apple hardware yet. Everything so far is verified on Linux
     runs the TPM/Secure Boot, display, suspend and SMB tests on it. The
     build was not run in the development container (its safety check
     refuses running downloaded source), so CI is its first run.
+18. Windows' pointer as the Mac pointer (resizable display). Reading
+    QEMU's source showed that with virtio-gpu the guest's pointer never
+    reaches the screen picture: QEMU's VNC server sends it only to clients
+    that ask for the alpha-cursor encoding (-314), and the app hides the
+    Mac pointer over the screen, so with item 16 on there would have been
+    no pointer at all once viogpudo loads. Now the engine's VNC client asks
+    for it, `FramebufferWriter::set_cursor` keeps it after the pixels in
+    the framebuffer file (serial at offset 60, which was reserved: 0 means
+    Windows draws its own; older readers see nothing new), and the app
+    (`Framebuffer.cursor()`, premultiplied; `ScreenView`) makes it the Mac
+    pointer at the screen's scale. With ramfb nothing changes. Tests: file
+    layout (Rust and Swift), VNC (fake server), the display/suspend/e2e
+    tests against real QEMU. Not tested with Windows: whether viogpudo's
+    pointer alpha is straight (assumed) or premultiplied, and what shows
+    while Windows hides its pointer (QEMU doesn't tell VNC clients).
 
 ## Next steps, in order
 

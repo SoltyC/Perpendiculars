@@ -248,12 +248,47 @@ final class PerpKitTests: XCTestCase {
         XCTAssertEqual(frame.width, 2)
         XCTAssertEqual(frame.height, 1)
         XCTAssertEqual(Array(frame.pixels), [0, 0, 255, 0, 255, 0, 0, 0])
+        // A file without room for a pointer (as engines before it made).
+        XCTAssertEqual(fb.cursorSerial, 0)
+        XCTAssertNil(fb.cursor())
 
         // Not a framebuffer.
         let other = FileManager.default.temporaryDirectory.appendingPathComponent("perp-test-\(UUID()).fb")
         try Data(count: 64).write(to: other)
         defer { try? FileManager.default.removeItem(at: other) }
         XCTAssertThrowsError(try Framebuffer(path: other.path))
+    }
+
+    func testReadsTheGuestsPointer() throws {
+        // A 2×1 pointer after an 8-byte screen, as the engine writes it.
+        let start = 64 + 8
+        var file = Data(count: start + 16 + Framebuffer.maxCursor * Framebuffer.maxCursor * 4)
+        func put32(_ v: UInt32, at off: Int) {
+            withUnsafeBytes(of: v.littleEndian) { file.replaceSubrange(off..<off + 4, with: $0) }
+        }
+        file.replaceSubrange(0..<8, with: Array("PERPFB01".utf8))
+        put32(64, at: 8)
+        put32(1, at: 12)
+        withUnsafeBytes(of: UInt64(8).littleEndian) { file.replaceSubrange(16..<24, with: $0) }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("perp-test-\(UUID()).fb")
+        try file.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        // Serial 0: Windows draws its own pointer.
+        XCTAssertNil(try Framebuffer(path: url.path).cursor())
+
+        put32(3, at: 60)
+        for (i, v) in [UInt32(2), 1, 1, 0].enumerated() { put32(v, at: start + 4 * i) }
+        // Opaque white, then half-transparent white (straight alpha).
+        file.replaceSubrange(start + 16..<start + 24, with: [UInt8]([255, 255, 255, 255, 255, 255, 255, 128]))
+        try file.write(to: url)
+        let fb = try Framebuffer(path: url.path)
+        XCTAssertEqual(fb.cursorSerial, 3)
+        let cursor = try XCTUnwrap(fb.cursor())
+        XCTAssertEqual(cursor.width, 2)
+        XCTAssertEqual(cursor.height, 1)
+        XCTAssertEqual(cursor.hotX, 1)
+        XCTAssertEqual(cursor.hotY, 0)
+        XCTAssertEqual(Array(cursor.pixels), [255, 255, 255, 255, 128, 128, 128, 128])
     }
 
     func testEncodesInput() throws {

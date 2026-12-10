@@ -145,6 +145,7 @@ From the `perpendiculars-preview` CI download (`Perpendiculars.zip`), after
 | The Mac pointer hides over the screen; Windows' pointer follows exactly, also after resizing the window | | |
 | Resizable display: with the VM shut down, Settings › Resize Windows with the window, then start: the firmware logo shows, then black until the sign-in screen (expected); after signing in, Windows' resolution matches the window (`perpctl status`: "Windows at W×H"), and follows when the window is resized or made full screen | | |
 | Resizable display: the pointer still lands exactly after a resize; note whether viogpudo's picture is ever corrupted after a mode change (a known viogpudo issue on other hosts) | | |
+| Resizable display: once signed in, the Mac pointer takes Windows' shapes (arrow, text I-beam, resize arrows, busy) at the screen's size, with clean edges (no dark fringe: if there is one, the pointer's alpha is premultiplied already); note what shows while Windows hides its pointer (typing in Notepad) and over the firmware after a restart | | |
 | Resizable display off again: the VM starts on the fixed-size display as before | | |
 | Trackpad and mouse-wheel scrolling feel right in Edge and Explorer | | |
 | Shut Down, Start, Restart and Pause/Resume work from the window and from the menu-bar menu | | |

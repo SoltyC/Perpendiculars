@@ -139,7 +139,8 @@ Windows Settings.
 - Today: the engine reads the screen from QEMU's VNC server on a private
   Unix socket and writes it into a **shared-memory framebuffer file** in the
   VM's runtime folder (BGRX pixels, a seqlock sequence and the dirty
-  rectangle in a 64-byte header). The app maps the file, draws changed
+  rectangle in a 64-byte header; after the pixels, the guest's pointer
+  when its display has one). The app maps the file, draws changed
   frames into a layer-backed `NSView`, and sends keyboard (by key position)
   and absolute pointer input through the Engine API's `input` request. Any
   engine can fill the same file, so the app does not change with the engine.
@@ -156,6 +157,14 @@ Windows Settings.
   waiting up to 5 s for the mode, and reports `DisplayChanged`. Sizes are
   clamped to 800×600–7680×4320, width a multiple of 8, height even. Windows
   runs at 100% scale (one Windows pixel per Mac point) for now.
+- Pointer: with ramfb Windows draws its pointer into the screen and the Mac
+  pointer hides over it. With virtio-gpu, `viogpudo` gives Windows' pointer
+  to QEMU separately, and QEMU's VNC server never draws it into the screen:
+  it sends it only to clients that ask for the alpha-cursor encoding. The
+  engine asks, writes the pointer (BGRA, hot spot, a serial) into the
+  framebuffer file, and the app makes it the Mac pointer, scaled like the
+  screen, so it moves with no lag. QEMU does not tell VNC clients when the
+  guest hides its pointer, so the last shape stays.
 - Full screen per display, and multi-display (one guest monitor per Mac
   display) later.
 - Input: keyboard events translated from macOS key codes to USB HID usages;
@@ -305,7 +314,8 @@ Graphics is the hardest part to make feel native, so it is layered:
 2. **Display driver (Stage 2)**: virtio-gpu with a WDDM **display-only
    driver** (start from virtio-win's `viogpudo`, ARM64 build). Gives arbitrary
    resolutions, live resize, Retina sizes, multiple monitors, hardware cursor.
-   Built so far: live resize, as a per-VM choice made after install. The VM
+   Built so far: live resize and the hardware cursor (as the Mac pointer),
+   as a per-VM choice made after install. The VM
    has either ramfb or virtio-gpu, not both: with both, Windows would see two
    monitors. With virtio-gpu the firmware still shows (its virtio-gpu
    driver), but Windows shows nothing between leaving the firmware and

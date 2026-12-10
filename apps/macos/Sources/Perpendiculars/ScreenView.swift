@@ -94,8 +94,16 @@ final class VMScreenView: NSView {
     /// Trackpad scrolling, in points, not yet sent as wheel steps.
     private var scrollRemainder = CGPoint.zero
     private var resignObserver: NSObjectProtocol?
-    /// Windows draws its own pointer into the screen.
+    /// With ramfb (and before its display driver starts) Windows draws its
+    /// own pointer into the screen: the Mac pointer hides over it.
     private let hiddenCursor = NSCursor(image: NSImage(size: NSSize(width: 1, height: 1)), hotSpot: .zero)
+    /// With virtio-gpu, Windows' pointer comes separately (QEMU never draws
+    /// it into the screen) and becomes the Mac pointer: it moves without lag.
+    private var guestCursor: NSCursor?
+    private var cursorShape: Framebuffer.Cursor?
+    private var lastCursorSerial: UInt32 = 0
+    /// Points per guest pixel the pointer was made for.
+    private var cursorScale: CGFloat = 0
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -120,6 +128,7 @@ final class VMScreenView: NSView {
             framebufferPath = path
             framebuffer = nil
             lastSequence = .max
+            forgetCursor()
         }
         if engineSocket != engineSocketPath {
             engineSocketPath = engineSocket
@@ -159,8 +168,16 @@ final class VMScreenView: NSView {
         if framebuffer == nil, let path = framebufferPath {
             framebuffer = try? Framebuffer(path: path)
             lastSequence = .max
+            forgetCursor()
         }
-        guard let fb = framebuffer, fb.sequence != lastSequence, let frame = fb.frame() else { return }
+        guard let fb = framebuffer else { return }
+        if fb.cursorSerial != lastCursorSerial {
+            lastCursorSerial = fb.cursorSerial
+            cursorShape = fb.cursor()
+            cursorScale = 0
+        }
+        defer { updateGuestCursor() }
+        guard fb.sequence != lastSequence, let frame = fb.frame() else { return }
         lastSequence = frame.sequence
         guard let image = Self.image(frame) else { return }
         screenSize = CGSize(width: frame.width, height: frame.height)
@@ -168,6 +185,61 @@ final class VMScreenView: NSView {
         CATransaction.setDisableActions(true)
         layer?.contents = image
         CATransaction.commit()
+    }
+
+    /// A new file (the VM restarted): Windows draws its own pointer until
+    /// its display driver says otherwise.
+    private func forgetCursor() {
+        cursorShape = nil
+        lastCursorSerial = 0
+        cursorScale = 0
+        if guestCursor != nil {
+            guestCursor = nil
+            refreshCursor()
+        }
+    }
+
+    /// Makes the Mac pointer from Windows' pointer, at the screen's scale
+    /// (again when the window's size changes).
+    private func updateGuestCursor() {
+        guard let shape = cursorShape else {
+            if guestCursor != nil {
+                guestCursor = nil
+                refreshCursor()
+            }
+            return
+        }
+        let rect = screenRect
+        let scale = rect.width > 0 ? rect.width / screenSize.width : 1
+        guard abs(scale - cursorScale) > 0.001 else { return }
+        cursorScale = scale
+        guard let image = Self.cursorImage(shape) else { return }
+        let size = NSSize(width: CGFloat(shape.width) * scale, height: CGFloat(shape.height) * scale)
+        // NSCursor's hot spot counts from the image's top left, as Windows' does.
+        guestCursor = NSCursor(image: NSImage(cgImage: image, size: size),
+                               hotSpot: NSPoint(x: CGFloat(shape.hotX) * scale, y: CGFloat(shape.hotY) * scale))
+        refreshCursor()
+    }
+
+    /// Shows the right pointer now if the Mac pointer is over the screen.
+    private func refreshCursor() {
+        guard interactive, let window, window.isKeyWindow else { return }
+        let p = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        if screenRect.contains(p) { (guestCursor ?? hiddenCursor).set() }
+    }
+
+    private static func cursorImage(_ cursor: Framebuffer.Cursor) -> CGImage? {
+        guard let provider = CGDataProvider(data: cursor.pixels as CFData) else { return nil }
+        // BGRA in memory is 32-bit little-endian ARGB; alpha premultiplied.
+        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue
+            | CGBitmapInfo.byteOrder32Little.rawValue)
+        return CGImage(
+            width: cursor.width, height: cursor.height,
+            bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: cursor.width * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: info, provider: provider, decode: nil,
+            shouldInterpolate: true, intent: .defaultIntent
+        )
     }
 
     private static func image(_ frame: Framebuffer.Frame) -> CGImage? {
@@ -327,7 +399,7 @@ final class VMScreenView: NSView {
 
     override func cursorUpdate(with event: NSEvent) {
         if interactive && screenRect.contains(convert(event.locationInWindow, from: nil)) {
-            hiddenCursor.set()
+            (guestCursor ?? hiddenCursor).set()
         } else {
             super.cursorUpdate(with: event)
         }

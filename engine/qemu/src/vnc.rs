@@ -29,6 +29,10 @@ const ENC_COPY_RECT: i32 = 1;
 const ENC_DESKTOP_SIZE: i32 = -223;
 const ENC_QEMU_EXT_KEY: i32 = -258;
 const ENC_EXT_DESKTOP_SIZE: i32 = -308;
+/// The guest's pointer, with alpha. QEMU sends it for displays with a
+/// pointer of their own (virtio-gpu) and never draws that pointer into the
+/// screen: a client that does not ask for it shows none.
+const ENC_ALPHA_CURSOR: i32 = -314;
 
 /// Replies to [`VncInput::request_size`] (RFB `ExtendedDesktopSize`).
 pub mod resize {
@@ -211,6 +215,7 @@ impl VncClient {
             ENC_DESKTOP_SIZE,
             ENC_QEMU_EXT_KEY,
             ENC_EXT_DESKTOP_SIZE,
+            ENC_ALPHA_CURSOR,
         ];
         m.extend_from_slice(&[2, 0]);
         m.extend_from_slice(&(encodings.len() as u16).to_be_bytes());
@@ -324,6 +329,18 @@ impl VncClient {
                         }
                     }
                     ENC_QEMU_EXT_KEY => self.input.ext_keys.store(true, Ordering::Release),
+                    ENC_ALPHA_CURSOR => {
+                        // x, y: the hot spot. Then how the pixels come (QEMU:
+                        // raw) and 32-bit pixels, BGRA on a little-endian
+                        // host (QEMU's cursor words, 0xAARRGGBB).
+                        let how = read_u32(&mut self.reader)? as i32;
+                        if how != ENC_RAW {
+                            return Err(bad(&format!("pointer pixels as encoding {how}")));
+                        }
+                        pixels.resize(w as usize * h as usize * 4, 0);
+                        self.reader.read_exact(pixels)?;
+                        fb.set_cursor(w.into(), h.into(), x.into(), y.into(), pixels);
+                    }
                     other => return Err(bad(&format!("unexpected VNC encoding {other}"))),
                 }
             }
@@ -417,14 +434,15 @@ mod tests {
             init.extend_from_slice(b"QEMU");
             s.write_all(&init).unwrap();
 
-            // SetPixelFormat (20) + SetEncodings (4 + 20) + update request (10).
-            let mut setup = [0u8; 54];
+            // SetPixelFormat (20) + SetEncodings (4 + 24) + update request (10).
+            let mut setup = [0u8; 58];
             s.read_exact(&mut setup).unwrap();
             assert_eq!(setup[0], 0);
             assert_eq!(&setup[4..8], &[32, 24, 0, 1]);
             assert_eq!(setup[20], 2);
             assert_eq!(&setup[40..44], &ENC_EXT_DESKTOP_SIZE.to_be_bytes());
-            assert_eq!(setup[44], 3);
+            assert_eq!(&setup[44..48], &ENC_ALPHA_CURSOR.to_be_bytes());
+            assert_eq!(setup[48], 3);
 
             let mut up = vec![0u8, 0];
             up.extend_from_slice(&3u16.to_be_bytes());
@@ -450,6 +468,14 @@ mod tests {
             let mut up = vec![0u8, 0];
             up.extend_from_slice(&1u16.to_be_bytes());
             up.extend(rect(0, 0, 8, 6, ENC_DESKTOP_SIZE));
+            s.write_all(&up).unwrap();
+            // The guest's pointer, 2 × 1 with the hot spot at (1, 0), as
+            // QEMU sends it: a message of its own, pixels raw.
+            let mut up = vec![0u8, 0];
+            up.extend_from_slice(&1u16.to_be_bytes());
+            up.extend(rect(1, 0, 2, 1, ENC_ALPHA_CURSOR));
+            up.extend_from_slice(&ENC_RAW.to_be_bytes());
+            up.extend_from_slice(&[10, 20, 30, 255, 0, 0, 0, 0]);
             s.write_all(&up).unwrap();
             // The extended form, as QEMU sends it after SetEncodings: the
             // client may ask for sizes now.
@@ -544,6 +570,12 @@ mod tests {
         let frame = reader.frame().unwrap();
         assert_eq!((frame.width, frame.height), (10, 4));
         assert_eq!(vnc_size_after_resize(&frame), 10 * 4 * 4);
+        let cursor = reader.cursor().unwrap();
+        assert_eq!(
+            (cursor.width, cursor.height, cursor.hot_x, cursor.hot_y),
+            (2, 1, 1, 0)
+        );
+        assert_eq!(cursor.pixels, [10, 20, 30, 255, 0, 0, 0, 0]);
 
         // Update requests, then: A down, keypad Enter up, a click, a wheel step.
         let mut expected = vec![];

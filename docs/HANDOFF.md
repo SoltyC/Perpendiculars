@@ -182,7 +182,11 @@ run on real Apple hardware yet. Everything so far is verified on Linux
     every interface also hung where IPv6 is unavailable. The bundle carries
     the programs in `qemu/bin/`; the smb test lists the shares with
     `smbclient -L` (CI fails if it can't). If it fails to start, the log
-    says so and named shares still work.
+    says so and named shares still work. Homebrew's Samba 4.25.1 (a stale
+    bottle a CI runner got once, December 2026) listed no shares while
+    `smbclient -L` succeeded; 4.25.2 lists them. Pinned builds (next steps)
+    should take 4.25.2 or later, and the test prints both logs if it
+    happens again.
 13. USB passthrough: `perpctl usb list|attach|detach` and the app's USB…
     sheet (running VMs). The engine lists devices with QEMU's `info
     usbhost` (libusb) and attaches them with `device_add usb-host` on

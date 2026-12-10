@@ -613,7 +613,8 @@ mod tests {
             assert!(out.status.success(), "{text}\n{}", logs());
             assert!(
                 text.contains("Home") && text.contains("Old Stuff"),
-                "{text}"
+                "{text}\n{}",
+                logs()
             );
         } else {
             eprintln!("not checking the share list: no samba-dcerpcd\n{text}");

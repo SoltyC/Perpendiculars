@@ -1,4 +1,4 @@
-# Handoff — 10 December 2026 (second session)
+# Handoff — 10 December 2026 (third session)
 
 Perpendiculars is a free, Apache-2.0 alternative to Parallels: Windows 11
 ARM64 on Apple silicon (M1–M6), seamless from macOS, needing only the user's
@@ -6,9 +6,12 @@ own Windows licence. The owner tests on an **M4 MacBook Air**. Nothing has
 run on real Apple hardware yet. Everything so far is verified on Linux
 (QEMU/TCG), in CI (macOS VM runner and Windows runner), or by compiling only.
 
-- Branch: `claude/focused-archimedes-scg4h8` (continues from
-  `claude/great-mccarthy-jum13s`). Use the branch your session names; open no
-  PR unless asked.
+- Branch: `claude/amazing-carson-umbij2` (continues from
+  `claude/focused-archimedes-scg4h8`, which continued from
+  `claude/great-mccarthy-jum13s`). Use the branch your session names, and
+  check the others on GitHub first: the third session started on a stale
+  branch and found the newer one only by listing branches. Open no PR
+  unless asked.
 - Commit trailers: the `Co-Authored-By` and `Claude-Session` lines your
   session gives, plus the owner as co-author on every commit (their
   request, from 10 December 2026), with their GitHub no-reply address:
@@ -39,8 +42,16 @@ run on real Apple hardware yet. Everything so far is verified on Linux
   before use", DEPEX/event-order changes in ArmGicDxe and CpuDxe, all
   January 2025); the list, and why the VHE timer-register change is
   unlikely, is in `spikes/stage0/results/m4-air-macos27.md` section 7.
-  Next: build EDK2 at commits inside the window and run the same script.
-- **The owner, on the M4:** after the bisect, a fresh install from the
+  **Round 2 is ready** (third session): the Firmware bisect workflow now
+  builds 19 commits between those releases, and on the M4
+  `tools/firmware/bisect-hvf.sh --search <download>` binary-searches them
+  (about five boots, 15 minutes); steps in
+  `spikes/stage0/FIRMWARE-BISECT.md`. What reading the window ruled out:
+  the VHE timer-register change (at EL1 it takes the old path), TimerDxe's
+  64-bit ticks (arithmetic only) and the dynamic stack cookies (they check
+  `ID_AA64ISAR0_EL1.RNDR`, which is 0 on the M4, and keep the static
+  cookie).
+- **The owner, on the M4:** firmware bisect round 2 (above), then a fresh install from the
   latest green CI preview to test the guest tools (they never started:
   fixed by a075b6a), then the rest of `spikes/stage0/CHECKLIST.md` (the
   app, snapshots, suspend, USB). When anything goes wrong, `perpctl
@@ -358,10 +369,83 @@ run on real Apple hardware yet. Everything so far is verified on Linux
     user's home folder is written as `~`. When a test on the M4 goes
     wrong, this one file is what to send.
 
+## Done in the third session (a review of everything)
+
+The owner asked for everything to be checked. Every lint and test was run
+on Linux with the macOS and Windows targets linted too, with our own EDK2
+build so the Secure Boot, display and suspend tests ran in full rather than
+skipping (they skip without `PERP_TEST_FIRMWARE_DIR`). All passed. Then a
+review, which found and fixed these (each with a test that fails without
+the fix, where one can run here):
+
+1. **Resizing never reached Windows** (c27ae3b). The engine's Hello never
+   offered `display`, and only features both sides offer are used, so the
+   engine never sent `SetDisplay` and the service would not have passed it
+   on. Each side's tests used a peer offering every feature. New test
+   `display_requests_reach_the_agent` runs the real engine link, guest
+   service and relay with a fake per-user agent. This may also explain
+   the M4's "Windows didn't follow the window" beyond the missing tools.
+2. **perp-agent crashed on a drive mapped to a non-ASCII server name**
+   (e5d9ea7): `share_of` sliced bytes inside a character.
+3. **perp-agent could wedge its pipe** (e5d9ea7): a failed Hello left the
+   service's single pipe instance held, so it never reconnected.
+4. **Growing C: could delete Recovery for nothing** (e5d9ea7) when
+   another partition followed it; now only when Recovery is last. The
+   script goes to PowerShell with `-EncodedCommand`.
+5. **Shared folders with `%` in the name failed** (c4c936b): Samba expands
+   `%D` and friends in `path`, so "Q3 100%D plan" gave
+   NT_STATUS_BAD_NETWORK_NAME (reproduced with the real smbd test). The
+   per-run Samba folder now holds a symlink per share; the test checks the
+   engine's cleanup of that folder leaves the Mac's folders alone.
+6. **Framebuffer** (627bde3): a release fence in the writer; the app's
+   reader retries a header read mid-resize instead of returning "no
+   picture" (and no pointer) for that frame.
+7. **Low disk** (7a16ed0, M4 finding 7): the engine checks free space every
+   10 s and pauses a running VM below 2 GiB, once per shortage (again
+   after more than 3 GiB are free), with a notice in `perpctl status`,
+   `list --json` and the app.
+
+Reviewed in full: the Windows guest tools (all of `guest/windows/service`),
+the engine process and its guest link, the Samba setup, the framebuffer
+file (both sides), the app's screen view and refresh, every recursive
+delete in the code. Read more lightly: `engine/qemu` (args, vm, qmp, vnc,
+usb), `core/vm` snapshots and clones, `core/unattend`, `perpctl`'s other
+commands and the rest of the Swift views. Worth a closer look next time:
+snapshot restore's file swaps under failure, and the VNC client's parsing.
+
+Also noticed, not changed:
+- `suspend_now` holds the engine's state lock while QEMU saves (seconds
+  for a few GiB), so `perpctl status` and the app's refresh wait that long.
+- The app copies each changed frame into a new `CGImage` (16 MB at
+  2560×1600); fine on an M4, measure before the zero-copy work.
+- The agent pipe lets any interactive user connect, and the shared-folder
+  logon goes to whichever agent is connected. Fine for one-user VMs.
+
+## Where CI stands at handoff
+
+- 743e456 (the first five fixes and bisect round 2): Linux and Windows
+  jobs green. Its macOS jobs were cancelled by the next push, which
+  covers them.
+- 7a16ed0 (low disk, the latest code): CI was queued at handoff. Check it
+  first: `gh api "repos/SoltyC/Perpendiculars/actions/runs?head_sha=7a16ed0..."`
+  (full sha from `git log`), then each run's `/jobs`. The Swift changes
+  (Framebuffer retry, `notice` in `VMSummary` and `VMDetail`, the test)
+  have only been compiled there, so a macOS failure most likely points at
+  them.
+- Firmware bisect run 48652040198 (round 2 builds): 13 of 19 builds green
+  and the rest running at handoff; all builds that finished passed. Its
+  job names print `{{ matrix.point }} {{ matrix.ref }}` literally: in
+  `.github/workflows/firmware-bisect.yml` the build job's `name:` lacks
+  the `$` (should be `EDK2 ${{ matrix.point }} ${{ matrix.ref }}`).
+  Artifact names are right. Fixing it re-runs all 19 builds (any change to
+  that file does), so fix it only together with a real change there, and
+  then update the run number in `spikes/stage0/FIRMWARE-BISECT.md` step 2.
+
 ## Next steps, in order
 
-1. The firmware hang under HVF (see "Start here"): bisect, then fix or
-   patch our build, then check `msinfo32` shows Secure Boot **On** and
+1. The firmware hang under HVF (see "Start here"): round 2 of the bisect
+   on the M4 (if it ends in a gap, build the commits in that gap the same
+   way), then fix or patch our build, then check `msinfo32` shows Secure Boot **On** and
    offer to mark ADR 0001 accepted.
 2. Open issues from the M4 report:
    - Product key page: build 26300's Setup ignores an empty
@@ -374,10 +458,13 @@ run on real Apple hardware yet. Everything so far is verified on Linux
      a real install yet: try `perpctl set --disk` on the M4, then check
      `reagentc /info` says Enabled and Disk Management shows C: grown.
    - Windows' Display settings list no resolutions on virtio-gpu; check
-     viogpudo's EDID and mode list, and the guest tools' resize path.
+     viogpudo's EDID and mode list. The guest tools' resize path could
+     never run before c27ae3b (the feature was never agreed): try
+     `--resizable-display` again with tools built from this branch.
    - QEMU's reported memory is about 1.8× the VM's (7.2 GB for 4 GiB);
      measure a long session to tell double counting from a leak. The
-     first night swap filled the disk with Xcode open.
+     first night swap filled the disk with Xcode open (the engine now
+     pauses the VM below 2 GiB free, 7a16ed0).
    - `perpctl screenshot` writes PPM (our QEMU has no PNG support):
      convert in perpctl.
    - Microphone: not a permission. QEMU's CoreAudio driver has no input
@@ -426,7 +513,9 @@ sound passed on the M4.
 ## Environment notes for the next session
 
 - CI uses stable Rust (1.100 when written); the container may have an older
-  one (1.97 in the second session), so CI's clippy can be stricter. Clippy 1.100 wants `as_chunks` rather
+  one (1.97 in the second and third sessions: `rustup toolchain install
+  stable --profile minimal -c clippy,rustfmt -t aarch64-apple-darwin,aarch64-pc-windows-msvc`
+  fixes that; rustup's self-update fails harmlessly), so CI's clippy can be stricter. Clippy 1.100 wants `as_chunks` rather
   than `chunks_exact` with a constant.
 - Lint all three targets before pushing:
   - `cargo clippy --workspace --all-targets -- -D warnings`

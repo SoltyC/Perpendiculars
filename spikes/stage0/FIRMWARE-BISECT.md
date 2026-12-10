@@ -36,9 +36,11 @@ git checkout claude/amazing-carson-umbij2
 ## 2. Download the firmware
 
 1. On GitHub, open **Actions**, then the latest green **Firmware
-   bisect** run on branch `claude/amazing-carson-umbij2` (its jobs are
-   named "EDK2 000 edk2-stable202411", "EDK2 029 ae8ab71…" and so on; the
-   round 1 runs have jobs named by release only).
+   bisect** run on branch `claude/amazing-carson-umbij2` (the first is run
+   48652040198, for commit 743e456; its jobs show as
+   "EDK2 {{ matrix.point }} {{ matrix.ref }} (000, edk2-stable202411)" and
+   so on, a cosmetic slip in the job name; round 1 runs have jobs named by
+   release only).
 2. At the bottom of the run's page, under **Artifacts**, download
    **firmware-bisect** (about 30 MiB). Not the single `firmware-…`
    downloads.

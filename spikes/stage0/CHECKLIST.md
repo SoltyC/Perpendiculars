@@ -105,6 +105,8 @@ have them; the rows marked *tools* then don't apply.)
 | *tools*: `brew install samba`, stopped, `perpctl share add "Windows 11" ~`, start: File Explorer shows "Mac Home" as a drive; a file saved there appears in Finder, and back | | |
 | *tools*: with a shared folder, typing `\\10.0.2.4` in Explorer's address bar lists the shares (log has no "will not be able to list the shares") | | |
 | *tools*: `perpctl status` lists the shared folder with its drive letter | | |
+| *tools*: a Mac folder with `%` in its name (`mkdir ~/"Q3 100%D plan"`, `perpctl share add "Windows 11" ~/"Q3 100%D plan"`, restart): it opens in Explorer and shows its files | | |
+| Low disk: with the Mac's disk under 2 GiB free while the VM runs (or watch `engine.log`), the VM pauses by itself and `perpctl status` says why; Resume carries on | | |
 | *tools*: a second VM with `perpctl create … --drivers virtio-win.iso --fast-disk`: Windows Setup finds the virtio disk by itself and the install finishes unattended | | |
 | *tools*: on that VM with Notepad open and unsaved text, `perpctl suspend`, then `perpctl start`: Notepad and the text are still there; the clock is right within a few seconds (log: "synced the guest clock (resumed from the saved state)"); the clipboard and shared folders work again | | |
 | *tools*: note how long suspend and resume take and the size of `saved-state.bin` for an 8 GB VM | | |
@@ -145,7 +147,7 @@ From the `perpendiculars-preview` CI download (`Perpendiculars.zip`), after
 | A VM set to "In QEMU's own window" opens QEMU's window and no Perpendiculars window; "No window" opens none | | |
 | After Cmd-Tab away and back, no key is stuck down in Windows | | |
 | The Mac pointer hides over the screen; Windows' pointer follows exactly, also after resizing the window | | |
-| Resizable display: with the VM shut down, Settings › Resize Windows with the window, then start: the firmware logo shows, then black until the sign-in screen (expected); after signing in, Windows' resolution matches the window (`perpctl status`: "Windows at W×H"), and follows when the window is resized or made full screen | | |
+| Resizable display (needs guest tools from commit c27ae3b or later; earlier ones never agreed the feature with the engine): with the VM shut down, Settings › Resize Windows with the window, then start: the firmware logo shows, then black until the sign-in screen (expected); after signing in, Windows' resolution matches the window (`perpctl status`: "Windows at W×H"), and follows when the window is resized or made full screen | | |
 | Resizable display: the pointer still lands exactly after a resize; note whether viogpudo's picture is ever corrupted after a mode change (a known viogpudo issue on other hosts) | | |
 | Resizable display: once signed in, the Mac pointer takes Windows' shapes (arrow, text I-beam, resize arrows, busy) at the screen's size, with clean edges (no dark fringe: if there is one, the pointer's alpha is premultiplied already); note what shows while Windows hides its pointer (typing in Notepad) and over the firmware after a restart | | |
 | Resizable display off again: the VM starts on the fixed-size display as before | | |

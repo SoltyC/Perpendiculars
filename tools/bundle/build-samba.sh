@@ -79,6 +79,11 @@ if [ "$(uname -s)" = Darwin ]; then
     export PATH="$krb5/bin:$(brew --prefix bison)/bin:$PATH"
     export KRB5_CONFIG="$krb5/bin/krb5-config"
     export PKG_CONFIG_PATH="$krb5/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+    # Not every Samba target takes gnutls' flags from pkg-config; Homebrew's
+    # own builds get its include folder from its compiler wrapper.
+    brew_prefix="$(brew --prefix)"
+    export CFLAGS="-I$brew_prefix/include${CFLAGS:+ $CFLAGS}"
+    export LDFLAGS="-L$brew_prefix/lib${LDFLAGS:+ $LDFLAGS}"
 fi
 
 rm -rf "$prefix"

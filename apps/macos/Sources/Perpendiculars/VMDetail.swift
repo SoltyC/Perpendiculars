@@ -15,6 +15,7 @@ struct VMDetail: View {
     @State private var restoring: SnapshotSummary?
     @State private var deletingSnapshot: SnapshotSummary?
     @State private var showingSettings = false
+    @State private var showingLogs = false
 
     /// What a name typed into the prompt is for.
     private enum NamePrompt {
@@ -49,6 +50,9 @@ struct VMDetail: View {
         }
         .sheet(isPresented: $showingSettings) {
             SettingsSheet(vm: vm)
+        }
+        .sheet(isPresented: $showingLogs) {
+            LogsSheet(vm: vm)
         }
         .alert(promptTitle, isPresented: $showingPrompt) {
             TextField("Name", text: $promptText)
@@ -247,8 +251,11 @@ struct VMDetail: View {
             }
             GridRow {
                 Text("Files").foregroundStyle(.secondary)
-                Button("Show in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: vm.bundle)])
+                HStack(spacing: 14) {
+                    Button("Show in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: vm.bundle)])
+                    }
+                    Button("Logs…") { showingLogs = true }
                 }
                 .buttonStyle(.link)
             }

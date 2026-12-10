@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+mod doctor;
+
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
 use perp_engine_api::{ClientError, EngineClient, Request, VmState};
@@ -39,6 +41,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Check that this Mac has everything Perpendiculars needs, with fixes.
+    Doctor {
+        /// Machine-readable output (for the app).
+        #[arg(long)]
+        json: bool,
+    },
     /// Show what this Mac supports and which tools Perpendiculars found.
     Info {
         /// Machine-readable output: this Mac's limits and VM defaults.
@@ -298,6 +306,17 @@ fn main() {
 
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
+        Cmd::Doctor { json } => {
+            let found = find_guest_tools(None).ok().flatten().is_some();
+            let checks = doctor::run(found);
+            if json {
+                return print_json(&checks);
+            }
+            if !doctor::print(&checks) {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         Cmd::Info { json: false } => info(),
         Cmd::Info { json: true } => info_json(),
         Cmd::Create(args) => create(*args),

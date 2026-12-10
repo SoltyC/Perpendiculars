@@ -194,7 +194,8 @@ fn make_tree_writable(dir: &Path) {
     }
 }
 
-pub(crate) fn which(tool: &str) -> Option<PathBuf> {
+/// Finds `tool` on `PATH`.
+pub fn which(tool: &str) -> Option<PathBuf> {
     std::env::var_os("PATH")?
         .to_str()?
         .split(':')

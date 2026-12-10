@@ -413,6 +413,10 @@ fn pump(
 // Shared folders
 // ---------------------------------------------------------------------------
 
+/// Tries per folder, [`MAP_RETRY`] apart, while the network comes up.
+const MAP_ATTEMPTS: u32 = 24;
+const MAP_RETRY: Duration = Duration::from_secs(5);
+
 /// Drives currently mapped to shares on `server`: share name → letter.
 fn mapped_drives(server: &str) -> BTreeMap<String, char> {
     let mut out = BTreeMap::new();
@@ -483,14 +487,29 @@ fn map_shared_folders(
             lpRemoteName: remote.as_mut_ptr(),
             ..Default::default()
         };
-        let r = unsafe {
-            WNetAddConnection2W(
-                &resource,
-                password_w.as_ptr(),
-                user_w.as_ptr(),
-                CONNECT_TEMPORARY,
-            )
-        };
+        // Right after logon the network may not be up yet: try for a while.
+        let mut r = NO_ERROR;
+        for attempt in 0..MAP_ATTEMPTS {
+            r = unsafe {
+                WNetAddConnection2W(
+                    &resource,
+                    password_w.as_ptr(),
+                    user_w.as_ptr(),
+                    CONNECT_TEMPORARY,
+                )
+            };
+            if r == NO_ERROR || !shares::is_transient_error(r) {
+                break;
+            }
+            if attempt == 0 {
+                log::info(&format!(
+                    "waiting for the network to map {}: {}",
+                    folder.share,
+                    win_error(r)
+                ));
+            }
+            std::thread::sleep(MAP_RETRY);
+        }
         if r == NO_ERROR {
             label_drive(server, &folder.share, &folder.label);
             log::info(&format!("mapped {} as {letter}:", folder.share));

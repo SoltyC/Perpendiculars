@@ -80,6 +80,28 @@ pub fn assign_letters(
     out
 }
 
+/// Errors from `WNetAddConnection2W` that mean "not reachable yet" (the
+/// network is still starting), worth trying again.
+pub fn is_transient_error(code: u32) -> bool {
+    const ERROR_BAD_NETPATH: u32 = 53;
+    const ERROR_NETNAME_DELETED: u32 = 64;
+    const ERROR_UNEXP_NET_ERR: u32 = 59;
+    const ERROR_NO_NET_OR_BAD_PATH: u32 = 1222;
+    const ERROR_NETWORK_UNREACHABLE: u32 = 1231;
+    const ERROR_HOST_UNREACHABLE: u32 = 1232;
+    const ERROR_CONNECTION_REFUSED: u32 = 1225;
+    matches!(
+        code,
+        ERROR_BAD_NETPATH
+            | ERROR_NETNAME_DELETED
+            | ERROR_UNEXP_NET_ERR
+            | ERROR_NO_NET_OR_BAD_PATH
+            | ERROR_NETWORK_UNREACHABLE
+            | ERROR_HOST_UNREACHABLE
+            | ERROR_CONNECTION_REFUSED
+    )
+}
+
 /// Letters set in a `GetLogicalDrives` bit mask.
 pub fn letters_in_mask(mask: u32) -> BTreeSet<char> {
     (0..26)
@@ -114,6 +136,15 @@ mod tests {
             label_key("10.0.2.4", "Home"),
             r"Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2\##10.0.2.4#Home"
         );
+    }
+
+    #[test]
+    fn transient_errors() {
+        assert!(is_transient_error(53)); // network path not found
+        assert!(is_transient_error(1231));
+        assert!(!is_transient_error(5)); // access denied
+        assert!(!is_transient_error(86)); // wrong password
+        assert!(!is_transient_error(1219)); // credential conflict
     }
 
     #[test]

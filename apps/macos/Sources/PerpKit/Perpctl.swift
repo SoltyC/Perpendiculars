@@ -101,6 +101,11 @@ public final class Perpctl: @unchecked Sendable {
         return try PerpJSON.decoder().decode([VMSummary].self, from: Data(json.utf8))
     }
 
+    /// The end of each of the VM's log files.
+    public func logs(_ name: String, lines: Int = 200) async throws -> String {
+        try await run(["logs", name, "--lines", String(lines)])
+    }
+
     public func info() async throws -> HostSummary {
         let json = try await run(["info", "--json"])
         return try PerpJSON.decoder().decode(HostSummary.self, from: Data(json.utf8))

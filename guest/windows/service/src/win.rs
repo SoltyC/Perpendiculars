@@ -491,6 +491,12 @@ pub fn run_agent(stop: Arc<StopSignal>) {
         session::guest_hello().software,
         port_path()
     ));
+    // Grow C: into space added on the Mac, if any. Off the main path: it
+    // takes a few seconds and nothing waits for it.
+    std::thread::spawn(|| match crate::disk::extend_system_drive() {
+        Ok(text) => log::info(&text),
+        Err(e) => log::info(&format!("could not extend C: {e}")),
+    });
     let relay = Arc::new(Relay::new());
     let watcher = {
         let stop = stop.clone();

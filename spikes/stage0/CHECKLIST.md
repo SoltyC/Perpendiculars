@@ -92,6 +92,7 @@ have them; the rows marked *tools* then don't apply.)
 | Snapshots: with the VM stopped, `perpctl snapshot take "Windows 11" "Clean install"` is instant and `du -sh` of the bundle barely grows | | |
 | Make a change in Windows (a file on the desktop), stop, `perpctl snapshot restore "Windows 11" "Clean install"`: the change is gone and Windows boots without a BitLocker recovery prompt | | |
 | `perpctl clone "Windows 11" "Copy"` is instant; the copy boots (Windows may ask to be activated again) | | |
+| *tools*: stopped, `perpctl set "Windows 11" --disk 160G`, start: File Explorer shows C: about 32 GB bigger (log: "extended C:") | | |
 
 If something fails, `perpctl logs "Windows 11" --lines 100` shows the
 engine, QEMU, TPM and firmware console logs.
@@ -118,6 +119,7 @@ From the `perpendiculars-preview` CI download (`Perpendiculars.zip`), after
 | Quitting the app leaves running VMs running | | |
 | Snapshots section: Take Snapshot, Restore… and Delete… work on a stopped VM | | |
 | Clone… and Rename… work on a stopped VM | | |
+| Settings…: processors, memory, disk size, window and a port forward save and apply on the next start | | |
 
 ## 4. In Windows
 

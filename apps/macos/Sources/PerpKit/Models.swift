@@ -24,6 +24,9 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
     public let guest: GuestStatus?
     /// Missing from older perpctl versions.
     public let snapshots: [SnapshotSummary]?
+    /// "window" or "headless" (missing from older perpctl versions).
+    public let display: String?
+    public let portForwards: [PortForward]?
 
     public var snapshotList: [SnapshotSummary] { snapshots ?? [] }
     public var isStopped: Bool { state == "stopped" }
@@ -78,6 +81,94 @@ public struct SnapshotSummary: Codable, Identifiable, Hashable, Sendable {
     public let installPending: Bool
 
     public var date: Date { Date(timeIntervalSince1970: TimeInterval(created)) }
+}
+
+/// A Mac port that leads to a port in Windows.
+public struct PortForward: Codable, Hashable, Identifiable, Sendable {
+    /// Only for SwiftUI lists; not part of the value.
+    public var id = UUID()
+    /// "tcp" or "udp".
+    public var proto: String
+    public var hostPort: Int
+    public var guestPort: Int
+
+    enum CodingKeys: String, CodingKey {
+        case proto = "protocol"
+        case hostPort
+        case guestPort
+    }
+
+    public init(proto: String = "tcp", hostPort: Int, guestPort: Int) {
+        self.proto = proto
+        self.hostPort = hostPort
+        self.guestPort = guestPort
+    }
+
+    public static func == (a: PortForward, b: PortForward) -> Bool {
+        a.proto == b.proto && a.hostPort == b.hostPort && a.guestPort == b.guestPort
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(proto)
+        hasher.combine(hostPort)
+        hasher.combine(guestPort)
+    }
+
+    /// As `perpctl set --forward` takes it: tcp:8080:80.
+    public var argument: String { "\(proto):\(hostPort):\(guestPort)" }
+    public var isValid: Bool {
+        (proto == "tcp" || proto == "udp") && (1...65535).contains(hostPort) && (1...65535).contains(guestPort)
+    }
+}
+
+/// This Mac's limits and defaults, from `perpctl info --json`.
+public struct HostSummary: Codable, Hashable, Sendable {
+    public let chip: String
+    public let totalCores: Int
+    public let performanceCores: Int
+    public let memoryBytes: UInt64
+    public let accelerator: String
+    public let maxCpus: Int
+    public let minMemoryMib: UInt64
+    public let maxMemoryMib: UInt64
+    public let minDiskBytes: UInt64
+    public let defaultCpus: Int
+    public let defaultMemoryMib: UInt64
+    public let defaultDiskBytes: UInt64
+}
+
+/// The settings a stopped VM can change, turned into `perpctl set`.
+public struct VMSettings: Equatable, Sendable {
+    public static let gib: UInt64 = 1024 * 1024 * 1024
+
+    public var cpus: Int
+    public var memoryGiB: Int
+    public var diskGiB: Int
+    public var showWindow: Bool
+    public var forwards: [PortForward]
+
+    public init(_ vm: VMSummary) {
+        cpus = vm.cpus
+        memoryGiB = Int(vm.memoryMib / 1024)
+        diskGiB = Int(vm.diskBytes / VMSettings.gib)
+        showWindow = vm.display != "headless"
+        forwards = vm.portForwards ?? []
+    }
+
+    /// Arguments for `perpctl` that change `original` into these settings,
+    /// or nil when nothing changed.
+    public func arguments(name: String, from original: VMSettings) -> [String]? {
+        var args: [String] = []
+        if cpus != original.cpus { args += ["--cpus", "\(cpus)"] }
+        if memoryGiB != original.memoryGiB { args += ["--memory", "\(memoryGiB)G"] }
+        if diskGiB > original.diskGiB { args += ["--disk", "\(diskGiB)G"] }
+        if showWindow != original.showWindow { args.append(showWindow ? "--window" : "--headless") }
+        if forwards != original.forwards {
+            args.append("--clear-forwards")
+            for f in forwards where f.isValid { args += ["--forward", f.argument] }
+        }
+        return args.isEmpty ? nil : ["set", name] + args
+    }
 }
 
 public enum PerpJSON {

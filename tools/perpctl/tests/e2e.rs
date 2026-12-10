@@ -294,6 +294,20 @@ fn create_start_control_stop_delete() {
         "{st}"
     );
 
+    // The disk grows (never shrinks).
+    let text = env.ok(&["set", "Test VM", "--disk", "200G"], None);
+    assert!(text.contains("The disk is now 200 GiB"), "{text}");
+    assert_eq!(
+        std::fs::metadata(bundle.join("disk.img")).unwrap().len(),
+        200 << 30
+    );
+    let out = env.perpctl(&["set", "Test VM", "--disk", "100G"], None);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("only grow"));
+    let host: serde_json::Value = serde_json::from_str(&env.ok(&["info", "--json"], None)).unwrap();
+    assert!(host["max_cpus"].as_u64().unwrap() >= 1);
+    assert_eq!(host["min_memory_mib"], 4096);
+
     // Snapshots: take, list, restore, rename, delete.
     let nvram = bundle.join("nvram.fd");
     assert!(nvram.is_file(), "the firmware made no UEFI variables");

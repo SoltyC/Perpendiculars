@@ -12,6 +12,7 @@
 
 #[cfg(windows)]
 pub mod agent;
+pub mod disk;
 pub mod formats;
 pub mod log;
 pub mod relay;

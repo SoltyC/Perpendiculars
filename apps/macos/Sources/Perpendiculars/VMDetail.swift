@@ -14,6 +14,7 @@ struct VMDetail: View {
     @State private var promptText = ""
     @State private var restoring: SnapshotSummary?
     @State private var deletingSnapshot: SnapshotSummary?
+    @State private var showingSettings = false
 
     /// What a name typed into the prompt is for.
     private enum NamePrompt {
@@ -45,6 +46,9 @@ struct VMDetail: View {
             Button("Delete VM and Its Disk", role: .destructive) { library.delete(vm) }
         } message: {
             Text("Everything in this copy of Windows is deleted. This cannot be undone.")
+        }
+        .sheet(isPresented: $showingSettings) {
+            SettingsSheet(vm: vm)
         }
         .alert(promptTitle, isPresented: $showingPrompt) {
             TextField("Name", text: $promptText)
@@ -194,6 +198,7 @@ struct VMDetail: View {
                     Button("Remove Setup Discs") { library.finishSetup(vm) }
                         .help("Windows is installed: detach the installer and delete the setup disc.")
                 }
+                Button { showingSettings = true } label: { Label("Settings…", systemImage: "gearshape") }
                 Button("Clone…") { ask(.clone, initial: "\(vm.name) copy") }
                     .help("Make a copy of this VM")
                 Button("Rename…") { ask(.rename, initial: vm.name) }

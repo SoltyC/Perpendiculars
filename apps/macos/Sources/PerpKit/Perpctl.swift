@@ -101,6 +101,11 @@ public final class Perpctl: @unchecked Sendable {
         return try PerpJSON.decoder().decode([VMSummary].self, from: Data(json.utf8))
     }
 
+    public func info() async throws -> HostSummary {
+        let json = try await run(["info", "--json"])
+        return try PerpJSON.decoder().decode(HostSummary.self, from: Data(json.utf8))
+    }
+
     public func create(_ request: CreateRequest) async throws -> String {
         try await run(request.arguments(), input: request.standardInput)
     }

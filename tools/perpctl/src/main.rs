@@ -40,7 +40,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Show what this Mac supports and which tools Perpendiculars found.
-    Info,
+    Info {
+        /// Machine-readable output: this Mac's limits and VM defaults.
+        #[arg(long)]
+        json: bool,
+    },
     /// Create a Windows 11 VM that installs itself on first start.
     Create(Box<CreateArgs>),
     /// Start a VM.
@@ -220,6 +224,10 @@ struct SetArgs {
     cpus: Option<u32>,
     #[arg(long)]
     memory: Option<String>,
+    /// Make the disk bigger, e.g. 256G. Windows' C: drive grows into the new
+    /// space the next time the guest tools start. Disks can't shrink.
+    #[arg(long)]
+    disk: Option<String>,
     #[arg(long, conflicts_with = "window")]
     headless: bool,
     #[arg(long)]
@@ -233,6 +241,12 @@ struct SetArgs {
 }
 
 fn main() {
+    // Die quietly when the reader goes away (`perpctl list | head`), like
+    // other command-line tools, instead of panicking on a broken pipe.
+    // SAFETY: setting a signal to its default action, before any threads.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let cli = Cli::parse();
     if let Err(e) = run(cli) {
         eprintln!("perpctl: {e:#}");
@@ -242,7 +256,8 @@ fn main() {
 
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
-        Cmd::Info => info(),
+        Cmd::Info { json: false } => info(),
+        Cmd::Info { json: true } => info_json(),
         Cmd::Create(args) => create(*args),
         Cmd::Start { name } => start(&name),
         Cmd::Stop {
@@ -334,6 +349,43 @@ fn info() -> Result<()> {
     println!("  VMs            {}", paths::library_dir().display());
     println!("  runtime        {}", paths::runtime_dir()?.display());
     Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct HostSummary {
+    chip: String,
+    total_cores: u32,
+    performance_cores: u32,
+    memory_bytes: u64,
+    accelerator: String,
+    /// Limits for a VM's settings on this Mac.
+    max_cpus: u32,
+    min_memory_mib: u64,
+    max_memory_mib: u64,
+    min_disk_bytes: u64,
+    /// Defaults for a new VM.
+    default_cpus: u32,
+    default_memory_mib: u64,
+    default_disk_bytes: u64,
+}
+
+fn info_json() -> Result<()> {
+    use perp_vm::config as c;
+    let host = HostInfo::detect();
+    print_json(&HostSummary {
+        chip: host.chip.clone(),
+        total_cores: host.total_cores,
+        performance_cores: host.performance_cores,
+        memory_bytes: host.memory_bytes,
+        accelerator: perp_qemu::Platform::detect().accelerator.to_string(),
+        max_cpus: host.total_cores.max(1),
+        min_memory_mib: c::WINDOWS_MIN_MEMORY_MIB,
+        max_memory_mib: c::max_memory_mib(&host),
+        min_disk_bytes: c::WINDOWS_MIN_DISK_BYTES,
+        default_cpus: c::default_cpus(&host),
+        default_memory_mib: c::default_memory_mib(&host),
+        default_disk_bytes: c::DEFAULT_DISK_BYTES,
+    })
 }
 
 // ---------------------------------------------------------------- create
@@ -900,6 +952,9 @@ struct VmSummary {
     accelerator: Option<String>,
     guest: Option<perp_engine_api::GuestStatus>,
     snapshots: Vec<SnapshotSummary>,
+    /// window or headless
+    display: String,
+    port_forwards: Vec<PortForward>,
 }
 
 #[derive(serde::Serialize)]
@@ -947,6 +1002,11 @@ fn summary(bundle: &VmBundle) -> VmSummary {
         uptime_secs: st.as_ref().map(|s| s.uptime_secs),
         accelerator: st.as_ref().map(|s| s.accelerator.clone()),
         guest: st.and_then(|s| s.guest),
+        display: match cfg.display.mode {
+            DisplayMode::Window => "window".into(),
+            DisplayMode::Headless => "headless".into(),
+        },
+        port_forwards: cfg.network.port_forwards.clone(),
         snapshots: bundle
             .snapshots()
             .unwrap_or_default()
@@ -1013,6 +1073,18 @@ fn set(a: SetArgs) -> Result<()> {
         cfg.validate(&host)?;
     }
     bundle.save()?;
+    if let Some(d) = &a.disk {
+        let size = parse_size(d).ok_or_else(|| anyhow!("can't read size \"{d}\""))?;
+        let before = bundle.config().disk.size_bytes;
+        bundle.grow_disk(size)?;
+        if size > before {
+            println!(
+                "The disk is now {}. Windows extends C: into the new space when the guest tools \
+                 next start (or use Disk Management).",
+                format_size(size)
+            );
+        }
+    }
     println!(
         "Saved. The changes apply the next time \"{}\" starts.",
         a.name

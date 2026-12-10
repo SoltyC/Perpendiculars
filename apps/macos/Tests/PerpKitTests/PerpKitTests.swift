@@ -44,6 +44,8 @@ final class PerpKitTests: XCTestCase {
         "uptime_secs": null,
         "accelerator": null,
         "guest": null,
+        "display": "headless",
+        "port_forwards": [{"protocol": "tcp", "host_port": 13389, "guest_port": 3389}],
         "snapshots": [
           {"id": "3f9c2a1b", "name": "Clean install", "created": 1796866020, "install_pending": false}
         ]
@@ -67,6 +69,8 @@ final class PerpKitTests: XCTestCase {
         XCTAssertEqual(snap.id, "3f9c2a1b")
         XCTAssertEqual(snap.date, Date(timeIntervalSince1970: 1_796_866_020))
         XCTAssertFalse(snap.installPending)
+        XCTAssertEqual(vms[1].portForwards, [PortForward(proto: "tcp", hostPort: 13389, guestPort: 3389)])
+        XCTAssertNil(win.portForwards)
         XCTAssertEqual(win.stateLabel, "Running")
         XCTAssertEqual(vms[1].stateLabel, "Installing Windows")
         XCTAssertNil(vms[1].windowsDescription)
@@ -124,5 +128,37 @@ final class PerpKitTests: XCTestCase {
         } catch let e as PerpctlError {
             XCTAssertEqual(e.message, "nope")
         }
+    }
+
+    func testSettingsArguments() throws {
+        let vms = try PerpJSON.decoder().decode([VMSummary].self, from: Data(sample.utf8))
+        let win = VMSettings(vms[0])
+        XCTAssertEqual(win.memoryGiB, 8)
+        XCTAssertEqual(win.diskGiB, 128)
+        XCTAssertTrue(win.showWindow)
+        XCTAssertNil(win.arguments(name: "Windows 11", from: win))
+
+        var changed = win
+        changed.cpus = 6
+        changed.memoryGiB = 12
+        changed.diskGiB = 256
+        changed.showWindow = false
+        changed.forwards = [PortForward(hostPort: 8080, guestPort: 80), PortForward(proto: "udp", hostPort: 0, guestPort: 53)]
+        XCTAssertEqual(changed.arguments(name: "Windows 11", from: win), [
+            "set", "Windows 11", "--cpus", "6", "--memory", "12G", "--disk", "256G", "--headless",
+            "--clear-forwards", "--forward", "tcp:8080:80",
+        ])
+
+        // Disks never shrink.
+        var smaller = win
+        smaller.diskGiB = 64
+        XCTAssertNil(smaller.arguments(name: "Windows 11", from: win))
+
+        // Removing the last forward clears them.
+        let fresh = VMSettings(vms[1])
+        XCTAssertFalse(fresh.showWindow)
+        var none = fresh
+        none.forwards.removeAll()
+        XCTAssertEqual(none.arguments(name: "Fresh", from: fresh), ["set", "Fresh", "--clear-forwards"])
     }
 }

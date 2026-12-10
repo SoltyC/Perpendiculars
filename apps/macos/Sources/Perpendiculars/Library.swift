@@ -14,6 +14,8 @@ final class Library: ObservableObject {
     @Published private(set) var busy: Set<String> = []
     @Published private(set) var screens: [String: NSImage] = [:]
     @Published var showingNewVM = false
+    /// This Mac's limits for VM settings.
+    @Published private(set) var host: HostSummary?
 
     let perpctl: Perpctl?
     private var timer: Timer?
@@ -23,7 +25,10 @@ final class Library: ObservableObject {
         if perpctl == nil {
             lastError = "perpctl was not found. Install Perpendiculars.app again, or put perpctl on your PATH."
         }
-        Task { await refresh() }
+        Task {
+            await refresh()
+            host = try? await perpctl?.info()
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.refresh() }
         }
@@ -87,6 +92,13 @@ final class Library: ObservableObject {
     }
     func rename(_ vm: VMSummary, to name: String) {
         perform(vm.name, ["rename", vm.name, name.trimmingCharacters(in: .whitespacesAndNewlines)])
+    }
+
+    /// Runs perpctl and reports its error to the caller instead of an alert.
+    func apply(_ arguments: [String]) async throws {
+        guard let perpctl else { throw PerpctlError(message: "perpctl was not found") }
+        _ = try await perpctl.run(arguments)
+        await refresh()
     }
 
     func create(_ request: CreateRequest) async throws {

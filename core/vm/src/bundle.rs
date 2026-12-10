@@ -34,6 +34,8 @@ pub enum BundleError {
     NotFound(String),
     #[error("the VM is running; stop it first")]
     Running,
+    #[error("disks can only grow: {new} is smaller than the current {current}")]
+    DiskShrink { current: String, new: String },
     #[error("no snapshot called \"{0}\"")]
     SnapshotNotFound(String),
     #[error("there is already a snapshot called \"{0}\"")]
@@ -233,6 +235,36 @@ impl VmBundle {
             return Err(e);
         }
         Ok(copy)
+    }
+
+    /// Makes the disk bigger. The new space is unallocated until Windows
+    /// extends C: into it, which the guest tools do at their next start.
+    /// Disks never shrink: that would cut off Windows' data. The VM must be
+    /// stopped.
+    pub fn grow_disk(&mut self, size_bytes: u64) -> Result<(), BundleError> {
+        let current = self.config.disk.size_bytes;
+        if size_bytes < current {
+            return Err(BundleError::DiskShrink {
+                current: crate::size::format_size(current),
+                new: crate::size::format_size(size_bytes),
+            });
+        }
+        let _lock = self.try_lock()?.ok_or(BundleError::Running)?;
+        let path = self.disk_path();
+        let file = OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .map_err(io_err(format!("opening {}", path.display())))?;
+        let on_disk = file
+            .metadata()
+            .map_err(io_err(format!("reading {}", path.display())))?
+            .len();
+        if size_bytes > on_disk {
+            file.set_len(size_bytes)
+                .map_err(io_err(format!("growing {}", path.display())))?;
+        }
+        self.config.disk.size_bytes = size_bytes.max(on_disk);
+        self.save()
     }
 
     /// Renames the VM (and its bundle folder). The VM must be stopped.
@@ -497,6 +529,7 @@ mod tests {
         b.take_snapshot(None).unwrap();
 
         let c = b.duplicate(&lib, "Win copy").unwrap();
+        assert_eq!(c.disk_path(), lib.join("Win copy.perpvm/disk.img"));
         assert_eq!(c.root(), lib.join("Win copy.perpvm"));
         assert_ne!(c.config().id, b.config().id);
         assert_ne!(c.config().mac_address(), b.config().mac_address());
@@ -556,5 +589,26 @@ mod tests {
 
         let _engine = b.try_lock().unwrap().unwrap();
         assert!(matches!(b.rename("Else"), Err(BundleError::Running)));
+    }
+
+    #[test]
+    fn grow_disk_only_grows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("VMs");
+        let cfg = VmConfig::new_windows("Win", &host(), &VmOptions::default()).unwrap();
+        let mut b = VmBundle::create(&lib, cfg).unwrap();
+        b.grow_disk(256 * GIB).unwrap();
+        assert_eq!(fs::metadata(b.disk_path()).unwrap().len(), 256 * GIB);
+        assert_eq!(
+            VmBundle::open(b.root()).unwrap().config().disk.size_bytes,
+            256 * GIB
+        );
+        b.grow_disk(256 * GIB).unwrap();
+        assert!(matches!(
+            b.grow_disk(100 * GIB),
+            Err(BundleError::DiskShrink { .. })
+        ));
+        let _engine = b.try_lock().unwrap().unwrap();
+        assert!(matches!(b.grow_disk(300 * GIB), Err(BundleError::Running)));
     }
 }

@@ -256,7 +256,12 @@ impl VmBundle {
         fs::rename(&tpm_new, &tpm).map_err(io_err(format!("replacing {}", tpm.display())))?;
         let _ = fs::remove_dir_all(&tpm_old);
 
+        let disk_len = fs::metadata(&disk)
+            .map_err(io_err(format!("reading {}", disk.display())))?
+            .len();
         let config = self.config_mut();
+        // The disk may have grown since the snapshot.
+        config.disk.size_bytes = disk_len;
         config.setup.install_pending = snap.install_pending;
         if snap.install_pending {
             config.media = snap.media.clone();
@@ -440,6 +445,17 @@ mod tests {
         // The snapshot itself is untouched by the restore.
         b.restore_snapshot(&s2).unwrap();
         assert_eq!(read_at(&b.disk_path(), 5 * GIB, 6), b"after!");
+
+        // A bigger disk goes back to its size at the snapshot.
+        b.grow_disk(200 * GIB).unwrap();
+        assert_eq!(fs::metadata(b.disk_path()).unwrap().len(), 200 * GIB);
+        b.restore_snapshot(&s1).unwrap();
+        assert_eq!(b.config().disk.size_bytes, 128 * GIB);
+        assert_eq!(
+            VmBundle::open(b.root()).unwrap().config().disk.size_bytes,
+            128 * GIB
+        );
+        b.restore_snapshot(&s2).unwrap();
 
         let renamed = b.rename_snapshot(&s3, "Before update").unwrap();
         assert_eq!(b.find_snapshot("Before update").unwrap().id, s3.id);

@@ -13,6 +13,7 @@ final class PerpKitTests: XCTestCase {
         "state": "running",
         "notice": "paused: only 1.5 GiB left on the Mac's disk. Free some space, then resume.",
         "memory_returned": 2147483648,
+        "install": {"phase": "setting_up", "restarts": 1, "elapsed_secs": 754},
         "bundle": "/Users/me/Library/Application Support/Perpendiculars/VMs/Windows 11.perpvm",
         "cpus": 4,
         "memory_mib": 8192,
@@ -72,6 +73,10 @@ final class PerpKitTests: XCTestCase {
         XCTAssertNil(vms[1].notice)
         XCTAssertEqual(win.memoryReturned, 2 << 30)
         XCTAssertNil(vms[1].memoryReturned)
+        XCTAssertEqual(win.install?.step, 3)
+        XCTAssertEqual(win.install?.restarts, 1)
+        XCTAssertEqual(win.install?.elapsedText, "12 min so far (usually 25\u{2013}30)")
+        XCTAssertNil(vms[1].install)
         XCTAssertTrue(win.isRunning)
         XCTAssertTrue(win.hasGuestTools)
         XCTAssertTrue(win.guest!.sharesClipboard)

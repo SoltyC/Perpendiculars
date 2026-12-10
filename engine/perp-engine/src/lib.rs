@@ -85,6 +85,27 @@ struct Shared {
     /// BALLOON_CHANGE events): less while it has given some back to macOS.
     ram: u64,
     balloon_actual: Option<u64>,
+    /// While Windows installs: where it is up to.
+    install: Option<InstallTracker>,
+}
+
+#[derive(Debug)]
+struct InstallTracker {
+    started: Instant,
+    /// The installer prompt or disc showed up: restarts from here on are
+    /// Windows Setup's (the firmware may reset before).
+    installer_started: bool,
+    restarts: u32,
+}
+
+impl InstallTracker {
+    fn progress(&self) -> perp_engine_api::InstallProgress {
+        perp_engine_api::InstallProgress {
+            phase: perp_engine_api::InstallPhase::after(self.installer_started, self.restarts),
+            restarts: self.restarts,
+            elapsed_secs: self.started.elapsed().as_secs(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -398,6 +419,12 @@ fn poll_suspend(sh: &mut Shared, bundle: &VmBundle, runtime: &perp_vm::RuntimePa
     }
 }
 
+fn installer_started(sh: &mut Shared) {
+    if let Some(t) = sh.install.as_mut() {
+        t.installer_started = true;
+    }
+}
+
 /// A save QEMU didn't finish (it quit or was stopped meanwhile) leaves no
 /// state behind: the next start is a fresh one.
 fn abandon_suspend(sh: &mut Shared, runtime: &perp_vm::RuntimePaths) {
@@ -494,6 +521,13 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
         notice: None,
         ram: bundle.config().memory_mib << 20,
         balloon_actual: None,
+        // Not known after a resume: the install's progress was in the
+        // earlier run.
+        install: (install_pending && !resuming).then(|| InstallTracker {
+            started: Instant::now(),
+            installer_started: false,
+            restarts: 0,
+        }),
     }));
 
     let listener = UnixListener::bind(&runtime.engine_socket)
@@ -584,6 +618,19 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
                     // Windows closed the guest tools port (tools stopped, or
                     // Windows is restarting).
                     "BALLOON_CHANGE" => sh.balloon_actual = ev.data["actual"].as_u64(),
+                    // Windows restarting itself (not the user's Reset).
+                    "RESET" if ev.data["guest"] == true => {
+                        if let Some(t) = sh.install.as_mut().filter(|t| t.installer_started) {
+                            t.restarts += 1;
+                            let p = t.progress();
+                            log(format!(
+                                "setup: Windows restarted ({} so far, {} min in): {}",
+                                p.restarts,
+                                p.elapsed_secs / 60,
+                                p.phase.describe()
+                            ));
+                        }
+                    }
                     "VSERPORT_CHANGE"
                         if ev.data["id"] == perp_qemu::args::AGENT_PORT_ID
                             && ev.data["open"] == false =>
@@ -606,10 +653,12 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
                     Some(console::INSTALLER_PROMPT) => {
                         log("installer prompt on the console: pressing a key");
                         presses_left = PROMPT_PRESSES;
+                        installer_started(&mut sh);
                     }
                     Some(_) => {
                         log("installer disc starting: pressing a key for its prompt");
                         presses_left = PROMPT_PRESSES;
+                        installer_started(&mut sh);
                     }
                     None => {}
                 }
@@ -621,6 +670,8 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
                 if now >= until && presses_left == 0 {
                     sh.watching_installer_prompt = false;
                     log("first boot: stopped watching for the installer prompt");
+                    // Seen or not, the installer is running by now.
+                    installer_started(&mut sh);
                 }
             }
         }
@@ -630,7 +681,15 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
             log(
                 "guest tools connected: Windows is installed; the setup discs go when the VM stops",
             );
-            lock(&shared).watching_installer_prompt = false;
+            let mut sh = lock(&shared);
+            sh.watching_installer_prompt = false;
+            if let Some(t) = sh.install.take() {
+                log(format!(
+                    "setup: done in {} min, {} restarts",
+                    t.started.elapsed().as_secs() / 60,
+                    t.restarts
+                ));
+            }
         }
 
         if let Some(d) = display.as_ref().filter(|d| d.resizable()) {
@@ -935,6 +994,7 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
                 .balloon_actual
                 .map(|actual| sh.ram.saturating_sub(actual))
                 .filter(|&r| r > 0),
+            install: sh.install.as_ref().map(InstallTracker::progress),
             guest: guest_status(&sh.agent),
             display: sh.display.as_ref().map(|d| d.status()),
         }),

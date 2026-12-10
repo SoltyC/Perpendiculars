@@ -198,6 +198,55 @@ pub struct Screenshot {
     pub format: String,
 }
 
+/// Where an unattended Windows install is up to. Windows Setup restarts
+/// about three times (about 25 minutes on an M4): it copies Windows from
+/// the installer, sets up devices, gets ready, then signs in and the setup
+/// script installs the guest tools, which ends it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallPhase {
+    /// The firmware and the installer are starting.
+    Starting,
+    /// Windows Setup copies Windows from the installer.
+    Copying,
+    /// After Setup's first restarts: devices, settings, getting ready.
+    SettingUp,
+    /// Restarted the usual three times: first sign-in and the guest tools.
+    FirstSignIn,
+}
+
+impl InstallPhase {
+    /// What Windows restarts so far mean, once the installer has started.
+    pub fn after(installer_started: bool, restarts: u32) -> Self {
+        match (installer_started, restarts) {
+            (false, _) => Self::Starting,
+            (true, 0) => Self::Copying,
+            (true, 1 | 2) => Self::SettingUp,
+            (true, _) => Self::FirstSignIn,
+        }
+    }
+
+    /// For people.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::Starting => "starting the Windows installer",
+            Self::Copying => "copying Windows from the installer",
+            Self::SettingUp => "setting up Windows (devices and settings)",
+            Self::FirstSignIn => "signing in for the first time and installing the guest tools",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallProgress {
+    pub phase: InstallPhase,
+    /// Windows' own restarts since the installer started.
+    pub restarts: u32,
+    /// Since the engine started this install (a stopped and restarted
+    /// install counts from the restart).
+    pub elapsed_secs: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VmState {
@@ -254,6 +303,9 @@ pub struct Status {
     /// driver, because the Mac ran short. Absent when none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_returned: Option<u64>,
+    /// While Windows installs (first boot until the guest tools connect).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<InstallProgress>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -446,6 +498,27 @@ mod tests {
     use std::os::unix::net::UnixListener;
 
     #[test]
+    fn install_phases_follow_windows_restarts() {
+        use InstallPhase::*;
+        // Firmware resets before the installer runs don't count.
+        assert_eq!(InstallPhase::after(false, 2), Starting);
+        assert_eq!(InstallPhase::after(true, 0), Copying);
+        assert_eq!(InstallPhase::after(true, 1), SettingUp);
+        assert_eq!(InstallPhase::after(true, 2), SettingUp);
+        assert_eq!(InstallPhase::after(true, 3), FirstSignIn);
+        assert_eq!(InstallPhase::after(true, 7), FirstSignIn);
+        let p = InstallProgress {
+            phase: SettingUp,
+            restarts: 1,
+            elapsed_secs: 600,
+        };
+        assert_eq!(
+            serde_json::to_value(p).unwrap(),
+            serde_json::json!({"phase": "setting_up", "restarts": 1, "elapsed_secs": 600})
+        );
+    }
+
+    #[test]
     fn wire_format() {
         let env = RequestEnvelope {
             id: 7,
@@ -546,6 +619,7 @@ mod tests {
                     watching_installer_prompt: false,
                     notice: None,
                     memory_returned: None,
+                    install: None,
                     guest: None,
                     display: None,
                 })

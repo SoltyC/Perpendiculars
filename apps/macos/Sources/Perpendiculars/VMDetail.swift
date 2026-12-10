@@ -288,7 +288,21 @@ struct VMDetail: View {
     private var details: some View {
         Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
             if vm.installPending {
-                row("Setup", "Windows is being installed. It needs no input.")
+                if let install = vm.install, vm.isRunning {
+                    GridRow {
+                        Text("Setup").foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 4) {
+                            ProgressView(value: Double(install.step), total: 4)
+                                .frame(maxWidth: 260)
+                            Text("Step \(install.step) of 4: \(install.description)")
+                            Text("\(install.elapsedText). It needs no input.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } else {
+                    row("Setup", "Windows is being installed. It needs no input.")
+                }
             }
             if let windows = vm.windowsDescription {
                 row("Windows", windows)

@@ -527,6 +527,16 @@ can without the M4"):
     all VMs at once behind a small progress panel, and offers "Quit
     Anyway" if one fails. Before this, quitting left VMs running with no
     word. Compiled by CI only.
+11. **Install progress.** The engine counts Windows' own restarts (QEMU
+    RESET events with `guest: true`) once the installer has started (the
+    prompt or disc seen, or the prompt window over: firmware resets before
+    don't count), and the status has `install {phase, restarts,
+    elapsed_secs}`: starting, copying, setting_up (restarts 1–2),
+    first_sign_in (3+, the M4 install restarted three times in about 25
+    min). `perpctl status` and the app's VM page ("Step N of 4", minutes so
+    far) show it; the log says each restart and the total at the end. The
+    phase names are a guess from one M4 install: check the counts on the
+    next one (CHECKLIST row "Install progress").
 
 Not done: the firmware bisect round 2 result. The owner ran it on the M4
 (11 December) but the output wasn't in the repository or any doc this

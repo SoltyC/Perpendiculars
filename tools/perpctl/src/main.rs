@@ -1172,6 +1172,14 @@ fn status_one(name: &str) -> Result<()> {
         if let Some(notice) = &st.notice {
             println!("  {notice}");
         }
+        if let Some(i) = &st.install {
+            println!(
+                "  setup         {} ({} min so far, {} of about 3 restarts; about 25–30 min in all)",
+                i.phase.describe(),
+                i.elapsed_secs / 60,
+                i.restarts
+            );
+        }
         println!("  uptime        {} s", st.uptime_secs);
         println!("  accelerator   {}", st.accelerator);
         if let Some(r) = st.memory_returned {
@@ -1378,6 +1386,9 @@ struct VmSummary {
     /// Mac ran short (bytes).
     #[serde(skip_serializing_if = "Option::is_none")]
     memory_returned: Option<u64>,
+    /// While Windows installs: where it is up to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    install: Option<perp_engine_api::InstallProgress>,
     guest: Option<perp_engine_api::GuestStatus>,
     /// While running: the Engine API's socket, for the app's input.
     engine_socket: Option<PathBuf>,
@@ -1452,6 +1463,7 @@ fn summary(bundle: &VmBundle) -> VmSummary {
         accelerator: st.as_ref().map(|s| s.accelerator.clone()),
         notice: st.as_ref().and_then(|s| s.notice.clone()),
         memory_returned: st.as_ref().and_then(|s| s.memory_returned),
+        install: st.as_ref().and_then(|s| s.install),
         engine_socket: st
             .as_ref()
             .and_then(|_| bundle.runtime_paths().ok())

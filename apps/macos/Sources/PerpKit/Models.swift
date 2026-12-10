@@ -51,6 +51,8 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
     /// While running: memory (bytes) Windows has given back to the Mac
     /// because the Mac ran short (missing when none).
     public let memoryReturned: UInt64?
+    /// While Windows installs: where it is up to (missing otherwise).
+    public let install: InstallProgress?
 
     public var snapshotList: [SnapshotSummary] { snapshots ?? [] }
     /// Not running: shut down, or suspended.
@@ -170,6 +172,41 @@ public struct MappedFolder: Codable, Hashable, Sendable {
     /// e.g. "Z:"
     public let drive: String?
     public let error: String?
+}
+
+/// Where an unattended Windows install is up to.
+public struct InstallProgress: Codable, Hashable, Sendable {
+    /// starting, copying, setting_up or first_sign_in.
+    public let phase: String
+    /// Windows' own restarts since the installer started (about 3 in all).
+    public let restarts: Int
+    public let elapsedSecs: UInt64
+
+    /// Which of the four steps (1–4).
+    public var step: Int {
+        switch phase {
+        case "starting": return 1
+        case "copying": return 2
+        case "setting_up": return 3
+        default: return 4
+        }
+    }
+
+    /// For people.
+    public var description: String {
+        switch phase {
+        case "starting": return "Starting the Windows installer"
+        case "copying": return "Copying Windows from the installer"
+        case "setting_up": return "Setting up Windows (devices and settings)"
+        default: return "Signing in for the first time and installing the guest tools"
+        }
+    }
+
+    /// "12 min so far (usually 25–30)".
+    public var elapsedText: String {
+        let minutes = elapsedSecs / 60
+        return (minutes < 1 ? "under a minute so far" : "\(minutes) min so far") + " (usually 25\u{2013}30)"
+    }
 }
 
 /// A Mac port that leads to a port in Windows.

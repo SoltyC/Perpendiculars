@@ -558,7 +558,10 @@ fn start(name: &str) -> Result<()> {
             if st.watching_installer_prompt {
                 println!("First boot: Windows Setup starts by itself and needs no input.");
                 println!(
-                    "When Windows is installed: perpctl stop \"{name}\" && perpctl finish-setup \"{name}\""
+                    "With the guest tools, the setup discs are removed by themselves the first time you stop it after Windows is installed."
+                );
+                println!(
+                    "Without them, when Windows is installed: perpctl stop \"{name}\" && perpctl finish-setup \"{name}\""
                 );
             }
             return Ok(());
@@ -638,7 +641,7 @@ fn status_one(name: &str) -> Result<()> {
     let cfg = bundle.config();
     let (state, st) = state_of(&bundle);
     println!("{}: {state}", cfg.name);
-    if let Some(st) = st {
+    if let Some(st) = &st {
         println!("  uptime        {} s", st.uptime_secs);
         println!("  accelerator   {}", st.accelerator);
         println!(
@@ -695,6 +698,13 @@ fn status_one(name: &str) -> Result<()> {
     }
     if cfg.setup.install_pending {
         println!("  setup         Windows not installed yet");
+        if st
+            .as_ref()
+            .and_then(|s| s.guest.as_ref())
+            .is_some_and(|g| g.connected)
+        {
+            println!("  setup         Windows is installed; the setup discs go when it stops");
+        }
     } else if cfg.media.iter().any(|m| m.kind != MediaKind::Drivers) {
         println!("  setup         run `perpctl finish-setup` once Windows is installed");
     }
@@ -805,16 +815,14 @@ fn parse_forward(text: &str) -> Result<PortForward> {
 fn finish_setup(name: &str) -> Result<()> {
     let mut bundle = find(name)?;
     require_stopped(&bundle)?;
-    let before = bundle.config().media.len();
-    bundle.config_mut().media.clear();
-    bundle.config_mut().setup.install_pending = false;
-    bundle.save()?;
-    match std::fs::remove_file(bundle.setup_iso_path()) {
-        Ok(()) => println!("Deleted the setup disc (it held your password in reversible form)."),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
+    let done = bundle.finish_setup()?;
+    if done.setup_disc_deleted {
+        println!("Deleted the setup disc (it held your password in reversible form).");
     }
-    println!("Detached {before} disc(s). \"{name}\" now starts straight into Windows.");
+    println!(
+        "Detached {} disc(s). \"{name}\" now starts straight into Windows.",
+        done.discs_detached
+    );
     Ok(())
 }
 

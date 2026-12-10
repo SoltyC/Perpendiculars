@@ -142,6 +142,29 @@ impl VmBundle {
         fs::rename(&tmp, &path).map_err(io_err(format!("writing {}", path.display())))
     }
 
+    /// After Windows is installed: detaches the installer, driver and setup
+    /// discs, marks setup as done and deletes the setup disc, which holds the
+    /// account password in reversible form.
+    ///
+    /// Call it only while the VM is stopped (`perpctl finish-setup`, or the
+    /// engine once QEMU has exited).
+    pub fn finish_setup(&mut self) -> Result<FinishedSetup, BundleError> {
+        let before = self.config.media.len();
+        self.config.media.clear();
+        self.config.setup.install_pending = false;
+        self.save()?;
+        let path = self.setup_iso_path();
+        let setup_disc_deleted = match fs::remove_file(&path) {
+            Ok(()) => true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(io_err(format!("deleting {}", path.display()))(e)),
+        };
+        Ok(FinishedSetup {
+            discs_detached: before,
+            setup_disc_deleted,
+        })
+    }
+
     /// Deletes the whole bundle. Refuses while the VM runs.
     pub fn delete(self) -> Result<(), BundleError> {
         let _lock = self.try_lock()?.ok_or(BundleError::Running)?;
@@ -231,6 +254,13 @@ impl BundleLock {
 }
 
 /// Creates a file of `size` bytes that uses no disk space until written.
+/// What [`VmBundle::finish_setup`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FinishedSetup {
+    pub discs_detached: usize,
+    pub setup_disc_deleted: bool,
+}
+
 pub fn create_sparse_file(path: &Path, size: u64) -> Result<(), BundleError> {
     let file = OpenOptions::new()
         .write(true)
@@ -317,5 +347,34 @@ mod tests {
                 .setup
                 .install_pending
         );
+    }
+
+    #[test]
+    fn finish_setup_detaches_discs_and_deletes_the_setup_disc() {
+        use crate::config::{Media, MediaKind};
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = VmConfig::new_windows("Win", &host(), &VmOptions::default()).unwrap();
+        let mut b = VmBundle::create(tmp.path(), cfg).unwrap();
+        b.config_mut().media.push(Media {
+            kind: MediaKind::Setup,
+            path: "setup.iso".into(),
+        });
+        b.save().unwrap();
+        fs::write(b.setup_iso_path(), b"iso").unwrap();
+
+        let done = b.finish_setup().unwrap();
+        assert_eq!(
+            done,
+            FinishedSetup {
+                discs_detached: 1,
+                setup_disc_deleted: true
+            }
+        );
+        assert!(!b.setup_iso_path().exists());
+        let reopened = VmBundle::open(b.root()).unwrap();
+        assert!(reopened.config().media.is_empty());
+        assert!(!reopened.config().setup.install_pending);
+        // A second time is harmless.
+        assert!(!b.finish_setup().unwrap().setup_disc_deleted);
     }
 }

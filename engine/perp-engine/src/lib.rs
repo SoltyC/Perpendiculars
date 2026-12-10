@@ -74,7 +74,7 @@ fn log_string(msg: String) {
 
 /// Runs the VM in `bundle_path` until it stops.
 pub fn run(bundle_path: &Path) -> Result<()> {
-    let bundle = VmBundle::open(bundle_path)
+    let mut bundle = VmBundle::open(bundle_path)
         .with_context(|| format!("opening {}", bundle_path.display()))?;
     let Some(_run_lock) = bundle.try_lock()? else {
         bail!("\"{}\" is already running", bundle.config().name);
@@ -87,13 +87,38 @@ pub fn run(bundle_path: &Path) -> Result<()> {
     std::fs::write(&runtime.pid_file, format!("{}\n", std::process::id()))?;
 
     let result = run_locked(&bundle, &runtime);
+    if let Ok(Outcome {
+        windows_installed: true,
+    }) = result
+    {
+        // Still holding the run lock, so nothing can start the VM meanwhile.
+        match bundle.finish_setup() {
+            Ok(done) => log(format!(
+                "setup finished: detached {} disc(s){}",
+                done.discs_detached,
+                if done.setup_disc_deleted {
+                    " and deleted the setup disc"
+                } else {
+                    ""
+                }
+            )),
+            Err(e) => log(format!("could not finish setup: {e}")),
+        }
+    }
 
     let _ = std::fs::remove_file(&runtime.engine_socket);
     let _ = std::fs::remove_file(&runtime.pid_file);
-    result
+    result.map(|_| ())
 }
 
-fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<()> {
+/// How a run ended.
+struct Outcome {
+    /// The guest tools spoke during the first boot: Windows is installed and
+    /// the setup discs can go.
+    windows_installed: bool,
+}
+
+fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outcome> {
     let tools = QemuTools::discover()?;
     let platform = Platform::detect();
     let name = bundle.config().name.clone();
@@ -138,6 +163,7 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<()> 
     let mut next_press = Instant::now();
     let mut shutdown_deadline: Option<Instant> = None;
     let mut clock_check = (Instant::now(), SystemTime::now());
+    let mut windows_installed = false;
 
     loop {
         match listener.accept() {
@@ -197,6 +223,14 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<()> 
             }
         }
 
+        if install_pending && !windows_installed && agent.state().connected {
+            windows_installed = true;
+            log(
+                "guest tools connected: Windows is installed; the setup discs go when the VM stops",
+            );
+            lock(&shared).watching_installer_prompt = false;
+        }
+
         let (then_mono, then_wall) = clock_check;
         if let Ok(wall) = SystemTime::now().duration_since(then_wall)
             && wall.saturating_sub(then_mono.elapsed()) > CLOCK_JUMP
@@ -223,7 +257,7 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<()> 
     }
     agent.stop();
     lock(&shared).state = VmState::Stopped;
-    Ok(())
+    Ok(Outcome { windows_installed })
 }
 
 /// Sets the guest's clock from the Mac's, when the guest tools can.

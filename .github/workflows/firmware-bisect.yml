@@ -11,6 +11,7 @@ on:
     paths:
       - .github/workflows/firmware-bisect.yml
       - tools/firmware/bisect-hvf.sh
+      - tools/firmware/build-edk2.sh
   workflow_dispatch:
 
 concurrency:

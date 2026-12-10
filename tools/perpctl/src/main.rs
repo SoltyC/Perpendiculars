@@ -117,6 +117,11 @@ enum Cmd {
         #[command(subcommand)]
         command: ShareCmd,
     },
+    /// Give a running VM one of the Mac's USB devices, or take it back.
+    Usb {
+        #[command(subcommand)]
+        command: UsbCmd,
+    },
     /// Show the end of a VM's logs.
     Logs {
         name: String,
@@ -154,6 +159,34 @@ enum ShareCmd {
     },
     /// Stop sharing a folder. Applies the next time the VM starts.
     Remove { name: String, share: String },
+}
+
+#[derive(Subcommand)]
+enum UsbCmd {
+    /// The Mac's USB devices, and which ones the VM has.
+    List {
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Give the VM a device until it stops (or you detach it). macOS keeps
+    /// devices it has a driver for, such as disks, keyboards and mice.
+    Attach {
+        name: String,
+        /// The device, as VENDOR:PRODUCT in hex (from `perpctl usb list`).
+        device: String,
+        /// Which one, when several have these IDs (from `perpctl usb list`).
+        #[arg(long, requires = "address")]
+        bus: Option<u32>,
+        #[arg(long, requires = "bus")]
+        address: Option<u32>,
+    },
+    /// Give a device back to the Mac.
+    Detach {
+        name: String,
+        /// VENDOR:PRODUCT, or the id `perpctl usb list` shows (usb1, ...).
+        device: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -361,6 +394,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Clone { name, new_name } => clone_vm(&name, &new_name),
         Cmd::Rename { name, new_name } => rename(&name, &new_name),
         Cmd::Share { command } => share(command),
+        Cmd::Usb { command } => usb(command),
         Cmd::Logs { name, lines } => logs(&name, lines),
         Cmd::Delete { name, yes } => delete(&name, yes),
     }
@@ -1137,6 +1171,156 @@ fn summary(bundle: &VmBundle) -> VmSummary {
             .iter()
             .map(SnapshotSummary::from)
             .collect(),
+    }
+}
+
+// ---------------------------------------------------------------- usb
+
+/// "2e8a:000c" → (0x2e8a, 0x000c).
+fn parse_usb_ids(s: &str) -> Option<(u16, u16)> {
+    let (v, p) = s.trim().split_once(':')?;
+    Some((
+        u16::from_str_radix(v.trim_start_matches("0x"), 16).ok()?,
+        u16::from_str_radix(p.trim_start_matches("0x"), 16).ok()?,
+    ))
+}
+
+fn usb_devices(client: &mut EngineClient) -> Result<perp_engine_api::UsbDevices> {
+    Ok(serde_json::from_value(client.call(&Request::UsbDevices)?)?)
+}
+
+fn usb(cmd: UsbCmd) -> Result<()> {
+    match cmd {
+        UsbCmd::List { name, json } => {
+            let mut client = connect(&find(&name)?)?;
+            let usb = usb_devices(&mut client)?;
+            if json {
+                return print_json(&usb);
+            }
+            if usb.devices.is_empty() {
+                println!("QEMU sees no USB devices on this Mac");
+            }
+            for d in &usb.devices {
+                println!(
+                    "{:04x}:{:04x}  {:<32} bus {} address {}, {} Mb/s{}",
+                    d.vendor_id,
+                    d.product_id,
+                    d.name.as_deref().unwrap_or("(no name)"),
+                    d.bus,
+                    d.address,
+                    d.speed,
+                    d.attached
+                        .as_deref()
+                        .map(|id| format!("  [in the VM: {id}]"))
+                        .unwrap_or_default()
+                );
+            }
+            for a in &usb.attached {
+                if !usb
+                    .devices
+                    .iter()
+                    .any(|d| d.attached.as_ref() == Some(&a.id))
+                {
+                    println!(
+                        "{:04x}:{:04x}  {:<32} unplugged  [in the VM: {}, comes back when plugged in]",
+                        a.vendor_id,
+                        a.product_id,
+                        a.name.as_deref().unwrap_or("(no name)"),
+                        a.id
+                    );
+                }
+            }
+            if !usb.devices.is_empty() {
+                println!("Give one to Windows: perpctl usb attach \"{name}\" VENDOR:PRODUCT");
+            }
+            Ok(())
+        }
+        UsbCmd::Attach {
+            name,
+            device,
+            bus,
+            address,
+        } => {
+            let (vendor_id, product_id) = parse_usb_ids(&device)
+                .ok_or_else(|| anyhow!("\"{device}\" is not VENDOR:PRODUCT, like 2e8a:000c"))?;
+            let mut client = connect(&find(&name)?)?;
+            let usb = usb_devices(&mut client)?;
+            let matching: Vec<_> = usb
+                .devices
+                .iter()
+                .filter(|d| {
+                    d.vendor_id == vendor_id
+                        && d.product_id == product_id
+                        && bus.is_none_or(|b| b == d.bus)
+                        && address.is_none_or(|a| a == d.address)
+                })
+                .collect();
+            let (bus, address) = match matching.as_slice() {
+                [] => {
+                    bail!("no USB device {device} is plugged in; see perpctl usb list \"{name}\"")
+                }
+                // One: by its IDs, so it comes back after being replugged.
+                [_] => (bus, address),
+                [..] if bus.is_some() => (bus, address),
+                several => bail!(
+                    "{} devices are {device}; choose one with --bus and --address:\n{}",
+                    several.len(),
+                    several
+                        .iter()
+                        .map(|d| format!("  --bus {} --address {}", d.bus, d.address))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ),
+            };
+            let reply = client.call(&Request::UsbAttach {
+                vendor_id,
+                product_id,
+                bus,
+                address,
+            })?;
+            let a: perp_engine_api::UsbAttachment = serde_json::from_value(reply)?;
+            println!(
+                "\"{name}\" has {}{} ({}) until it stops",
+                device,
+                a.name
+                    .as_deref()
+                    .map(|n| format!(" {n}"))
+                    .unwrap_or_default(),
+                a.id
+            );
+            println!(
+                "If Windows does not see it, macOS may be using it: see the VM's QEMU log (perpctl logs \"{name}\")"
+            );
+            Ok(())
+        }
+        UsbCmd::Detach { name, device } => {
+            let mut client = connect(&find(&name)?)?;
+            let usb = usb_devices(&mut client)?;
+            let ids = parse_usb_ids(&device);
+            let found: Vec<_> = usb
+                .attached
+                .iter()
+                .filter(|a| a.id == device || ids == Some((a.vendor_id, a.product_id)))
+                .collect();
+            let a = match found.as_slice() {
+                [] => bail!("\"{name}\" has no USB device {device}"),
+                [a] => *a,
+                several => bail!(
+                    "several devices are {device}; name one: {}",
+                    several
+                        .iter()
+                        .map(|a| a.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            };
+            client.call(&Request::UsbDetach { id: a.id.clone() })?;
+            println!(
+                "Gave {:04x}:{:04x} back to the Mac",
+                a.vendor_id, a.product_id
+            );
+            Ok(())
+        }
     }
 }
 

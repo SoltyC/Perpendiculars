@@ -64,6 +64,61 @@ pub enum Request {
     Input {
         events: Vec<InputEvent>,
     },
+    /// The Mac's USB devices and those given to the VM. Returns
+    /// [`UsbDevices`].
+    UsbDevices,
+    /// Gives the VM a USB device of the Mac's. With `bus` and `address`,
+    /// only that device; without, any with these IDs, again after it is
+    /// plugged back in. Returns [`UsbAttachment`].
+    UsbAttach {
+        vendor_id: u16,
+        product_id: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bus: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        address: Option<u32>,
+    },
+    /// Gives a device back to the Mac, by the `id` [`Request::UsbAttach`]
+    /// returned.
+    UsbDetach {
+        id: String,
+    },
+}
+
+/// Result of [`Request::UsbDevices`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsbDevices {
+    /// Plugged into the Mac now (hubs left out).
+    pub devices: Vec<UsbDevice>,
+    /// Given to the VM; a device may be unplugged meanwhile.
+    pub attached: Vec<UsbAttachment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsbDevice {
+    pub bus: u32,
+    pub address: u32,
+    pub port: String,
+    /// Mb/s ("480", "5000"; "?" when unknown).
+    pub speed: String,
+    pub class: u8,
+    pub vendor_id: u16,
+    pub product_id: u16,
+    pub name: Option<String>,
+    /// The attachment that has it, if the VM has it.
+    pub attached: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsbAttachment {
+    /// For [`Request::UsbDetach`].
+    pub id: String,
+    pub vendor_id: u16,
+    pub product_id: u16,
+    pub bus: Option<u32>,
+    pub address: Option<u32>,
+    /// The device's name when it was attached.
+    pub name: Option<String>,
 }
 
 /// One input event (see [`Request::Input`]).
@@ -355,6 +410,28 @@ mod tests {
         );
         let parsed: RequestEnvelope = serde_json::from_str(r#"{"id":3,"method":"pause"}"#).unwrap();
         assert_eq!(parsed.request, Request::Pause);
+        // USB: bus and address are optional.
+        let parsed: RequestEnvelope = serde_json::from_str(
+            r#"{"id":5,"method":"usb_attach","params":{"vendor_id":11914,"product_id":12}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.request,
+            Request::UsbAttach {
+                vendor_id: 0x2e8a,
+                product_id: 0x000c,
+                bus: None,
+                address: None
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&RequestEnvelope {
+                id: 6,
+                request: Request::UsbDetach { id: "usb1".into() }
+            })
+            .unwrap(),
+            r#"{"id":6,"method":"usb_detach","params":{"id":"usb1"}}"#
+        );
         // What the app sends for keyboard and pointer input.
         let parsed: RequestEnvelope = serde_json::from_str(
             r#"{"id":4,"method":"input","params":{"events":[

@@ -59,6 +59,9 @@ struct Shared {
     watching_installer_prompt: bool,
     agent: Arc<AgentLink>,
     display: Option<Arc<Display>>,
+    /// USB devices given to the VM, and the number for the next one's id.
+    usb: Vec<perp_engine_api::UsbAttachment>,
+    usb_next: u32,
 }
 
 fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
@@ -279,6 +282,8 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
         watching_installer_prompt: install_pending,
         agent: Arc::clone(&agent),
         display: display.clone(),
+        usb: Vec::new(),
+        usb_next: 1,
     }));
 
     let listener = UnixListener::bind(&runtime.engine_socket)
@@ -547,6 +552,104 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
                 format: format.into(),
             })
         }
+        Request::UsbDevices => {
+            let devices = sh.vm.usb_host_devices().map_err(err)?;
+            let devices = devices
+                .into_iter()
+                .map(|d| perp_engine_api::UsbDevice {
+                    attached: sh
+                        .usb
+                        .iter()
+                        .find(|a| usb_target(a).matches(&d))
+                        .map(|a| a.id.clone()),
+                    bus: d.bus,
+                    address: d.address,
+                    port: d.port,
+                    speed: d.speed,
+                    class: d.class,
+                    vendor_id: d.vendor_id,
+                    product_id: d.product_id,
+                    name: d.name,
+                })
+                .collect();
+            to_value(perp_engine_api::UsbDevices {
+                devices,
+                attached: sh.usb.clone(),
+            })
+        }
+        Request::UsbAttach {
+            vendor_id,
+            product_id,
+            bus,
+            address,
+        } => {
+            let target = perp_qemu::usb::Target {
+                vendor_id,
+                product_id,
+                bus,
+                address,
+            };
+            if let Some(a) = sh.usb.iter().find(|a| {
+                let t = usb_target(a);
+                t.vendor_id == vendor_id
+                    && t.product_id == product_id
+                    && (t.bus.is_none() || bus.is_none() || (t.bus, t.address) == (bus, address))
+            }) {
+                return Err(ApiError::new(
+                    "invalid",
+                    format!("the VM already has this device ({})", a.id),
+                ));
+            }
+            let name = sh
+                .vm
+                .usb_host_devices()
+                .ok()
+                .and_then(|d| d.into_iter().find(|d| target.matches(d)))
+                .and_then(|d| d.name);
+            let id = format!("usb{}", sh.usb_next);
+            sh.usb_next += 1;
+            sh.vm.usb_attach(&id, &target).map_err(err)?;
+            log(format!(
+                "gave the VM USB device {vendor_id:04x}:{product_id:04x}{} as {id}",
+                name.as_deref()
+                    .map(|n| format!(" ({n})"))
+                    .unwrap_or_default()
+            ));
+            let attachment = perp_engine_api::UsbAttachment {
+                id,
+                vendor_id,
+                product_id,
+                bus,
+                address,
+                name,
+            };
+            sh.usb.push(attachment.clone());
+            to_value(attachment)
+        }
+        Request::UsbDetach { id } => {
+            let Some(i) = sh.usb.iter().position(|a| a.id == id) else {
+                return Err(ApiError::new(
+                    "invalid",
+                    format!("no USB device {id} in this VM"),
+                ));
+            };
+            sh.vm.usb_detach(&id).map_err(err)?;
+            let a = sh.usb.remove(i);
+            log(format!(
+                "gave USB device {:04x}:{:04x} back to the Mac",
+                a.vendor_id, a.product_id
+            ));
+            Ok(Value::Null)
+        }
+    }
+}
+
+fn usb_target(a: &perp_engine_api::UsbAttachment) -> perp_qemu::usb::Target {
+    perp_qemu::usb::Target {
+        vendor_id: a.vendor_id,
+        product_id: a.product_id,
+        bus: a.bus,
+        address: a.address,
     }
 }
 

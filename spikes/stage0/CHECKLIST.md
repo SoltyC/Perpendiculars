@@ -145,6 +145,8 @@ From the `perpendiculars-preview` CI download (`Perpendiculars.zip`), after
 | Snapshots section: Take Snapshot, Restore… and Delete… work on a stopped VM | | |
 | Clone… and Rename… work on a stopped VM | | |
 | Settings…: processors, memory, disk size, window and a port forward save and apply on the next start | | |
+| USB…: a device without a Mac driver (a development board, a USB-serial adapter) shows in the list; switching it on makes it appear in Windows' Device Manager, switching it off gives it back; unplugging and replugging while on brings it back to Windows | | |
+| USB…: switching on a USB stick or keyboard fails or does nothing harmful (macOS keeps it); note what the log says | | |
 | Settings…: Add Folder… and Read-only for a shared folder; it shows in Windows after a restart | | |
 | The first time Windows opens Desktop, Documents or Downloads through "Mac Home", macOS asks whether `samba-dot-org-smbd` may access them (note what it asks and whether allowing it sticks) | | |
 

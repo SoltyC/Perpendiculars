@@ -121,6 +121,12 @@ public final class Perpctl: @unchecked Sendable {
         try await run(request.arguments(), input: request.standardInput)
     }
 
+    /// The Mac's USB devices and those the running VM has.
+    public func usb(_ name: String) async throws -> UsbDevices {
+        let json = try await run(["usb", "list", name, "--json"])
+        return try PerpJSON.decoder().decode(UsbDevices.self, from: Data(json.utf8))
+    }
+
     /// Saves the VM's screen as a PNG at `url`.
     public func screenshot(_ name: String, to url: URL) async throws {
         _ = try await run(["screenshot", name, "-o", url.path])

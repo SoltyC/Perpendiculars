@@ -281,6 +281,34 @@ final class PerpKitTests: XCTestCase {
         XCTAssertEqual(vm.engineSocket, "/tmp/perpendiculars-501/abcd/engine.sock")
     }
 
+    func testReadsUsbDevices() throws {
+        // As `perpctl usb list --json` prints it.
+        let json = """
+        {"devices": [
+          {"bus": 0, "address": 2, "port": "1.3", "speed": "12", "class": 0,
+           "vendor_id": 11914, "product_id": 12, "name": "Picoprobe", "attached": "usb1"},
+          {"bus": 0, "address": 3, "port": "1.4", "speed": "480", "class": 0,
+           "vendor_id": 1208, "product_id": 322, "name": null, "attached": null},
+          {"bus": 1, "address": 7, "port": "2.1", "speed": "480", "class": 0,
+           "vendor_id": 1208, "product_id": 322, "name": null, "attached": null}],
+         "attached": [
+          {"id": "usb1", "vendor_id": 11914, "product_id": 12, "bus": null, "address": null, "name": "Picoprobe"},
+          {"id": "usb2", "vendor_id": 4176, "product_id": 1031, "bus": null, "address": null, "name": null}]}
+        """
+        let usb = try PerpJSON.decoder().decode(UsbDevices.self, from: Data(json.utf8))
+        XCTAssertEqual(usb.devices.count, 3)
+        XCTAssertEqual(usb.devices[0].ids, "2e8a:000c")
+        XCTAssertEqual(usb.devices[0].attached, "usb1")
+        XCTAssertEqual(usb.devices[1].title, "USB device 04b8:0142")
+        // usb2 is unplugged: shown as waiting.
+        XCTAssertEqual(usb.waiting.map(\.id), ["usb2"])
+        XCTAssertEqual(usb.attachArguments(vm: "W", device: usb.devices[0]),
+                       ["usb", "attach", "W", "2e8a:000c"])
+        // Two alike: name the one meant.
+        XCTAssertEqual(usb.attachArguments(vm: "W", device: usb.devices[2]),
+                       ["usb", "attach", "W", "04b8:0142", "--bus", "1", "--address", "7"])
+    }
+
     func testTranslatesMacShortcuts() {
         let cmd = KeyTranslator.leftCommand
         let ctrl = KeyTranslator.leftControl

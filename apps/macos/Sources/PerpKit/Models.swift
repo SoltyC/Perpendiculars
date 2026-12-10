@@ -320,6 +320,67 @@ public struct VMSettings: Equatable, Sendable {
     }
 }
 
+/// `perpctl usb list --json`: the Mac's USB devices and those the VM has.
+public struct UsbDevices: Codable, Hashable, Sendable {
+    public let devices: [UsbDevice]
+    public let attached: [UsbAttachment]
+
+    public init(devices: [UsbDevice], attached: [UsbAttachment]) {
+        self.devices = devices
+        self.attached = attached
+    }
+
+    /// Attached devices that are unplugged now (the VM gets them back when
+    /// they are plugged in).
+    public var waiting: [UsbAttachment] {
+        attached.filter { a in !devices.contains { $0.attached == a.id } }
+    }
+
+    /// perpctl arguments to give the VM `device`: by its IDs, unless
+    /// another plugged-in device has the same ones.
+    public func attachArguments(vm: String, device: UsbDevice) -> [String] {
+        var args = ["usb", "attach", vm, device.ids]
+        let twins = devices.filter { $0.ids == device.ids }
+        if twins.count > 1 {
+            args += ["--bus", "\(device.bus)", "--address", "\(device.address)"]
+        }
+        return args
+    }
+}
+
+public struct UsbDevice: Codable, Hashable, Sendable, Identifiable {
+    public let bus: Int
+    public let address: Int
+    public let port: String
+    public let speed: String
+    public let vendorId: Int
+    public let productId: Int
+    public let name: String?
+    /// The attachment id while the VM has it.
+    public let attached: String?
+
+    public var id: String { "\(bus)-\(address)" }
+    /// "2e8a:000c".
+    public var ids: String { usbIds(vendorId, productId) }
+    public var title: String { name ?? "USB device \(ids)" }
+}
+
+public struct UsbAttachment: Codable, Hashable, Sendable, Identifiable {
+    public let id: String
+    public let vendorId: Int
+    public let productId: Int
+    public let bus: Int?
+    public let address: Int?
+    public let name: String?
+
+    public var ids: String { usbIds(vendorId, productId) }
+    public var title: String { name ?? "USB device \(ids)" }
+}
+
+func usbIds(_ vendor: Int, _ product: Int) -> String {
+    String(format: "%04x:%04x", vendor, product)
+}
+
 public enum PerpJSON {
     public static func decoder() -> JSONDecoder {
         let d = JSONDecoder()

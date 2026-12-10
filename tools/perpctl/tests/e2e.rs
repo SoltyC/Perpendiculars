@@ -364,6 +364,58 @@ fn create_start_control_stop_delete() {
             .contains("already running")
     );
 
+    // USB passthrough. This machine may have no USB devices, but QEMU
+    // takes a device that is not plugged in yet and waits for it.
+    let out = env.perpctl(&["usb", "list", "Test VM"], None);
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8_lossy(
+        &env.perpctl(&["usb", "attach", "Test VM", "1d6b:0104"], None)
+            .stderr,
+    )
+    .into_owned();
+    assert!(
+        text.contains("no USB device 1d6b:0104 is plugged in"),
+        "{text}"
+    );
+    let mut engine = perp_engine_api::EngineClient::connect(&socket).unwrap();
+    let reply = engine
+        .call(&perp_engine_api::Request::UsbAttach {
+            vendor_id: 0x1d6b,
+            product_id: 0x0104,
+            bus: None,
+            address: None,
+        })
+        .unwrap();
+    assert_eq!(reply["id"], "usb1", "{reply}");
+    assert!(
+        engine
+            .call(&perp_engine_api::Request::UsbAttach {
+                vendor_id: 0x1d6b,
+                product_id: 0x0104,
+                bus: None,
+                address: None,
+            })
+            .is_err(),
+        "attached twice"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&env.ok(&["usb", "list", "Test VM", "--json"], None)).unwrap();
+    assert_eq!(json["attached"][0]["id"], "usb1", "{json}");
+    assert!(
+        env.ok(&["usb", "list", "Test VM"], None)
+            .contains("1d6b:0104")
+    );
+    let text = env.ok(&["usb", "detach", "Test VM", "1d6b:0104"], None);
+    assert!(text.contains("back to the Mac"), "{text}");
+    let json: serde_json::Value =
+        serde_json::from_str(&env.ok(&["usb", "list", "Test VM", "--json"], None)).unwrap();
+    assert_eq!(json["attached"], serde_json::json!([]), "{json}");
+    assert!(
+        !env.perpctl(&["usb", "detach", "Test VM", "usb1"], None)
+            .status
+            .success()
+    );
+
     let text = env.ok(&["stop", "Test VM", "--force"], None);
     assert!(text.contains("stopped"), "{text}");
     assert!(

@@ -183,6 +183,15 @@ run on real Apple hardware yet. Everything so far is verified on Linux
     the programs in `qemu/bin/`; the smb test lists the shares with
     `smbclient -L` (CI fails if it can't). If it fails to start, the log
     says so and named shares still work.
+13. USB passthrough: `perpctl usb list|attach|detach` and the app's USB…
+    sheet (running VMs). The engine lists devices with QEMU's `info
+    usbhost` (libusb) and attaches them with `device_add usb-host` on
+    `xhci.0` (by IDs, so a replugged device comes back; by bus and address
+    when two are alike), `device_del` to detach. Nothing is saved: devices
+    go back to the Mac when the VM stops. macOS keeps devices it has a
+    driver for (QEMU cannot detach them without Apple's restricted
+    entitlement). The e2e test attaches a device that isn't plugged in
+    (QEMU waits for it) and detaches it.
 
 ## Next steps, in order
 
@@ -193,10 +202,9 @@ run on real Apple hardware yet. Everything so far is verified on Linux
    pointer); zero-copy (IOSurface + Metal) if copying frames costs too
    much.
 3. Display resizing (needs `viogpudo` and virtio-gpu; agent sets the mode).
-4. USB passthrough (QMP `device_add usb-host`; listing devices from IOKit).
-5. Suspend/resume: QEMU's NVMe device can't migrate, so this needs
+4. Suspend/resume: QEMU's NVMe device can't migrate, so this needs
    virtio-blk or another approach.
-6. After the M4 tests (including `msinfo32` showing Secure Boot **On**),
+5. After the M4 tests (including `msinfo32` showing Secure Boot **On**),
    offer to mark ADR 0001 accepted.
 
 ## Not verified anywhere yet (needs the M4)

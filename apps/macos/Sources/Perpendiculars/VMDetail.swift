@@ -17,6 +17,7 @@ struct VMDetail: View {
     @State private var deletingSnapshot: SnapshotSummary?
     @State private var showingSettings = false
     @State private var showingLogs = false
+    @State private var showingUsb = false
 
     /// What a name typed into the prompt is for.
     private enum NamePrompt {
@@ -54,6 +55,9 @@ struct VMDetail: View {
         }
         .sheet(isPresented: $showingLogs) {
             LogsSheet(vm: vm)
+        }
+        .sheet(isPresented: $showingUsb) {
+            UsbSheet(vm: vm)
         }
         .alert(promptTitle, isPresented: $showingPrompt) {
             TextField("Name", text: $promptText)
@@ -216,6 +220,7 @@ struct VMDetail: View {
             } else if vm.isPaused {
                 Button { library.resume(vm) } label: { Label("Resume", systemImage: "play.fill") }
                 showScreen
+                usbButton
                 Spacer()
                 Button("Force Stop") { library.forceStop(vm) }
             } else {
@@ -225,6 +230,7 @@ struct VMDetail: View {
                     .disabled(!vm.hasGuestTools)
                     .help(vm.hasGuestTools ? "Restart Windows" : "Needs the guest tools in Windows")
                 Button { library.pause(vm) } label: { Label("Pause", systemImage: "pause.fill") }
+                usbButton
                 Spacer()
                 Button("Force Stop") { library.forceStop(vm) }
                     .help("Turn the VM off at once, like pulling the plug. Unsaved work in Windows is lost.")
@@ -232,6 +238,11 @@ struct VMDetail: View {
         }
         .disabled(isBusy)
         .controlSize(.large)
+    }
+
+    private var usbButton: some View {
+        Button { showingUsb = true } label: { Label("USB…", systemImage: "cable.connector") }
+            .help("Give Windows one of the Mac's USB devices")
     }
 
     private var showScreen: some View {

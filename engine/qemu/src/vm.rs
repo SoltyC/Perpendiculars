@@ -247,6 +247,30 @@ impl QemuVm {
         }
     }
 
+    /// The Mac's USB devices QEMU can see (none when it was built without
+    /// libusb).
+    pub fn usb_host_devices(&mut self) -> Result<Vec<crate::usb::HostDevice>, VmError> {
+        let out = self.qmp.execute(
+            "human-monitor-command",
+            Some(json!({ "command-line": "info usbhost" })),
+        )?;
+        Ok(crate::usb::parse_info_usbhost(out.as_str().unwrap_or("")))
+    }
+
+    /// Gives the VM the Mac's USB device(s) matching `target`, as QEMU
+    /// device `id`.
+    pub fn usb_attach(&mut self, id: &str, target: &crate::usb::Target) -> Result<(), VmError> {
+        self.qmp
+            .execute("device_add", Some(crate::usb::device_add_args(id, target)))?;
+        Ok(())
+    }
+
+    /// Takes back a device given with [`Self::usb_attach`].
+    pub fn usb_detach(&mut self, id: &str) -> Result<(), VmError> {
+        self.qmp.execute("device_del", Some(json!({ "id": id })))?;
+        Ok(())
+    }
+
     pub fn next_event(&mut self, timeout: Duration) -> Result<Option<Event>, VmError> {
         Ok(self.qmp.next_event(timeout)?)
     }

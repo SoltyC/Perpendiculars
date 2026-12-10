@@ -105,8 +105,8 @@ With the guest tools installed, the setup discs are removed by themselves
 the first time you stop the VM after Windows is installed.
 
 `perpctl --help` lists the other commands (`status`, `list`, `pause`,
-`resume`, `restart`, `screenshot`, `set`, `share`, `snapshot`, `clone`, `rename`,
-`logs`, `delete`, ...). When something goes wrong, `perpctl logs "Windows 11"`
+`resume`, `restart`, `screenshot`, `set`, `share`, `usb`, `snapshot`, `clone`,
+`rename`, `logs`, `delete`, ...). When something goes wrong, `perpctl logs "Windows 11"`
 (or **Logs…** on the VM in the app) shows the engine, QEMU, TPM and firmware
 logs.
 
@@ -115,6 +115,14 @@ Samba (in the app, or `brew install samba`) and the guest tools:
 
 ```bash
 ./target/release/perpctl share add "Windows 11" ~
+```
+
+A running VM can borrow the Mac's USB devices (**USB…** in the app). macOS
+keeps those it has a driver for, such as disks, keyboards and mice:
+
+```bash
+./target/release/perpctl usb list "Windows 11"
+./target/release/perpctl usb attach "Windows 11" 2e8a:000c
 ```
 
 Snapshots save a stopped VM's disk, UEFI settings and TPM; on APFS they are

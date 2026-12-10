@@ -231,7 +231,7 @@ alone**, and our drivers add speed and integration afterwards.
 | Boot disk | NVMe | inbox (`stornvme`) | Lets Windows install without extra drivers |
 | Fast disk | virtio-blk | virtio-win `viostor` | Optional switch after install |
 | Network | virtio-net | virtio-win `NetKVM` (ARM64) | Installed from the guest tools ISO during setup |
-| USB | xHCI controller + HID keyboard + HID tablet | inbox | Absolute pointer, no capture |
+| USB | xHCI controller + HID keyboard + HID tablet; Mac devices passed through on request (QEMU `usb-host`, libusb) | inbox | Absolute pointer, no capture. macOS keeps devices it has a driver for |
 | Display | ramfb at boot, then virtio-gpu | inbox Basic Display, then `viogpudo` / our driver | See §6 |
 | Audio | Intel HDA (initial), virtio-sound (later) | inbox HD Audio, later ours | Validate HDA on ARM64 in Stage 0 |
 | Agent channel | virtio-serial port `org.perpendiculars.agent.0` | virtio-win `vioser` | Later virtio-vsock |

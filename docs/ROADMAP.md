@@ -211,7 +211,8 @@ Work:
 - "Open with" Windows apps from Finder, and Mac apps from Windows Explorer;
   file type associations.
 - Drag and drop files between Finder and Windows.
-- USB device passthrough (IOKit on the host, attach/detach UI).
+- USB device passthrough (built in the QEMU engine: `perpctl usb`, the app's
+  USB… sheet; the native engine needs its own, with IOKit).
 - Microphone and camera (camera through USB video passthrough or a virtual
   camera device).
 - Printing: share Mac printers with Windows.

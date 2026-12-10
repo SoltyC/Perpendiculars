@@ -8,6 +8,7 @@
 //! - [`args`]: turns a VM config into a QEMU command line (pure, unit-tested).
 //! - [`qmp`]: QEMU Machine Protocol client.
 //! - [`smb`]: shared folders, served by Samba inside the VM's network.
+//! - [`usb`]: the Mac's USB devices, passed through to the VM.
 //! - [`vm`]: runs one VM: firmware variables, TPM, QEMU, QMP.
 
 pub mod args;
@@ -15,6 +16,7 @@ pub mod platform;
 pub mod qmp;
 pub mod smb;
 pub mod tools;
+pub mod usb;
 pub mod vm;
 pub mod vnc;
 

@@ -139,6 +139,13 @@ run on real Apple hardware yet. Everything so far is verified on Linux
      e2e checks `screen` in the JSON, the file, input, and that the file
      goes when the VM stops. Swift tests read a framebuffer and check the
      input JSON.
+   - CI pictures: the firmware job uploads `screen-through-vnc` (frames
+     from the framebuffer file, PERP_TEST_SCREENSHOTS), and the preview job
+     starts an emulated VM, opens the app and uploads `app-screenshots`.
+     The first run showed the app's VM window drawing the firmware's screen.
+     To download artifacts from a cloud session, its environment must allow
+     GitHub's artifact storage host (the personal "perpendiculars"
+     environment allows `productionresultssa11.blob.core.windows.net`).
 
 ## Next steps, in order
 

@@ -200,8 +200,8 @@ def main():
         if not os.path.exists(dest):
             shutil.copy2(src, dest)
             os.chmod(dest, 0o755)
-        ident, deps, own = load_commands(src)
-        rpaths = [subst(r, src, exe) for r in own] + inherited
+        ident, deps, own_rpaths = load_commands(src)
+        rpaths = [subst(r, src, exe) for r in own_rpaths] + inherited
         changes = []
         for dep in deps:
             if dep.startswith(SYSTEM):

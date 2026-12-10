@@ -166,6 +166,18 @@ pub struct DisplayConfig {
     /// The graphics device Windows draws on.
     #[serde(default, skip_serializing_if = "DisplayAdapter::is_default")]
     pub adapter: DisplayAdapter,
+    /// The size the resizable display starts at, until the window's size
+    /// arrives (none: 1280×800). Windows starts at it even without the
+    /// guest tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_size: Option<ScreenSize>,
+}
+
+/// A screen size in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenSize {
+    pub width: u32,
+    pub height: u32,
 }
 
 /// The VM's graphics device.
@@ -387,6 +399,7 @@ impl VmConfig {
             display: DisplayConfig {
                 mode: options.display.unwrap_or_default(),
                 adapter: DisplayAdapter::Ramfb,
+                start_size: None,
             },
             network: NetworkConfig::default(),
             audio: AudioConfig::default(),

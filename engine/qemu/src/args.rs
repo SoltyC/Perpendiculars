@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 
 use perp_vm::RuntimePaths;
 use perp_vm::config::{
-    DiskInterface, DisplayAdapter, DisplayMode, MediaKind, NetworkMode, Protocol, VmConfig,
+    DiskInterface, DisplayAdapter, DisplayConfig, DisplayMode, MediaKind, NetworkMode, Protocol,
+    ScreenSize, VmConfig,
 };
 
 use crate::platform::Platform;
@@ -229,7 +230,7 @@ pub fn build(spec: &LaunchSpec<'_>) -> Vec<String> {
     // VNC client) to Windows' viogpudo. Late on the command line, so that it
     // takes no PCI slot another device had.
     if cfg.display.adapter == DisplayAdapter::VirtioGpu {
-        push(&["-device", VIRTIO_GPU_DEVICE]);
+        push(&["-device", &virtio_gpu_device(&cfg.display)]);
     }
     // Moving to the virtio disk: an empty virtio disk, so Windows installs
     // viostor (as a boot driver) for it. Last, so that every other device
@@ -244,9 +245,17 @@ pub fn build(spec: &LaunchSpec<'_>) -> Vec<String> {
     a
 }
 
-/// The resizable display; the size Windows starts at until the window's
-/// size arrives.
-const VIRTIO_GPU_DEVICE: &str = "virtio-gpu-pci,id=gpu0,xres=1280,yres=800";
+/// The resizable display, at the size Windows starts at until the
+/// window's size arrives.
+fn virtio_gpu_device(display: &DisplayConfig) -> String {
+    let ScreenSize { width, height } = display.start_size.unwrap_or(DEFAULT_GPU_SIZE);
+    format!("virtio-gpu-pci,id=gpu0,xres={width},yres={height}")
+}
+
+const DEFAULT_GPU_SIZE: ScreenSize = ScreenSize {
+    width: 1280,
+    height: 800,
+};
 
 /// A 64 MiB disk of zeros that needs no file (QEMU's null driver).
 const VIRTIO_PREP_BLOCKDEV: &str = "null-co,node-name=virtio-prep,size=67108864,read-zeroes=on";
@@ -476,7 +485,7 @@ mod tests {
         let gpu = build_for(&cfg, vec![]);
         let devices = values(&gpu, "-device");
         assert!(!devices.contains(&"ramfb"));
-        assert_eq!(*devices.last().unwrap(), VIRTIO_GPU_DEVICE);
+        assert_eq!(*devices.last().unwrap(), virtio_gpu_device(&cfg.display));
         // Every PCI device before it is where it was (ramfb is not PCI).
         let before: Vec<&str> = values(&ramfb, "-device")
             .into_iter()
@@ -490,8 +499,23 @@ mod tests {
         cfg.disk.switch_to_virtio = true;
         let both = build_for(&cfg, vec![]);
         let devices = values(&both, "-device");
-        assert_eq!(devices[devices.len() - 2], VIRTIO_GPU_DEVICE);
+        assert_eq!(devices[devices.len() - 2], virtio_gpu_device(&cfg.display));
         assert_eq!(*devices.last().unwrap(), VIRTIO_PREP_DEVICE);
+    }
+
+    #[test]
+    fn a_resizable_display_starts_at_its_size() {
+        let mut cfg = config();
+        cfg.display.adapter = DisplayAdapter::VirtioGpu;
+        cfg.display.start_size = Some(ScreenSize {
+            width: 2560,
+            height: 1600,
+        });
+        let devices = build_for(&cfg, vec![]);
+        assert_eq!(
+            *values(&devices, "-device").last().unwrap(),
+            "virtio-gpu-pci,id=gpu0,xres=2560,yres=1600"
+        );
     }
 
     #[test]

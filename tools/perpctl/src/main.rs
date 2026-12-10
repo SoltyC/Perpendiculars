@@ -25,7 +25,8 @@ use perp_unattend::iso::{self, WindowsIsoKind};
 use perp_unattend::media::{self, SetupMediaContents};
 use perp_unattend::timezone;
 use perp_vm::config::{
-    DiskInterface, DisplayAdapter, DisplayMode, Media, MediaKind, PortForward, Protocol, VmOptions,
+    DiskInterface, DisplayAdapter, DisplayMode, Media, MediaKind, PortForward, Protocol,
+    ScreenSize, VmOptions,
 };
 use perp_vm::size::{MIB, format_size, parse_size};
 use perp_vm::snapshot::format_utc;
@@ -373,6 +374,11 @@ struct SetArgs {
     /// the firmware on.
     #[arg(long)]
     fixed_display: bool,
+    /// The size the resizable display starts at, e.g. 2560x1600 (your
+    /// Mac's screen for full screen). Windows starts at it even without the
+    /// guest tools.
+    #[arg(long, value_name = "WxH")]
+    display_size: Option<String>,
 }
 
 fn main() {
@@ -977,11 +983,15 @@ fn simple(name: &str, request: Request, done: &str) -> Result<()> {
     Ok(())
 }
 
-fn resize(name: &str, size: &str) -> Result<()> {
-    let (width, height) = size
-        .split_once(['x', 'X', '×'])
+/// `1920x1080` → (1920, 1080).
+fn parse_screen_size(size: &str) -> Result<(u32, u32)> {
+    size.split_once(['x', 'X', '×'])
         .and_then(|(w, h)| Some((w.trim().parse().ok()?, h.trim().parse().ok()?)))
-        .ok_or_else(|| anyhow!("give the size as WIDTHxHEIGHT, e.g. 1920x1080 (got \"{size}\")"))?;
+        .ok_or_else(|| anyhow!("give the size as WIDTHxHEIGHT, e.g. 1920x1080 (got \"{size}\")"))
+}
+
+fn resize(name: &str, size: &str) -> Result<()> {
+    let (width, height) = parse_screen_size(size)?;
     let bundle = find(name)?;
     let mut client = connect(&bundle)?;
     let reply = client.call(&Request::SetDisplaySize { width, height })?;
@@ -1612,6 +1622,11 @@ fn set(a: SetArgs) -> Result<()> {
                 );
             }
             cfg.display.adapter = DisplayAdapter::VirtioGpu;
+        }
+        if let Some(size) = &a.display_size {
+            let (width, height) = parse_screen_size(size)?;
+            let (width, height) = perp_engine::fit_size(width, height);
+            cfg.display.start_size = Some(ScreenSize { width, height });
         }
         if a.nvme {
             cfg.disk.interface = DiskInterface::Nvme;
@@ -2283,6 +2298,14 @@ mod tests {
     fn parses_memory_and_forwards() {
         assert_eq!(parse_mib("8").unwrap(), 8192);
         assert_eq!(parse_mib("8G").unwrap(), 8192);
+    }
+
+    #[test]
+    fn parses_screen_sizes() {
+        assert_eq!(parse_screen_size("2560x1600").unwrap(), (2560, 1600));
+        assert_eq!(parse_screen_size("1920 × 1080").unwrap(), (1920, 1080));
+        assert!(parse_screen_size("2560").is_err());
+        assert!(parse_screen_size("wide x tall").is_err());
         assert_eq!(parse_mib("6144M").unwrap(), 6144);
         let f = parse_forward("tcp:3389:3389").unwrap();
         assert_eq!(

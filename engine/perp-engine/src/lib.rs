@@ -26,6 +26,7 @@ use serde_json::Value;
 pub mod agent;
 mod console;
 mod display;
+pub use display::fit_size;
 #[cfg(target_os = "macos")]
 pub mod pasteboard;
 use agent::AgentLink;

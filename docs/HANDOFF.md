@@ -554,7 +554,9 @@ can without the M4"):
     Guest info carries `tools_digest` (SHA-256 over both files' hashes,
     `perp_proto::tools_digest`), so perpctl compares it with its own copy.
     Tools installed before this have no `tools-update`: reinstall them once
-    from the setup disc (perpctl says so). An engine test sends 6 MB
+    from the setup disc (perpctl says so). The app runs the update by
+    itself, once per VM per app run, when it sees `guest_tools_update`
+    (Settings > General, on by default). An engine test sends 6 MB
     through the real guest session into a folder. Not run on Windows:
     CHECKLIST row "Guest tools update".
 13. **Stuck installs are noticed** (`engine/perp-engine/src/install.rs`).
@@ -641,8 +643,8 @@ session could reach; ask for it.
      measure a long session to tell double counting from a leak. The
      first night swap filled the disk with Xcode open (the engine now
      pauses the VM below 2 GiB free, 7a16ed0).
-   - `perpctl screenshot` writes PPM (our QEMU has no PNG support):
-     convert in perpctl.
+   - `perpctl screenshot` writing PPM: done (`engine/qemu/src/image.rs`
+     turns QEMU's PPM into PNG).
    - Microphone: done (item 7 of the fourth session). Check it on the
      M4 with the CHECKLIST row; if the bundled-tools CI job fails to
      compile the patch, the error is in `audio/coreaudio.m`. Worth sending

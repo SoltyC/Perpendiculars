@@ -25,6 +25,9 @@ final class Library: ObservableObject {
 
     let perpctl: Perpctl?
     private var timer: Timer?
+    /// VMs whose guest tools this app run already tried to update by
+    /// itself: once each, so a failing update does not repeat.
+    private var toolsUpdateTried: Set<String> = []
 
     init() {
         perpctl = Perpctl.locate()
@@ -68,6 +71,18 @@ final class Library: ObservableObject {
             if fresh != vms { vms = fresh }
         } catch {
             // A refresh failing now and then is not worth an alert.
+        }
+        updateGuestToolsIfOlder()
+    }
+
+    /// Sends this version's guest tools to running VMs that have older
+    /// ones (Settings: Update the guest tools by themselves).
+    private func updateGuestToolsIfOlder() {
+        guard AppSettings.autoUpdatesGuestTools else { return }
+        for vm in vms where vm.canUpdateGuestTools
+            && !busy.contains(vm.name) && !toolsUpdateTried.contains(vm.name) {
+            toolsUpdateTried.insert(vm.name)
+            updateGuestTools(vm)
         }
     }
 

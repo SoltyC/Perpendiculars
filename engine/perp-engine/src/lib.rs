@@ -1218,7 +1218,7 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
 }
 
 /// How long Windows may take to install new guest tools.
-const TOOLS_UPDATE_WAIT: Duration = Duration::from_secs(60);
+const TOOLS_UPDATE_WAIT: Duration = Duration::from_secs(45);
 
 /// The guest tools files in `dir`, by name.
 fn read_guest_tools(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, ApiError> {

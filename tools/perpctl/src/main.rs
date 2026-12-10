@@ -23,7 +23,8 @@ use perp_unattend::media::{self, SetupMediaContents};
 use perp_unattend::timezone;
 use perp_vm::config::{DisplayMode, Media, MediaKind, PortForward, Protocol, VmOptions};
 use perp_vm::size::{MIB, format_size, parse_size};
-use perp_vm::{HostInfo, VmBundle, VmConfig, paths};
+use perp_vm::snapshot::format_utc;
+use perp_vm::{HostInfo, Snapshot, VmBundle, VmConfig, paths};
 
 #[derive(Parser)]
 #[command(
@@ -85,6 +86,20 @@ enum Cmd {
         #[arg(long, short)]
         output: Option<PathBuf>,
     },
+    /// Save, list and restore snapshots of a stopped VM (instant on APFS).
+    Snapshot {
+        #[command(subcommand)]
+        command: SnapshotCmd,
+    },
+    /// Copy a stopped VM. The copy gets a new identity; on APFS it takes no
+    /// space until one of the two changes.
+    Clone {
+        name: String,
+        /// Name of the copy.
+        new_name: String,
+    },
+    /// Rename a stopped VM.
+    Rename { name: String, new_name: String },
     /// Show the end of a VM's logs.
     Logs {
         name: String,
@@ -94,6 +109,45 @@ enum Cmd {
     /// Delete a VM and its disk. This cannot be undone.
     Delete {
         name: String,
+        /// Do not ask for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SnapshotCmd {
+    /// Save the VM's disk, UEFI variables and TPM as they are now.
+    Take {
+        name: String,
+        /// What to call it (default: "Snapshot N").
+        snapshot: Option<String>,
+    },
+    /// List a VM's snapshots.
+    List {
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Go back to a snapshot. Everything since is lost.
+    Restore {
+        name: String,
+        /// Snapshot name or id.
+        snapshot: String,
+        /// Do not ask for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Rename a snapshot.
+    Rename {
+        name: String,
+        snapshot: String,
+        new_name: String,
+    },
+    /// Delete a snapshot.
+    Delete {
+        name: String,
+        snapshot: String,
         /// Do not ask for confirmation.
         #[arg(long)]
         yes: bool,
@@ -218,6 +272,9 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Set(args) => set(args),
         Cmd::FinishSetup { name } => finish_setup(&name),
         Cmd::Screenshot { name, output } => screenshot(&name, output),
+        Cmd::Snapshot { command } => snapshot(command),
+        Cmd::Clone { name, new_name } => clone_vm(&name, &new_name),
+        Cmd::Rename { name, new_name } => rename(&name, &new_name),
         Cmd::Logs { name, lines } => logs(&name, lines),
         Cmd::Delete { name, yes } => delete(&name, yes),
     }
@@ -777,6 +834,17 @@ fn status_one(name: &str) -> Result<()> {
     } else if cfg.media.iter().any(|m| m.kind != MediaKind::Drivers) {
         println!("  setup         run `perpctl finish-setup` once Windows is installed");
     }
+    if let Ok(snaps) = bundle.snapshots()
+        && !snaps.is_empty()
+    {
+        let last = snaps.last().expect("not empty");
+        println!(
+            "  snapshots     {} (latest: \"{}\", {})",
+            snaps.len(),
+            last.name,
+            format_utc(last.created)
+        );
+    }
     println!("  bundle        {}", bundle.root().display());
     Ok(())
 }
@@ -831,6 +899,27 @@ struct VmSummary {
     uptime_secs: Option<u64>,
     accelerator: Option<String>,
     guest: Option<perp_engine_api::GuestStatus>,
+    snapshots: Vec<SnapshotSummary>,
+}
+
+#[derive(serde::Serialize)]
+struct SnapshotSummary {
+    id: String,
+    name: String,
+    /// Seconds since 1970 (UTC).
+    created: u64,
+    install_pending: bool,
+}
+
+impl From<&Snapshot> for SnapshotSummary {
+    fn from(s: &Snapshot) -> Self {
+        Self {
+            id: s.id.clone(),
+            name: s.name.clone(),
+            created: s.created,
+            install_pending: s.install_pending,
+        }
+    }
 }
 
 fn summary(bundle: &VmBundle) -> VmSummary {
@@ -858,6 +947,12 @@ fn summary(bundle: &VmBundle) -> VmSummary {
         uptime_secs: st.as_ref().map(|s| s.uptime_secs),
         accelerator: st.as_ref().map(|s| s.accelerator.clone()),
         guest: st.and_then(|s| s.guest),
+        snapshots: bundle
+            .snapshots()
+            .unwrap_or_default()
+            .iter()
+            .map(SnapshotSummary::from)
+            .collect(),
     }
 }
 
@@ -966,6 +1061,133 @@ fn logs(name: &str, lines: usize) -> Result<()> {
             println!("{}\n", perp_qemu::vm::tail(&path, lines));
         }
     }
+    Ok(())
+}
+
+/// Asks a yes/no question on the terminal. `yes` answers it in advance;
+/// without a terminal and without `yes`, refuses.
+fn confirm(question: &str, yes: bool, flag_hint: &str) -> Result<bool> {
+    if yes {
+        return Ok(true);
+    }
+    if !std::io::stdin().is_terminal() {
+        bail!("refusing without confirmation; pass {flag_hint}");
+    }
+    print!("{question} [y/N] ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer)?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes" | "Yes"))
+}
+
+// ---------------------------------------------------------------- snapshots / clone / rename
+
+fn snapshot(cmd: SnapshotCmd) -> Result<()> {
+    match cmd {
+        SnapshotCmd::Take { name, snapshot } => {
+            let bundle = find(&name)?;
+            require_stopped(&bundle)?;
+            let snap = bundle.take_snapshot(snapshot.as_deref())?;
+            println!("Saved \"{}\" ({}) of \"{name}\"", snap.name, snap.id);
+        }
+        SnapshotCmd::List { name, json } => {
+            let bundle = find(&name)?;
+            let snaps = bundle.snapshots()?;
+            if json {
+                let all: Vec<SnapshotSummary> = snaps.iter().map(SnapshotSummary::from).collect();
+                return print_json(&all);
+            }
+            if snaps.is_empty() {
+                println!(
+                    "\"{name}\" has no snapshots. Take one with: perpctl snapshot take \"{name}\""
+                );
+                return Ok(());
+            }
+            println!("{:<10} {:<22} NAME", "ID", "TAKEN");
+            for s in &snaps {
+                let note = if s.install_pending {
+                    "  (during Windows setup)"
+                } else {
+                    ""
+                };
+                println!(
+                    "{:<10} {:<22} {}{note}",
+                    s.id,
+                    format_utc(s.created),
+                    s.name
+                );
+            }
+        }
+        SnapshotCmd::Restore {
+            name,
+            snapshot,
+            yes,
+        } => {
+            let mut bundle = find(&name)?;
+            require_stopped(&bundle)?;
+            let snap = bundle.find_snapshot(&snapshot)?;
+            let question = format!(
+                "Put \"{name}\" back to \"{}\" ({})? Everything since then is lost unless you take a snapshot first.",
+                snap.name,
+                format_utc(snap.created)
+            );
+            if !confirm(&question, yes, "--yes")? {
+                println!("Not restored.");
+                return Ok(());
+            }
+            bundle.restore_snapshot(&snap)?;
+            println!("\"{name}\" is back to \"{}\".", snap.name);
+        }
+        SnapshotCmd::Rename {
+            name,
+            snapshot,
+            new_name,
+        } => {
+            let bundle = find(&name)?;
+            let snap = bundle.find_snapshot(&snapshot)?;
+            bundle.rename_snapshot(&snap, &new_name)?;
+            println!("Renamed \"{}\" to \"{new_name}\"", snap.name);
+        }
+        SnapshotCmd::Delete {
+            name,
+            snapshot,
+            yes,
+        } => {
+            let bundle = find(&name)?;
+            let snap = bundle.find_snapshot(&snapshot)?;
+            let question = format!("Delete snapshot \"{}\" of \"{name}\"?", snap.name);
+            if !confirm(&question, yes, "--yes")? {
+                println!("Not deleted.");
+                return Ok(());
+            }
+            bundle.delete_snapshot(&snap)?;
+            println!("Deleted snapshot \"{}\"", snap.name);
+        }
+    }
+    Ok(())
+}
+
+fn clone_vm(name: &str, new_name: &str) -> Result<()> {
+    let bundle = find(name)?;
+    require_stopped(&bundle)?;
+    let copy = bundle.duplicate(&paths::library_dir(), new_name)?;
+    println!("Copied \"{name}\" to \"{new_name}\".");
+    if !bundle.config().network.port_forwards.is_empty() {
+        println!("Port forwards were not copied (both VMs can't use the same Mac ports).");
+    }
+    println!(
+        "The copy is the same Windows installation with new hardware ids: it needs its own \
+         licence, and Windows may ask you to activate it again."
+    );
+    println!("Start it with: perpctl start \"{}\"", copy.config().name);
+    Ok(())
+}
+
+fn rename(name: &str, new_name: &str) -> Result<()> {
+    let mut bundle = find(name)?;
+    require_stopped(&bundle)?;
+    bundle.rename(new_name)?;
+    println!("Renamed \"{name}\" to \"{new_name}\"");
     Ok(())
 }
 

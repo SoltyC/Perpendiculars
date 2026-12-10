@@ -246,6 +246,15 @@ fn create_start_control_stop_delete() {
             .status
             .success()
     );
+    for args in [
+        &["snapshot", "take", "Test VM"][..],
+        &["clone", "Test VM", "Copy"],
+        &["rename", "Test VM", "Other"],
+    ] {
+        let out = env.perpctl(args, None);
+        assert!(!out.status.success(), "{args:?} worked while running");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("stop it first"));
+    }
     // Starting twice is harmless.
     assert!(
         env.ok(&["start", "Test VM"], None)
@@ -284,6 +293,64 @@ fn create_start_control_stop_delete() {
         st.contains("cpus          1") && st.contains("13389"),
         "{st}"
     );
+
+    // Snapshots: take, list, restore, rename, delete.
+    let nvram = bundle.join("nvram.fd");
+    assert!(nvram.is_file(), "the firmware made no UEFI variables");
+    let text = env.ok(&["snapshot", "take", "Test VM", "Booted once"], None);
+    assert!(text.contains("Saved \"Booted once\""), "{text}");
+    let vars = std::fs::read(&nvram).unwrap();
+    std::fs::write(&nvram, b"changed since").unwrap();
+    env.ok(&["snapshot", "take", "Test VM"], None);
+    let list = env.ok(&["snapshot", "list", "Test VM"], None);
+    assert!(
+        list.contains("Booted once") && list.contains("Snapshot 1"),
+        "{list}"
+    );
+    // Restoring asks first; without a terminal it needs --yes.
+    assert!(
+        !env.perpctl(&["snapshot", "restore", "Test VM", "Booted once"], None)
+            .status
+            .success()
+    );
+    env.ok(
+        &["snapshot", "restore", "Test VM", "Booted once", "--yes"],
+        None,
+    );
+    assert_eq!(std::fs::read(&nvram).unwrap(), vars);
+    env.ok(
+        &["snapshot", "rename", "Test VM", "Snapshot 1", "Later"],
+        None,
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&env.ok(&["snapshot", "list", "Test VM", "--json"], None)).unwrap();
+    let names: Vec<&str> = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Booted once", "Later"]);
+    env.ok(&["snapshot", "delete", "Test VM", "Later", "--yes"], None);
+    let status: serde_json::Value =
+        serde_json::from_str(&env.ok(&["status", "Test VM", "--json"], None)).unwrap();
+    assert_eq!(status["snapshots"].as_array().unwrap().len(), 1);
+
+    // Clone and rename.
+    let text = env.ok(&["clone", "Test VM", "Copy"], None);
+    assert!(text.contains("Port forwards were not copied"), "{text}");
+    let copy = env.home.join("VMs/Copy.perpvm");
+    assert_eq!(std::fs::read(copy.join("nvram.fd")).unwrap(), vars);
+    let a: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(bundle.join("config.json")).unwrap())
+            .unwrap();
+    let b: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(copy.join("config.json")).unwrap()).unwrap();
+    assert_ne!(a["id"], b["id"]);
+    env.ok(&["rename", "Copy", "Second"], None);
+    assert!(env.home.join("VMs/Second.perpvm").is_dir());
+    env.ok(&["delete", "Second", "--yes"], None);
+
     env.ok(&["delete", "Test VM", "--yes"], None);
     assert!(!bundle.exists());
     assert!(env.ok(&["list"], None).contains("No VMs yet"));

@@ -258,6 +258,14 @@ any gap becomes our own driver work.
   seconds. Memory images are compressed and written sparsely.
 - Snapshots: disk via APFS clone, plus an optional memory image for
   "running" snapshots.
+- Built so far (`core/vm/src/snapshot.rs`, `clone.rs`): snapshots of a
+  stopped VM in `snapshots/<id>/`, holding clones of the disk, `nvram.fd` and
+  `tpm/`. The TPM is always saved with the disk because BitLocker and Windows
+  Hello keys live in it. Restore stages the copies beside the originals and
+  then renames them into place, so a failure leaves the VM untouched. Clones
+  of a whole VM get a new id (so a new SMBIOS UUID and MAC address), no
+  snapshots and no port forwards. Off APFS, files are copied with holes kept
+  (`FICLONE` is tried first on Linux).
 
 ## 6. Graphics
 

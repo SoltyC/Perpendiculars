@@ -87,7 +87,19 @@ setup disc, which holds your password in reversible form):
 ```
 
 `perpctl --help` lists the other commands (`status`, `list`, `pause`,
-`resume`, `restart`, `screenshot`, `set`, `logs`, `delete`, ...). With the
+`resume`, `restart`, `screenshot`, `set`, `snapshot`, `clone`, `rename`,
+`logs`, `delete`, ...).
+
+Snapshots save a stopped VM's disk, UEFI settings and TPM; on APFS they are
+instant and use space only for what changes afterwards:
+
+```bash
+./target/release/perpctl snapshot take "Windows 11" "Clean install"
+```
+
+```bash
+./target/release/perpctl snapshot restore "Windows 11" "Clean install"
+``` With the
 guest tools installed, the setup discs are removed by themselves the first
 time you stop the VM after Windows is installed.
 

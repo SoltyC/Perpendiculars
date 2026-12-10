@@ -89,6 +89,9 @@ have them; the rows marked *tools* then don't apply.)
 | *tools*: after the Mac sleeps for a few minutes, the Windows clock is right within seconds of waking | | |
 | `perpctl stop` shuts Windows down cleanly | | |
 | `perpctl finish-setup`, then `start` boots straight into Windows | | |
+| Snapshots: with the VM stopped, `perpctl snapshot take "Windows 11" "Clean install"` is instant and `du -sh` of the bundle barely grows | | |
+| Make a change in Windows (a file on the desktop), stop, `perpctl snapshot restore "Windows 11" "Clean install"`: the change is gone and Windows boots without a BitLocker recovery prompt | | |
+| `perpctl clone "Windows 11" "Copy"` is instant; the copy boots (Windows may ask to be activated again) | | |
 
 If something fails, `perpctl logs "Windows 11" --lines 100` shows the
 engine, QEMU, TPM and firmware console logs.
@@ -113,6 +116,8 @@ From the `perpendiculars-preview` CI download (`Perpendiculars.zip`), after
 | Shut Down, Start, Restart and Pause/Resume work from the window and from the menu-bar menu | | |
 | New Windows VM: a second VM can be created and starts installing | | |
 | Quitting the app leaves running VMs running | | |
+| Snapshots section: Take Snapshot, Restore… and Delete… work on a stopped VM | | |
+| Clone… and Rename… work on a stopped VM | | |
 
 ## 4. In Windows
 

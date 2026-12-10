@@ -9,6 +9,21 @@ struct VMDetail: View {
     @EnvironmentObject private var library: Library
     let vm: VMSummary
     @State private var confirmingDelete = false
+    @State private var promptKind: NamePrompt?
+    @State private var showingPrompt = false
+    @State private var promptText = ""
+    @State private var restoring: SnapshotSummary?
+    @State private var deletingSnapshot: SnapshotSummary?
+
+    /// What a name typed into the prompt is for.
+    private enum NamePrompt {
+        case snapshot
+        case clone
+        case rename
+        case renameSnapshot(SnapshotSummary)
+    }
+
+    private var isBusy: Bool { library.busy.contains(vm.name) || vm.isChanging }
 
     var body: some View {
         ScrollView {
@@ -17,6 +32,8 @@ struct VMDetail: View {
                 ScreenPreview(vm: vm)
                 controls
                 details
+                Divider()
+                snapshots
             }
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -28,6 +45,126 @@ struct VMDetail: View {
             Button("Delete VM and Its Disk", role: .destructive) { library.delete(vm) }
         } message: {
             Text("Everything in this copy of Windows is deleted. This cannot be undone.")
+        }
+        .alert(promptTitle, isPresented: $showingPrompt) {
+            TextField("Name", text: $promptText)
+            Button(promptButton) { commitPrompt() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(promptMessage)
+        }
+        .confirmationDialog(
+            "Go back to \u{201C}\(restoring?.name ?? "")\u{201D}?",
+            isPresented: Binding(get: { restoring != nil }, set: { if !$0 { restoring = nil } }),
+            presenting: restoring
+        ) { snapshot in
+            Button("Restore Snapshot", role: .destructive) { library.restore(vm, to: snapshot) }
+        } message: { snapshot in
+            Text("Windows goes back to how it was on \(snapshot.date.formatted(date: .long, time: .shortened)). Everything since then is lost unless you take a snapshot first.")
+        }
+        .confirmationDialog(
+            "Delete snapshot \u{201C}\(deletingSnapshot?.name ?? "")\u{201D}?",
+            isPresented: Binding(get: { deletingSnapshot != nil }, set: { if !$0 { deletingSnapshot = nil } }),
+            presenting: deletingSnapshot
+        ) { snapshot in
+            Button("Delete Snapshot", role: .destructive) { library.deleteSnapshot(vm, snapshot) }
+        } message: { _ in
+            Text("The VM itself is not changed.")
+        }
+    }
+
+    private func ask(_ kind: NamePrompt, initial: String) {
+        promptKind = kind
+        promptText = initial
+        showingPrompt = true
+    }
+
+    private var promptTitle: String {
+        switch promptKind {
+        case .snapshot: return "Take a Snapshot"
+        case .clone: return "Clone \u{201C}\(vm.name)\u{201D}"
+        case .rename: return "Rename \u{201C}\(vm.name)\u{201D}"
+        case .renameSnapshot: return "Rename Snapshot"
+        case nil: return ""
+        }
+    }
+
+    private var promptButton: String {
+        switch promptKind {
+        case .snapshot: return "Take Snapshot"
+        case .clone: return "Clone"
+        default: return "Rename"
+        }
+    }
+
+    private var promptMessage: String {
+        switch promptKind {
+        case .snapshot:
+            return "Saves the disk, UEFI settings and TPM as they are now. On APFS this is instant and uses no space until Windows changes."
+        case .clone:
+            return "The copy is the same Windows installation with new hardware ids. It needs its own licence, and Windows may ask you to activate it again."
+        default:
+            return ""
+        }
+    }
+
+    private func commitPrompt() {
+        let text = promptText
+        switch promptKind {
+        case .snapshot: library.takeSnapshot(vm, named: text)
+        case .clone: library.clone(vm, as: text)
+        case .rename: library.rename(vm, to: text)
+        case .renameSnapshot(let snapshot): library.renameSnapshot(vm, snapshot, to: text)
+        case nil: break
+        }
+        promptKind = nil
+    }
+
+    private var snapshots: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Snapshots").font(.headline)
+                Spacer()
+                Button {
+                    ask(.snapshot, initial: "")
+                } label: {
+                    Label("Take Snapshot", systemImage: "camera")
+                }
+                .disabled(!vm.isStopped || isBusy)
+                .help(vm.isStopped ? "Save Windows as it is now" : "Shut the VM down to take a snapshot")
+            }
+            if vm.snapshotList.isEmpty {
+                Text("No snapshots yet. A snapshot saves Windows as it is now, so you can go back to it later, for example before an update.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(Array(vm.snapshotList.reversed())) { snapshot in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(snapshot.name)
+                            Text(snapshot.date.formatted(date: .abbreviated, time: .shortened)
+                                + (snapshot.installPending ? " · during Windows setup" : ""))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Restore…") { restoring = snapshot }
+                            .disabled(!vm.isStopped || isBusy)
+                            .help(vm.isStopped ? "Go back to this snapshot" : "Shut the VM down to restore a snapshot")
+                        Menu {
+                            Button("Rename…") { ask(.renameSnapshot(snapshot), initial: snapshot.name) }
+                            Button("Delete…", role: .destructive) { deletingSnapshot = snapshot }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                        .menuStyle(.button)
+                        .buttonStyle(.borderless)
+                        .fixedSize()
+                        .disabled(isBusy)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
         }
     }
 
@@ -48,7 +185,6 @@ struct VMDetail: View {
     }
 
     @ViewBuilder private var controls: some View {
-        let busy = library.busy.contains(vm.name) || vm.isChanging
         HStack {
             if vm.isStopped {
                 Button { library.start(vm) } label: { Label("Start", systemImage: "play.fill") }
@@ -58,6 +194,9 @@ struct VMDetail: View {
                     Button("Remove Setup Discs") { library.finishSetup(vm) }
                         .help("Windows is installed: detach the installer and delete the setup disc.")
                 }
+                Button("Clone…") { ask(.clone, initial: "\(vm.name) copy") }
+                    .help("Make a copy of this VM")
+                Button("Rename…") { ask(.rename, initial: vm.name) }
                 Button(role: .destructive) { confirmingDelete = true } label: {
                     Label("Delete…", systemImage: "trash")
                 }
@@ -76,7 +215,7 @@ struct VMDetail: View {
                     .help("Turn the VM off at once, like pulling the plug. Unsaved work in Windows is lost.")
             }
         }
-        .disabled(busy)
+        .disabled(isBusy)
         .controlSize(.large)
     }
 

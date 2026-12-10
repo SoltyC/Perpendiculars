@@ -22,7 +22,10 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
     public let uptimeSecs: UInt64?
     public let accelerator: String?
     public let guest: GuestStatus?
+    /// Missing from older perpctl versions.
+    public let snapshots: [SnapshotSummary]?
 
+    public var snapshotList: [SnapshotSummary] { snapshots ?? [] }
     public var isStopped: Bool { state == "stopped" }
     public var isRunning: Bool { state == "running" }
     public var isPaused: Bool { state == "paused" }
@@ -62,6 +65,19 @@ public struct GuestStatus: Codable, Hashable, Sendable {
     public let ipAddresses: [String]
 
     public var sharesClipboard: Bool { connected && features.contains("clipboard") }
+}
+
+/// A saved state of a VM's disk, UEFI variables and TPM.
+public struct SnapshotSummary: Codable, Identifiable, Hashable, Sendable {
+    /// Eight hex digits.
+    public let id: String
+    public let name: String
+    /// Seconds since 1970.
+    public let created: UInt64
+    /// Taken while Windows was still being installed.
+    public let installPending: Bool
+
+    public var date: Date { Date(timeIntervalSince1970: TimeInterval(created)) }
 }
 
 public enum PerpJSON {

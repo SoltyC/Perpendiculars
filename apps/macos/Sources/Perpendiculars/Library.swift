@@ -69,6 +69,26 @@ final class Library: ObservableObject {
     func delete(_ vm: VMSummary) { perform(vm.name, ["delete", vm.name, "--yes"]) }
     func finishSetup(_ vm: VMSummary) { perform(vm.name, ["finish-setup", vm.name]) }
 
+    func takeSnapshot(_ vm: VMSummary, named name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        perform(vm.name, ["snapshot", "take", vm.name] + (trimmed.isEmpty ? [] : [trimmed]))
+    }
+    func restore(_ vm: VMSummary, to snapshot: SnapshotSummary) {
+        perform(vm.name, ["snapshot", "restore", vm.name, snapshot.id, "--yes"])
+    }
+    func deleteSnapshot(_ vm: VMSummary, _ snapshot: SnapshotSummary) {
+        perform(vm.name, ["snapshot", "delete", vm.name, snapshot.id, "--yes"])
+    }
+    func renameSnapshot(_ vm: VMSummary, _ snapshot: SnapshotSummary, to name: String) {
+        perform(vm.name, ["snapshot", "rename", vm.name, snapshot.id, name.trimmingCharacters(in: .whitespacesAndNewlines)])
+    }
+    func clone(_ vm: VMSummary, as name: String) {
+        perform(vm.name, ["clone", vm.name, name.trimmingCharacters(in: .whitespacesAndNewlines)])
+    }
+    func rename(_ vm: VMSummary, to name: String) {
+        perform(vm.name, ["rename", vm.name, name.trimmingCharacters(in: .whitespacesAndNewlines)])
+    }
+
     func create(_ request: CreateRequest) async throws {
         guard let perpctl else { throw PerpctlError(message: "perpctl was not found") }
         var request = request

@@ -114,6 +114,9 @@ Progress (December 2026):
   firmware build.
 - [x] First Mac app (`apps/macos`): VM list, live screen preview, controls,
   New VM sheet, menu-bar menu; it drives `perpctl` (`--json`).
+- [x] Snapshots (disk, UEFI variables and TPM together), clones with a new
+  identity, and rename, using APFS `clonefile()`; in `perpctl` and the app.
+  Snapshots of a running VM (with memory) come with suspend/resume.
 - [ ] IOSurface display backend (the VM's screen inside the app; QEMU's own
   window shows it today).
 

@@ -43,7 +43,10 @@ final class PerpKitTests: XCTestCase {
         "discs": ["installer", "setup", "drivers"],
         "uptime_secs": null,
         "accelerator": null,
-        "guest": null
+        "guest": null,
+        "snapshots": [
+          {"id": "3f9c2a1b", "name": "Clean install", "created": 1796866020, "install_pending": false}
+        ]
       }
     ]
     """
@@ -58,6 +61,12 @@ final class PerpKitTests: XCTestCase {
         XCTAssertTrue(win.guest!.sharesClipboard)
         XCTAssertEqual(win.guest?.ipAddresses, ["10.0.2.15"])
         XCTAssertEqual(win.windowsDescription, "Windows 11 Pro 24H2 (26100.2605)")
+        XCTAssertTrue(win.snapshotList.isEmpty)
+        let snap = try XCTUnwrap(vms[1].snapshotList.first)
+        XCTAssertEqual(snap.name, "Clean install")
+        XCTAssertEqual(snap.id, "3f9c2a1b")
+        XCTAssertEqual(snap.date, Date(timeIntervalSince1970: 1_796_866_020))
+        XCTAssertFalse(snap.installPending)
         XCTAssertEqual(win.stateLabel, "Running")
         XCTAssertEqual(vms[1].stateLabel, "Installing Windows")
         XCTAssertNil(vms[1].windowsDescription)

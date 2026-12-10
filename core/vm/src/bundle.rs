@@ -12,6 +12,7 @@
 //! ├─ tpm/            software TPM state
 //! ├─ setup.iso       setup disc, removed once Windows is installed
 //! ├─ logs/           engine, QEMU, serial console, TPM logs
+//! ├─ snapshots/      saved disk + UEFI + TPM states (see `snapshot`)
 //! └─ .lock           held by the engine while the VM runs
 //! ```
 
@@ -19,6 +20,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::clone::{clone_dir, clone_file};
 use crate::config::{ConfigError, VmConfig};
 use crate::paths;
 
@@ -32,13 +34,23 @@ pub enum BundleError {
     NotFound(String),
     #[error("the VM is running; stop it first")]
     Running,
+    #[error("no snapshot called \"{0}\"")]
+    SnapshotNotFound(String),
+    #[error("there is already a snapshot called \"{0}\"")]
+    SnapshotExists(String),
+    #[error(
+        "\"{0}\" can't be a snapshot name: use 1-64 characters, no line breaks, no spaces at the ends"
+    )]
+    InvalidSnapshotName(String),
+    #[error("the snapshot was taken during Windows setup and needs {0}, which is gone")]
+    MissingMedia(String),
     #[error(transparent)]
     Config(#[from] ConfigError),
     #[error("{context}: {source}")]
     Io { context: String, source: io::Error },
 }
 
-fn io_err(context: impl Into<String>) -> impl FnOnce(io::Error) -> BundleError {
+pub(crate) fn io_err(context: impl Into<String>) -> impl FnOnce(io::Error) -> BundleError {
     let context = context.into();
     move |source| BundleError::Io { context, source }
 }
@@ -163,6 +175,96 @@ impl VmBundle {
             discs_detached: before,
             setup_disc_deleted,
         })
+    }
+
+    /// Makes a copy of this VM called `name` in `library`: same settings,
+    /// disk, UEFI variables and TPM, but a new identity (id, SMBIOS UUID and
+    /// MAC address), no snapshots and no port forwards (they would clash
+    /// with this VM's). On APFS the disk is a clone and takes no space until
+    /// one of the two VMs changes it. The VM must be stopped.
+    ///
+    /// The copy is the same Windows installation: it needs its own licence,
+    /// and Windows may ask to be activated again because the hardware id
+    /// changed.
+    pub fn duplicate(&self, library: &Path, name: &str) -> Result<VmBundle, BundleError> {
+        crate::config::validate_name(name)?;
+        let _lock = self.try_lock()?.ok_or(BundleError::Running)?;
+        let mut config = self.config.clone();
+        config.id = uuid::Uuid::new_v4();
+        config.name = name.to_string();
+        config.network.port_forwards.clear();
+
+        let root = library.join(format!("{name}.{BUNDLE_EXTENSION}"));
+        fs::create_dir_all(library).map_err(io_err(format!("creating {}", library.display())))?;
+        match fs::create_dir(&root) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(BundleError::AlreadyExists(name.to_string()));
+            }
+            Err(e) => return Err(io_err(format!("creating {}", root.display()))(e)),
+        }
+        let copy = Self { root, config };
+        let result = (|| {
+            fs::create_dir(copy.logs_dir())
+                .map_err(io_err(format!("creating {}", copy.logs_dir().display())))?;
+            let disk = self.disk_path();
+            clone_file(&disk, &copy.disk_path())
+                .map_err(io_err(format!("copying {}", disk.display())))?;
+            for (from, to) in [
+                (self.nvram_path(), copy.nvram_path()),
+                (self.setup_iso_path(), copy.setup_iso_path()),
+            ] {
+                if from.is_file() {
+                    clone_file(&from, &to)
+                        .map_err(io_err(format!("copying {}", from.display())))?;
+                }
+            }
+            if self.tpm_dir().is_dir() {
+                clone_dir(&self.tpm_dir(), &copy.tpm_dir())
+                    .map_err(io_err(format!("copying {}", self.tpm_dir().display())))?;
+            } else {
+                fs::create_dir(copy.tpm_dir())
+                    .map_err(io_err(format!("creating {}", copy.tpm_dir().display())))?;
+            }
+            copy.save()
+        })();
+        if let Err(e) = result {
+            let _ = fs::remove_dir_all(&copy.root);
+            return Err(e);
+        }
+        Ok(copy)
+    }
+
+    /// Renames the VM (and its bundle folder). The VM must be stopped.
+    pub fn rename(&mut self, name: &str) -> Result<(), BundleError> {
+        crate::config::validate_name(name)?;
+        if name == self.config.name {
+            return Ok(());
+        }
+        let lock = self.try_lock()?.ok_or(BundleError::Running)?;
+        let parent = self.root.parent().unwrap_or(Path::new("."));
+        let new_root = parent.join(format!("{name}.{BUNDLE_EXTENSION}"));
+        // A case-only rename on a case-insensitive volume finds "itself".
+        let same_folder = fs::canonicalize(&new_root)
+            .ok()
+            .zip(fs::canonicalize(&self.root).ok())
+            .is_some_and(|(a, b)| a == b);
+        if new_root.exists() && !same_folder {
+            return Err(BundleError::AlreadyExists(name.to_string()));
+        }
+        fs::rename(&self.root, &new_root).map_err(io_err(format!(
+            "renaming {} to {}",
+            self.root.display(),
+            new_root.display()
+        )))?;
+        drop(lock);
+        let old_name = std::mem::replace(&mut self.config.name, name.to_string());
+        self.root = new_root;
+        if let Err(e) = self.save() {
+            self.config.name = old_name;
+            return Err(e);
+        }
+        Ok(())
     }
 
     /// Deletes the whole bundle. Refuses while the VM runs.
@@ -376,5 +478,83 @@ mod tests {
         assert!(!reopened.config().setup.install_pending);
         // A second time is harmless.
         assert!(!b.finish_setup().unwrap().setup_disc_deleted);
+    }
+
+    #[test]
+    fn duplicate_gets_a_new_identity() {
+        use crate::config::{PortForward, Protocol};
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("VMs");
+        let mut cfg = VmConfig::new_windows("Win", &host(), &VmOptions::default()).unwrap();
+        cfg.network.port_forwards.push(PortForward {
+            protocol: Protocol::Tcp,
+            host_port: 3389,
+            guest_port: 3389,
+        });
+        let b = VmBundle::create(&lib, cfg).unwrap();
+        fs::write(b.nvram_path(), b"vars").unwrap();
+        fs::write(b.tpm_dir().join("tpm2-00.permall"), b"tpm").unwrap();
+        b.take_snapshot(None).unwrap();
+
+        let c = b.duplicate(&lib, "Win copy").unwrap();
+        assert_eq!(c.root(), lib.join("Win copy.perpvm"));
+        assert_ne!(c.config().id, b.config().id);
+        assert_ne!(c.config().mac_address(), b.config().mac_address());
+        assert_eq!(c.config().name, "Win copy");
+        assert_eq!(c.config().cpu, b.config().cpu);
+        assert!(c.config().network.port_forwards.is_empty());
+        assert_eq!(fs::metadata(c.disk_path()).unwrap().len(), 128 * GIB);
+        assert_eq!(fs::read(c.nvram_path()).unwrap(), b"vars");
+        assert_eq!(
+            fs::read(c.tpm_dir().join("tpm2-00.permall")).unwrap(),
+            b"tpm"
+        );
+        assert!(c.logs_dir().is_dir());
+        assert!(c.snapshots().unwrap().is_empty());
+        assert_eq!(
+            VmBundle::find(&lib, "Win copy").unwrap().config(),
+            c.config()
+        );
+
+        assert!(matches!(
+            b.duplicate(&lib, "Win copy"),
+            Err(BundleError::AlreadyExists(_))
+        ));
+        assert!(matches!(
+            b.duplicate(&lib, "bad/name"),
+            Err(BundleError::Config(_))
+        ));
+        let _engine = b.try_lock().unwrap().unwrap();
+        assert!(matches!(
+            b.duplicate(&lib, "Other"),
+            Err(BundleError::Running)
+        ));
+    }
+
+    #[test]
+    fn rename_moves_the_bundle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("VMs");
+        let cfg = VmConfig::new_windows("Win", &host(), &VmOptions::default()).unwrap();
+        let mut b = VmBundle::create(&lib, cfg).unwrap();
+        let other = VmConfig::new_windows("Taken", &host(), &VmOptions::default()).unwrap();
+        VmBundle::create(&lib, other).unwrap();
+
+        b.rename("Work PC").unwrap();
+        assert_eq!(b.root(), lib.join("Work PC.perpvm"));
+        assert!(!lib.join("Win.perpvm").exists());
+        assert_eq!(
+            VmBundle::find(&lib, "Work PC").unwrap().config().name,
+            "Work PC"
+        );
+        assert!(matches!(
+            b.rename("Taken"),
+            Err(BundleError::AlreadyExists(_))
+        ));
+        assert!(matches!(b.rename(""), Err(BundleError::Config(_))));
+        b.rename("Work PC").unwrap();
+
+        let _engine = b.try_lock().unwrap().unwrap();
+        assert!(matches!(b.rename("Else"), Err(BundleError::Running)));
     }
 }

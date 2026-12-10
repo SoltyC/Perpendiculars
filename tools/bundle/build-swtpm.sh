@@ -54,8 +54,12 @@ checkout() {
 }
 
 if [ "$(uname -s)" = Darwin ]; then
-    # Homebrew's OpenSSL is keg-only.
-    export PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+    # Homebrew's OpenSSL is keg-only; libtpms' configure probes it with
+    # AC_CHECK_LIB, which ignores pkg-config, so it needs the flags too.
+    ssl="$(brew --prefix openssl@3)"
+    export PKG_CONFIG_PATH="$ssl/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+    export CPPFLAGS="-I$ssl/include ${CPPFLAGS:-}"
+    export LDFLAGS="-L$ssl/lib ${LDFLAGS:-}"
 fi
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 

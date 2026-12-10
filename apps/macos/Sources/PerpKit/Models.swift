@@ -8,8 +8,11 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
     public var id: String { name }
 
     public let name: String
-    /// stopped, starting, running, paused or stopping.
+    /// stopped, suspended, starting, running, paused or stopping.
     public let state: String
+    /// Its disk is one QEMU can save, so it can be suspended (missing from
+    /// older perpctl versions).
+    public let canSuspend: Bool?
     public let bundle: String
     public let cpus: Int
     public let memoryMib: UInt64
@@ -36,7 +39,12 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
     public let screen: ScreenStatus?
 
     public var snapshotList: [SnapshotSummary] { snapshots ?? [] }
-    public var isStopped: Bool { state == "stopped" }
+    /// Not running: shut down, or suspended.
+    public var isStopped: Bool { state == "stopped" || state == "suspended" }
+    /// Saved to disk; Start carries on where it left off. Its settings
+    /// cannot change until then.
+    public var isSuspended: Bool { state == "suspended" }
+    public var suspendable: Bool { canSuspend == true }
     public var isRunning: Bool { state == "running" }
     public var isPaused: Bool { state == "paused" }
     /// Starting or stopping: wait.
@@ -53,6 +61,7 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
         case "paused": return "Paused"
         case "starting": return "Starting"
         case "stopping": return "Shutting down"
+        case "suspended": return "Suspended"
         default: return "Stopped"
         }
     }

@@ -109,6 +109,10 @@ final class PerpKitTests: XCTestCase {
         XCTAssertNil(r.standardInput)
         r.shareHome = false
         XCTAssertFalse(r.arguments().contains("--share-home"))
+        r.fastDisk = true
+        XCTAssertEqual(r.arguments().last, "--fast-disk")
+        r.drivers = nil
+        XCTAssertFalse(r.arguments().contains("--fast-disk"), "Setup would find no disk without viostor")
     }
 
     func testCleansErrors() {
@@ -279,6 +283,23 @@ final class PerpKitTests: XCTestCase {
         XCTAssertEqual(vm.screen?.width, 1280)
         XCTAssertEqual(vm.screen?.framebuffer, "/tmp/perpendiculars-501/abcd/screen.fb")
         XCTAssertEqual(vm.engineSocket, "/tmp/perpendiculars-501/abcd/engine.sock")
+    }
+
+    func testSuspendedVMs() throws {
+        let json = """
+        [{"name": "W", "state": "suspended", "can_suspend": true, "bundle": "/tmp/W.perpvm", "cpus": 2,
+          "memory_mib": 4096, "disk_bytes": 1, "disk_used_bytes": 1, "install_pending": false, "discs": []},
+         {"name": "Old", "state": "running", "bundle": "/tmp/Old.perpvm", "cpus": 2,
+          "memory_mib": 4096, "disk_bytes": 1, "disk_used_bytes": 1, "install_pending": false, "discs": []}]
+        """
+        let vms = try PerpJSON.decoder().decode([VMSummary].self, from: Data(json.utf8))
+        XCTAssertTrue(vms[0].isSuspended)
+        XCTAssertTrue(vms[0].isStopped, "not running: Start resumes it")
+        XCTAssertTrue(vms[0].suspendable)
+        XCTAssertEqual(vms[0].stateLabel, "Suspended")
+        // Older perpctl: no can_suspend.
+        XCTAssertFalse(vms[1].suspendable)
+        XCTAssertFalse(vms[1].isSuspended)
     }
 
     func testReadsUsbDevices() throws {

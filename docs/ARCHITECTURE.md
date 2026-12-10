@@ -262,6 +262,15 @@ any gap becomes our own driver work.
 ### Suspend, resume and snapshots
 - Suspend writes guest RAM plus device state to the VM bundle and resumes in
   seconds. Memory images are compressed and written sparsely.
+- Built in the QEMU engine (`perpctl suspend`, Suspend in the app): QEMU's
+  migration to `file:` writes `saved-state.bin` in the bundle (zero pages
+  take no space; the TPM's state goes with it), and the next start launches
+  QEMU with `-incoming defer` and loads it. Only VMs with a virtio disk
+  (`create --fast-disk`) can be suspended: QEMU's NVMe device cannot be
+  saved. While a state is saved the VM's hardware, disk and snapshots are
+  locked; `stop --force` discards it. The guest tools answer a Hello they
+  did not ask for, so a resumed engine (which says Hello first) learns
+  their features, and the engine then sets Windows' clock.
 - Snapshots: disk via APFS clone, plus an optional memory image for
   "running" snapshots.
 - Built so far (`core/vm/src/snapshot.rs`, `clone.rs`): snapshots of a

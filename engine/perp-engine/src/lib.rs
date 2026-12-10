@@ -43,6 +43,8 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(90);
 /// A wall-clock jump this large between two loop iterations means the Mac
 /// slept; the guest's clock is then corrected.
 const CLOCK_JUMP: Duration = Duration::from_secs(5);
+/// How long to keep greeting the guest tools after a resume.
+const GREET_WINDOW: Duration = Duration::from_secs(120);
 
 static SIGNALLED: AtomicBool = AtomicBool::new(false);
 
@@ -62,6 +64,18 @@ struct Shared {
     /// USB devices given to the VM, and the number for the next one's id.
     usb: Vec<perp_engine_api::UsbAttachment>,
     usb_next: u32,
+    /// Why this VM cannot be suspended, if it cannot.
+    cannot_suspend: Option<String>,
+    suspend: Suspend,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Suspend {
+    No,
+    /// Asked for; the main loop saves the VM.
+    Requested,
+    /// Saved: QEMU is quitting.
+    Done,
 }
 
 fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
@@ -97,6 +111,7 @@ pub fn run(bundle_path: &Path) -> Result<()> {
     let result = run_locked(&bundle, &runtime);
     if let Ok(Outcome {
         windows_installed: true,
+        suspended: false,
     }) = result
     {
         // Still holding the run lock, so nothing can start the VM meanwhile.
@@ -231,6 +246,68 @@ struct Outcome {
     /// The guest tools spoke during the first boot: Windows is installed and
     /// the setup discs can go.
     windows_installed: bool,
+    /// Saved to the bundle: the next start resumes it.
+    suspended: bool,
+}
+
+/// How long saving or loading a VM's state may take (memory goes to disk
+/// at a few GB/s on a Mac's SSD).
+const SAVE_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Why a VM cannot be suspended, if it cannot.
+fn cannot_suspend(bundle: &VmBundle) -> Option<String> {
+    match bundle.config().disk.interface {
+        perp_vm::config::DiskInterface::Nvme => Some(
+            "its disk is NVMe, which QEMU cannot save; VMs created with --fast-disk can be suspended"
+                .into(),
+        ),
+        perp_vm::config::DiskInterface::VirtioBlk => None,
+    }
+}
+
+/// `link` (in the runtime folder, for QEMU's `file:` paths) → `target`.
+fn link_state(link: &Path, target: &Path) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(link);
+    std::os::unix::fs::symlink(target, link)
+}
+
+/// Saves the VM to the bundle; QEMU then quits. On failure it runs on.
+fn suspend_now(sh: &mut Shared, bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) {
+    let state = bundle.saved_state_path();
+    let partial = state.with_extension("partial");
+    let _ = std::fs::remove_file(&partial);
+    let previous = sh.state;
+    sh.state = VmState::Stopping;
+    log("suspending: saving the VM's memory and devices");
+    let started = Instant::now();
+    let saved = link_state(&runtime.saved_state_link, &partial)
+        .map_err(|e| e.to_string())
+        .and_then(|_| {
+            sh.vm
+                .save(&runtime.saved_state_link, SAVE_TIMEOUT)
+                .map_err(|e| e.to_string())
+        })
+        .and_then(|_| std::fs::rename(&partial, &state).map_err(|e| e.to_string()));
+    let _ = std::fs::remove_file(&runtime.saved_state_link);
+    match saved {
+        Ok(()) => {
+            let mb = std::fs::metadata(&state)
+                .map(|m| m.len() / 1_000_000)
+                .unwrap_or(0);
+            log(format!(
+                "suspended: saved {mb} MB in {:.1} s; the next start resumes it",
+                started.elapsed().as_secs_f64()
+            ));
+            sh.suspend = Suspend::Done;
+            sh.vm.force_stop();
+        }
+        Err(e) => {
+            log(format!("could not suspend: {e}"));
+            let _ = std::fs::remove_file(&partial);
+            sh.suspend = Suspend::No;
+            sh.state = previous;
+        }
+    }
 }
 
 fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outcome> {
@@ -247,14 +324,36 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
     }
 
     let shared_folders = prepare_shared_folders(bundle, runtime);
+    let resuming = bundle.is_suspended();
     let options = perp_qemu::LaunchOptions {
         guestfwd: shared_folders
             .iter()
             .map(|sharing| sharing.server.guestfwd())
             .collect(),
+        incoming: resuming,
     };
-    let vm = QemuVm::launch(bundle, &tools, &platform, runtime, &options)?;
+    let mut vm = QemuVm::launch(bundle, &tools, &platform, runtime, &options)?;
     log(format!("QEMU running, pid {}", vm.pid()));
+    if resuming {
+        let state = bundle.saved_state_path();
+        log("resuming from the saved state");
+        let restored = link_state(&runtime.saved_state_link, &state)
+            .map_err(|e| e.to_string())
+            .and_then(|_| {
+                vm.restore(&runtime.saved_state_link, SAVE_TIMEOUT)
+                    .map_err(|e| e.to_string())
+            });
+        let _ = std::fs::remove_file(&runtime.saved_state_link);
+        if let Err(e) = restored {
+            vm.force_stop();
+            bail!(
+                "could not resume \"{name}\" from its saved state: {e}. To start it afresh instead, losing what was open in Windows: perpctl stop --force \"{name}\""
+            );
+        }
+        // Windows writes to its disk from here on: the state is spent.
+        std::fs::remove_file(&state).context("deleting the saved state")?;
+        log("resumed where it left off");
+    }
 
     let display = match Display::start(&runtime.display_socket, &runtime.framebuffer, log_string) {
         Ok(d) => Some(d),
@@ -284,6 +383,8 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
         display: display.clone(),
         usb: Vec::new(),
         usb_next: 1,
+        cannot_suspend: cannot_suspend(bundle),
+        suspend: Suspend::No,
     }));
 
     let listener = UnixListener::bind(&runtime.engine_socket)
@@ -297,7 +398,16 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
         libc::signal(libc::SIGHUP, libc::SIG_IGN);
     }
 
-    let prompt_until = install_pending.then(|| Instant::now() + INSTALLER_PROMPT_WINDOW);
+    // A resumed VM is past its boot: no installer prompt to answer.
+    let prompt_until =
+        (install_pending && !resuming).then(|| Instant::now() + INSTALLER_PROMPT_WINDOW);
+    if resuming {
+        lock(&shared).watching_installer_prompt = false;
+    }
+    // After a resume, greet the guest tools until they answer, then set
+    // Windows' clock (it stood still while the VM was saved).
+    let mut greet_until = resuming.then(|| Instant::now() + GREET_WINDOW);
+    let mut next_greet = Instant::now();
     let mut console = ConsoleWatcher::new(bundle.logs_dir().join("serial.log"));
     let mut presses_left = 0u32;
     let mut next_press = Instant::now();
@@ -345,6 +455,10 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
                 }
             }
 
+            if sh.suspend == Suspend::Requested {
+                suspend_now(&mut sh, bundle, runtime);
+            }
+
             if let Some(until) = prompt_until.filter(|_| sh.watching_installer_prompt) {
                 let now = Instant::now();
                 if console.poll(console::INSTALLER_PROMPT) {
@@ -369,6 +483,20 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
                 "guest tools connected: Windows is installed; the setup discs go when the VM stops",
             );
             lock(&shared).watching_installer_prompt = false;
+        }
+
+        if let Some(until) = greet_until {
+            let now = Instant::now();
+            if agent.state().connected {
+                greet_until = None;
+                sync_guest_clock(&agent, "resumed from the saved state");
+            } else if now >= until {
+                greet_until = None;
+                log("the guest tools did not answer after resuming");
+            } else if now >= next_greet {
+                agent.greet();
+                next_greet = now + Duration::from_secs(2);
+            }
         }
 
         let (then_mono, then_wall) = clock_check;
@@ -399,8 +527,12 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
     if let Some(d) = &display {
         d.stop();
     }
-    lock(&shared).state = VmState::Stopped;
-    Ok(Outcome { windows_installed })
+    let mut sh = lock(&shared);
+    sh.state = VmState::Stopped;
+    Ok(Outcome {
+        windows_installed,
+        suspended: sh.suspend == Suspend::Done,
+    })
 }
 
 /// Sets the guest's clock from the Mac's, when the guest tools can.
@@ -551,6 +683,19 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
             to_value(perp_engine_api::Screenshot {
                 format: format.into(),
             })
+        }
+        Request::Suspend => {
+            if let Some(why) = &sh.cannot_suspend {
+                return Err(ApiError::new(
+                    "unsupported",
+                    format!("this VM cannot be suspended: {why}"),
+                ));
+            }
+            if sh.state == VmState::Stopping || sh.suspend != Suspend::No {
+                return Err(ApiError::new("invalid", "the VM is already stopping"));
+            }
+            sh.suspend = Suspend::Requested;
+            Ok(Value::Null)
         }
         Request::UsbDevices => {
             let devices = sh.vm.usb_host_devices().map_err(err)?;

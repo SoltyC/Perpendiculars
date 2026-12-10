@@ -180,6 +180,14 @@ impl AgentLink {
         self.inner.send(message, &[])
     }
 
+    /// Says Hello first. After a resume the guest tools think they are
+    /// still connected and wait; a Hello they did not ask for makes them
+    /// say Hello back.
+    pub fn greet(&self) {
+        let ours = host_hello(self.inner.clip.is_some(), self.inner.shares.is_some());
+        let _ = self.inner.send(&Message::Hello(ours), &[]);
+    }
+
     /// Windows closed the port (QMP `VSERPORT_CHANGE` with `open: false`):
     /// the tools stopped or Windows is restarting.
     pub fn guest_port_closed(&self) {

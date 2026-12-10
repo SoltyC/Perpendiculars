@@ -181,7 +181,8 @@ Work:
 - Setup Assistant v2: one click from "I have nothing" to a Windows desktop,
   progress and time estimates, clear licence-key step, recovery from failed
   installs.
-- Suspend / resume to disk; snapshots and clones with APFS `clonefile()`;
+- Suspend / resume to disk (built for VMs with a virtio disk; NVMe VMs need
+  a switch path); snapshots and clones with APFS `clonefile()`;
   snapshot manager UI.
 - Full settings UI, performance profiles (battery / balanced / max),
   handling of Mac sleep and App Nap, energy impact tuning.

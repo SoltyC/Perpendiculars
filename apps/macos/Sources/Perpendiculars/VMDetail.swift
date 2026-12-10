@@ -18,6 +18,7 @@ struct VMDetail: View {
     @State private var showingSettings = false
     @State private var showingLogs = false
     @State private var showingUsb = false
+    @State private var confirmingDiscard = false
 
     /// What a name typed into the prompt is for.
     private enum NamePrompt {
@@ -55,6 +56,14 @@ struct VMDetail: View {
         }
         .sheet(isPresented: $showingLogs) {
             LogsSheet(vm: vm)
+        }
+        .confirmationDialog(
+            "Discard what \u{201C}\(vm.name)\u{201D} was doing?",
+            isPresented: $confirmingDiscard
+        ) {
+            Button("Discard Saved State", role: .destructive) { library.discardSavedState(vm) }
+        } message: {
+            Text("Windows starts afresh next time, as after a power cut. Anything unsaved in Windows is lost.")
         }
         .sheet(isPresented: $showingUsb) {
             UsbSheet(vm: vm)
@@ -143,8 +152,9 @@ struct VMDetail: View {
                 } label: {
                     Label("Take Snapshot", systemImage: "camera")
                 }
-                .disabled(!vm.isStopped || isBusy)
-                .help(vm.isStopped ? "Save Windows as it is now" : "Shut the VM down to take a snapshot")
+                .disabled(!vm.isStopped || vm.isSuspended || isBusy)
+                .help(vm.isSuspended ? "Resume and shut down the VM to take a snapshot"
+                      : vm.isStopped ? "Save Windows as it is now" : "Shut the VM down to take a snapshot")
             }
             if vm.snapshotList.isEmpty {
                 Text("No snapshots yet. A snapshot saves Windows as it is now, so you can go back to it later, for example before an update.")
@@ -162,8 +172,9 @@ struct VMDetail: View {
                         }
                         Spacer()
                         Button("Restore…") { restoring = snapshot }
-                            .disabled(!vm.isStopped || isBusy)
-                            .help(vm.isStopped ? "Go back to this snapshot" : "Shut the VM down to restore a snapshot")
+                            .disabled(!vm.isStopped || vm.isSuspended || isBusy)
+                            .help(vm.isSuspended ? "Resume and shut down the VM to restore a snapshot"
+                                  : vm.isStopped ? "Go back to this snapshot" : "Shut the VM down to restore a snapshot")
                         Menu {
                             Button("Rename…") { ask(.renameSnapshot(snapshot), initial: snapshot.name) }
                             Button("Delete…", role: .destructive) { deletingSnapshot = snapshot }
@@ -203,16 +214,24 @@ struct VMDetail: View {
                 Button {
                     library.start(vm)
                     if vm.opensWindow { openWindow(id: "screen", value: vm.name) }
-                } label: { Label("Start", systemImage: "play.fill") }
-                    .keyboardShortcut(.defaultAction)
-                Spacer()
-                if !vm.discs.isEmpty && !vm.installPending {
-                    Button("Remove Setup Discs") { library.finishSetup(vm) }
-                        .help("Windows is installed: detach the installer and delete the setup disc.")
+                } label: {
+                    Label(vm.isSuspended ? "Resume" : "Start", systemImage: "play.fill")
                 }
-                Button { showingSettings = true } label: { Label("Settings…", systemImage: "gearshape") }
-                Button("Clone…") { ask(.clone, initial: "\(vm.name) copy") }
-                    .help("Make a copy of this VM")
+                    .keyboardShortcut(.defaultAction)
+                    .help(vm.isSuspended ? "Carry on where Windows left off" : "Start Windows")
+                Spacer()
+                if vm.isSuspended {
+                    Button("Discard Saved State…") { confirmingDiscard = true }
+                        .help("Start Windows afresh next time, as after a power cut. What was open in Windows is lost.")
+                } else {
+                    if !vm.discs.isEmpty && !vm.installPending {
+                        Button("Remove Setup Discs") { library.finishSetup(vm) }
+                            .help("Windows is installed: detach the installer and delete the setup disc.")
+                    }
+                    Button { showingSettings = true } label: { Label("Settings…", systemImage: "gearshape") }
+                    Button("Clone…") { ask(.clone, initial: "\(vm.name) copy") }
+                        .help("Make a copy of this VM")
+                }
                 Button("Rename…") { ask(.rename, initial: vm.name) }
                 Button(role: .destructive) { confirmingDelete = true } label: {
                     Label("Delete…", systemImage: "trash")
@@ -230,6 +249,10 @@ struct VMDetail: View {
                     .disabled(!vm.hasGuestTools)
                     .help(vm.hasGuestTools ? "Restart Windows" : "Needs the guest tools in Windows")
                 Button { library.pause(vm) } label: { Label("Pause", systemImage: "pause.fill") }
+                if vm.suspendable {
+                    Button { library.suspend(vm) } label: { Label("Suspend", systemImage: "moon.fill") }
+                        .help("Save Windows to disk and stop; Resume carries on where it left off")
+                }
                 usbButton
                 Spacer()
                 Button("Force Stop") { library.forceStop(vm) }

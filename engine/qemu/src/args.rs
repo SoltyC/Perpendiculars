@@ -34,6 +34,9 @@ pub struct LaunchSpec<'a> {
     pub platform: &'a Platform,
     /// Extra `guestfwd=` rules for the user-mode network (shared folders).
     pub guestfwd: Vec<String>,
+    /// Waits for a saved state instead of booting (`-incoming defer`); see
+    /// [`crate::QemuVm::restore`].
+    pub incoming: bool,
 }
 
 /// Escapes a value for a QEMU `key=value,...` option (commas are doubled).
@@ -214,6 +217,9 @@ pub fn build(spec: &LaunchSpec<'_>) -> Vec<String> {
         "-qmp",
         &format!("unix:{},server=on,wait=off", p(&spec.runtime.qmp_socket)),
     ]);
+    if spec.incoming {
+        push(&["-incoming", "defer"]);
+    }
     a
 }
 
@@ -265,6 +271,7 @@ mod tests {
             serial_log: "/VMs/Windows 11.perpvm/logs/serial.log".into(),
             platform: &platform,
             guestfwd,
+            incoming: false,
         })
     }
 
@@ -322,6 +329,7 @@ mod tests {
             )));
         assert!(values(&args, "-uuid") == [cfg.id.to_string()]);
         assert!(values(&args, "-qmp")[0].starts_with("unix:/tmp/perp/abc/qmp.sock,"));
+        assert!(!args.iter().any(|a| a == "-incoming"));
         assert!(args.contains(&"-nodefaults".to_string()));
     }
 

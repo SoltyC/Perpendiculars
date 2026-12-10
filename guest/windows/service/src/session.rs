@@ -99,6 +99,10 @@ struct State {
     features: Option<Vec<String>>,
     /// Set when the engine said Hello (again): send GuestInfo now.
     info_due: bool,
+    /// Our Hello awaits the engine's answer. A Hello from the engine when
+    /// none does comes from an engine that is new to us (the VM was
+    /// suspended and resumed): we say Hello back so it learns our features.
+    hello_pending: bool,
     done: bool,
 }
 
@@ -125,6 +129,11 @@ impl<W: Write> Shared<W> {
         guest_hello_with(self.relay.as_deref())
     }
 
+    fn send_hello(&self) -> io::Result<()> {
+        self.state().hello_pending = true;
+        self.send(&Message::Hello(self.hello()))
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -146,7 +155,7 @@ impl<W: Write + Send> HostSink for Shared<W> {
     }
 
     fn features_changed(&self) {
-        let _ = self.send_with(&Message::Hello(self.hello()), &[]);
+        let _ = self.send_hello();
     }
 }
 
@@ -178,7 +187,7 @@ where
     if let Some(relay) = &relay {
         relay.set_host(Some(shared.clone()));
     }
-    if let Err(e) = shared.send(&Message::Hello(shared.hello())) {
+    if let Err(e) = shared.send_hello() {
         if let Some(relay) = &relay {
             relay.set_host(None);
         }
@@ -217,7 +226,7 @@ fn background<W: Write>(shared: &Shared<W>, guest: &dyn Guest, timing: &Timing) 
             state = s;
             if timeout.timed_out() && state.features.is_none() && !state.done {
                 drop(state);
-                if shared.send(&Message::Hello(shared.hello())).is_err() {
+                if shared.send_hello().is_err() {
                     return;
                 }
                 state = shared.state();
@@ -299,6 +308,7 @@ fn handle<W: Write>(
     }
     match message {
         Message::Hello(theirs) => {
+            let unsolicited = !std::mem::take(&mut shared.state().hello_pending);
             let agreed = negotiate(&shared.hello(), &theirs)?;
             log::info(&format!(
                 "connected to {} (features: {})",
@@ -310,6 +320,10 @@ fn handle<W: Write>(
             state.info_due = true;
             drop(state);
             shared.wake.notify_all();
+            if unsolicited {
+                log::info("the engine started again (the VM was resumed): saying hello");
+                shared.send_hello()?;
+            }
         }
         Message::Ping { seq } => shared.send(&Message::Pong { seq })?,
         Message::TimeSync { unix_ms } if shared.has(feature::TIME_SYNC) => {
@@ -544,6 +558,43 @@ mod tests {
         let (mut host, session) = start(fake());
         for _ in 0..3 {
             assert!(matches!(recv(&mut host), Message::Hello(_)));
+        }
+        drop(host);
+        session.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn says_hello_to_an_engine_that_is_new_to_it() {
+        // A resumed VM: the tools think they are connected, and a new
+        // engine says Hello first.
+        let (mut host, session) = start(fake());
+        recv(&mut host);
+        host.send(&Message::Hello(host_hello(&["guest-info"])), &[])
+            .unwrap();
+        assert!(matches!(
+            recv_skip_hello(&mut host),
+            Message::GuestInfo { .. }
+        ));
+        host.send(&Message::Hello(host_hello(&["guest-info"])), &[])
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "no hello back");
+            if matches!(recv(&mut host), Message::Hello(_)) {
+                break;
+            }
+        }
+        // Our answer ends it: no hello after that.
+        host.send(&Message::Hello(host_hello(&["guest-info"])), &[])
+            .unwrap();
+        host.get_ref()
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        while let Ok(frame) = host.recv() {
+            assert!(
+                !matches!(frame.message, Incoming::Known(Message::Hello(_))),
+                "hellos back and forth"
+            );
         }
         drop(host);
         session.join().unwrap().unwrap();

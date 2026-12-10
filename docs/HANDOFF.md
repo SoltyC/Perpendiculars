@@ -192,6 +192,21 @@ run on real Apple hardware yet. Everything so far is verified on Linux
     driver for (QEMU cannot detach them without Apple's restricted
     entitlement). The e2e test attaches a device that isn't plugged in
     (QEMU waits for it) and detaches it.
+14. Suspend/resume: `perpctl suspend`, Suspend/Resume in the app,
+    `perpctl create --fast-disk` (Allow Suspend in New VM; virtio disk,
+    viostor from the drivers ISO, which `create` checks). QEMU migration to
+    `file:` writes `saved-state.bin` in the bundle (through a link in the
+    runtime folder: `file:` paths can't hold commas); start loads it with
+    `-incoming defer` and deletes it. NVMe can't be saved, so NVMe VMs
+    refuse clearly. While suspended: `set`, snapshots, clone and
+    finish-setup are refused (core `BundleError::Suspended`); `stop
+    --force` discards the state. Guest tools: an unsolicited Hello from
+    the engine is answered with a Hello (a resumed engine says Hello
+    first); the engine greets for 2 minutes and then syncs the clock.
+    Tests: `perp-qemu --test suspend` (types into the UEFI shell before and
+    after, checks the shell carried on), e2e `suspends_and_resumes`.
+    Found on the way: swtpm's options broke on paths with commas; its state
+    and log now go through a link and fd 3.
 
 ## Next steps, in order
 
@@ -202,8 +217,12 @@ run on real Apple hardware yet. Everything so far is verified on Linux
    pointer); zero-copy (IOSurface + Metal) if copying frames costs too
    much.
 3. Display resizing (needs `viogpudo` and virtio-gpu; agent sets the mode).
-4. Suspend/resume: QEMU's NVMe device can't migrate, so this needs
-   virtio-blk or another approach.
+4. Suspend for NVMe VMs (every VM made so far): a way to switch an
+   installed Windows to the virtio disk (viostor is already in its driver
+   store from setup; a boot-start install needs a virtio device present
+   once, e.g. a small extra virtio disk for one boot), then
+   `perpctl set --fast-disk`. And once `--fast-disk` installs are proven on
+   the M4, make it the default.
 5. After the M4 tests (including `msinfo32` showing Secure Boot **On**),
    offer to mark ADR 0001 accepted.
 

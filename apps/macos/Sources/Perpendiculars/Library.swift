@@ -92,6 +92,9 @@ final class Library: ObservableObject {
     func start(_ vm: VMSummary) { perform(vm.name, ["start", vm.name]) }
     func shutDown(_ vm: VMSummary) { perform(vm.name, ["stop", vm.name]) }
     func forceStop(_ vm: VMSummary) { perform(vm.name, ["stop", vm.name, "--force"]) }
+    func suspend(_ vm: VMSummary) { perform(vm.name, ["suspend", vm.name]) }
+    /// Throws a suspended VM's saved state away: it starts afresh.
+    func discardSavedState(_ vm: VMSummary) { perform(vm.name, ["stop", vm.name, "--force"]) }
     func restart(_ vm: VMSummary) { perform(vm.name, ["restart", vm.name]) }
     func pause(_ vm: VMSummary) { perform(vm.name, ["pause", vm.name]) }
     func resume(_ vm: VMSummary) { perform(vm.name, ["resume", vm.name]) }

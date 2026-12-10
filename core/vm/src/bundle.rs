@@ -34,6 +34,10 @@ pub enum BundleError {
     NotFound(String),
     #[error("the VM is running; stop it first")]
     Running,
+    #[error(
+        "the VM is suspended; start it and shut it down first (or discard what it was doing: perpctl stop --force)"
+    )]
+    Suspended,
     #[error("disks can only grow: {new} is smaller than the current {current}")]
     DiskShrink { current: String, new: String },
     #[error("no snapshot called \"{0}\"")]
@@ -76,6 +80,9 @@ pub struct RuntimePaths {
     /// The screen as shared memory, for the app.
     pub framebuffer: PathBuf,
     pub pid_file: PathBuf,
+    /// A link to the bundle's saved state, for QEMU: its `file:` paths
+    /// cannot hold commas, which a VM's name can.
+    pub saved_state_link: PathBuf,
 }
 
 impl RuntimePaths {
@@ -88,6 +95,7 @@ impl RuntimePaths {
             display_socket: dir.join("display.sock"),
             framebuffer: dir.join("screen.fb"),
             pid_file: dir.join("engine.pid"),
+            saved_state_link: dir.join("saved-state"),
             dir,
         }
     }
@@ -169,6 +177,7 @@ impl VmBundle {
     /// Call it only while the VM is stopped (`perpctl finish-setup`, or the
     /// engine once QEMU has exited).
     pub fn finish_setup(&mut self) -> Result<FinishedSetup, BundleError> {
+        self.require_not_suspended()?;
         let before = self.config.media.len();
         self.config.media.clear();
         self.config.setup.install_pending = false;
@@ -197,6 +206,7 @@ impl VmBundle {
     pub fn duplicate(&self, library: &Path, name: &str) -> Result<VmBundle, BundleError> {
         crate::config::validate_name(name)?;
         let _lock = self.try_lock()?.ok_or(BundleError::Running)?;
+        self.require_not_suspended()?;
         let mut config = self.config.clone();
         config.id = uuid::Uuid::new_v4();
         config.name = name.to_string();
@@ -248,6 +258,7 @@ impl VmBundle {
     /// Disks never shrink: that would cut off Windows' data. The VM must be
     /// stopped.
     pub fn grow_disk(&mut self, size_bytes: u64) -> Result<(), BundleError> {
+        self.require_not_suspended()?;
         let current = self.config.disk.size_bytes;
         if size_bytes < current {
             return Err(BundleError::DiskShrink {
@@ -334,6 +345,22 @@ impl VmBundle {
     }
     pub fn setup_iso_path(&self) -> PathBuf {
         self.root.join("setup.iso")
+    }
+    /// The suspended VM's memory and devices; the next start resumes from
+    /// it. While it exists the VM's hardware and disk must not change.
+    pub fn saved_state_path(&self) -> PathBuf {
+        self.root.join("saved-state.bin")
+    }
+    pub fn is_suspended(&self) -> bool {
+        self.saved_state_path().is_file()
+    }
+    /// For changes to the VM's hardware, disk or firmware settings, which
+    /// would not match what the saved state expects.
+    pub fn require_not_suspended(&self) -> Result<(), BundleError> {
+        if self.is_suspended() {
+            return Err(BundleError::Suspended);
+        }
+        Ok(())
     }
 
     /// Resolves a media path from config.json (absolute, or relative to the bundle).
@@ -616,5 +643,28 @@ mod tests {
         ));
         let _engine = b.try_lock().unwrap().unwrap();
         assert!(matches!(b.grow_disk(300 * GIB), Err(BundleError::Running)));
+    }
+
+    #[test]
+    fn a_suspended_vm_keeps_its_hardware() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("VMs");
+        let cfg = VmConfig::new_windows("Win", &host(), &VmOptions::default()).unwrap();
+        let mut b = VmBundle::create(&lib, cfg).unwrap();
+        assert!(!b.is_suspended());
+        fs::write(b.saved_state_path(), "state").unwrap();
+        assert!(b.is_suspended());
+        assert!(matches!(
+            b.grow_disk(256 * GIB),
+            Err(BundleError::Suspended)
+        ));
+        assert!(matches!(b.finish_setup(), Err(BundleError::Suspended)));
+        assert!(matches!(b.take_snapshot(None), Err(BundleError::Suspended)));
+        assert!(matches!(
+            b.duplicate(&lib, "Copy"),
+            Err(BundleError::Suspended)
+        ));
+        fs::remove_file(b.saved_state_path()).unwrap();
+        b.take_snapshot(None).unwrap();
     }
 }

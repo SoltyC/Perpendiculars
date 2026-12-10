@@ -45,6 +45,11 @@ pub enum Request {
     Reset,
     /// Stops the VM immediately, like pulling the plug.
     ForceStop,
+    /// Saves the VM's memory and devices into its bundle and stops it; the
+    /// next start carries on from there. Returns at once; the engine exits
+    /// when the state is saved (or logs why it could not, and runs on).
+    /// "unsupported" for VMs whose devices QEMU cannot save (NVMe disks).
+    Suspend,
     /// Presses a key, by QEMU key code ("ret", "esc", "a", ...).
     SendKey {
         qcode: String,

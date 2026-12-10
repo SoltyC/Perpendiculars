@@ -66,6 +66,9 @@ enum Cmd {
         #[arg(long, default_value_t = 120)]
         timeout: u64,
     },
+    /// Save a running VM to its bundle and stop it; `start` carries on
+    /// where it left off. Needs a VM created with --fast-disk.
+    Suspend { name: String },
     /// Freeze a running VM.
     Pause { name: String },
     /// Continue a paused VM.
@@ -287,6 +290,10 @@ struct CreateArgs {
     /// brew install samba).
     #[arg(long)]
     share_home: bool,
+    /// Give Windows a virtio disk instead of NVMe, so the VM can be
+    /// suspended. Windows Setup needs the viostor driver from --drivers.
+    #[arg(long, requires = "drivers")]
+    fast_disk: bool,
     /// Don't answer Windows Setup's questions; install by hand.
     #[arg(long)]
     manual: bool,
@@ -363,6 +370,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Info { json: true } => info_json(),
         Cmd::Create(args) => create(*args),
         Cmd::Start { name } => start(&name),
+        Cmd::Suspend { name } => suspend(&name),
         Cmd::Stop {
             name,
             force,
@@ -556,6 +564,9 @@ fn create(a: CreateArgs) -> Result<()> {
         }),
     };
     let mut config = VmConfig::new_windows(&a.name, &host, &options)?;
+    if a.fast_disk {
+        config.disk.interface = perp_vm::config::DiskInterface::VirtioBlk;
+    }
 
     let unattend = if a.manual {
         None
@@ -648,6 +659,12 @@ fn create(a: CreateArgs) -> Result<()> {
             return Err(e.context("building the setup disc"));
         }
     };
+    if a.fast_disk && !report.found.iter().any(|d| d == "viostor") {
+        let _ = std::fs::remove_dir_all(bundle.root());
+        bail!(
+            "--fast-disk needs the viostor driver, and the --drivers ISO has no ARM64 Windows 11 build of it; Windows Setup would not find the disk"
+        );
+    }
 
     let cfg = bundle.config();
     println!("Created \"{}\"", cfg.name);
@@ -658,6 +675,9 @@ fn create(a: CreateArgs) -> Result<()> {
         format_size(cfg.disk.size_bytes)
     );
     println!("  bundle: {}", bundle.root().display());
+    if a.fast_disk {
+        println!("  disk: virtio (it can be suspended: perpctl suspend)");
+    }
     match &unattend {
         Some(u) => {
             println!(
@@ -813,7 +833,13 @@ fn start(name: &str) -> Result<()> {
         .spawn()
         .context("starting perp-engine")?;
 
-    let deadline = Instant::now() + Duration::from_secs(60);
+    // Loading a saved state can take a while for a VM with lots of memory.
+    let resuming = bundle.is_suspended();
+    if resuming {
+        println!("Resuming \"{name}\" where it left off…");
+    }
+    let wait = Duration::from_secs(if resuming { 660 } else { 60 });
+    let deadline = Instant::now() + wait;
     loop {
         if let Some(status) = child.try_wait()? {
             bail!(
@@ -844,7 +870,8 @@ fn start(name: &str) -> Result<()> {
         }
         if Instant::now() >= deadline {
             bail!(
-                "the engine did not answer within 60 s; see {}",
+                "the engine did not answer within {} s; see {}",
+                wait.as_secs(),
                 log_path.display()
             );
         }
@@ -896,9 +923,47 @@ fn screenshot(name: &str, output: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+fn suspend(name: &str) -> Result<()> {
+    let bundle = find(name)?;
+    if !bundle.is_running() {
+        if bundle.is_suspended() {
+            println!("\"{name}\" is already suspended");
+            return Ok(());
+        }
+        bail!("\"{name}\" is not running");
+    }
+    connect(&bundle)?.call(&Request::Suspend)?;
+    println!("Saving \"{name}\"…");
+    let deadline = Instant::now() + Duration::from_secs(660);
+    while bundle.is_running() {
+        if Instant::now() >= deadline {
+            bail!("\"{name}\" is still saving after 11 minutes; see perpctl logs \"{name}\"");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    if !bundle.is_suspended() {
+        bail!(
+            "\"{name}\" stopped without saving; see perpctl logs \"{name}\":\n{}",
+            perp_qemu::vm::tail(&bundle.logs_dir().join("engine.log"), 10)
+        );
+    }
+    println!("\"{name}\" is suspended; perpctl start \"{name}\" carries on where it left off");
+    Ok(())
+}
+
 fn stop(name: &str, force: bool, timeout: u64) -> Result<()> {
     let bundle = find(name)?;
     if !bundle.is_running() {
+        if bundle.is_suspended() {
+            if !force {
+                bail!(
+                    "\"{name}\" is suspended. Start it and shut Windows down, or discard what was open in Windows with --force"
+                );
+            }
+            std::fs::remove_file(bundle.saved_state_path()).context("deleting the saved state")?;
+            println!("Discarded the saved state of \"{name}\"; it starts afresh next time");
+            return Ok(());
+        }
         println!("\"{name}\" is not running");
         return Ok(());
     }
@@ -933,7 +998,12 @@ fn stop(name: &str, force: bool, timeout: u64) -> Result<()> {
 
 fn state_of(bundle: &VmBundle) -> (String, Option<perp_engine_api::Status>) {
     if !bundle.is_running() {
-        return ("stopped".into(), None);
+        let state = if bundle.is_suspended() {
+            "suspended"
+        } else {
+            "stopped"
+        };
+        return (state.into(), None);
     }
     match connect(bundle).and_then(|mut c| Ok(c.status()?)) {
         Ok(st) => (st.state.to_string(), Some(st)),
@@ -1087,8 +1157,10 @@ fn list() -> Result<()> {
 #[derive(serde::Serialize)]
 struct VmSummary {
     name: String,
-    /// stopped, starting, running, paused, stopping
+    /// stopped, suspended, starting, running, paused, stopping
     state: String,
+    /// Its disk is one QEMU can save (virtio), so `suspend` works.
+    can_suspend: bool,
     bundle: PathBuf,
     cpus: u32,
     memory_mib: u64,
@@ -1138,6 +1210,7 @@ fn summary(bundle: &VmBundle) -> VmSummary {
     VmSummary {
         name: cfg.name.clone(),
         state,
+        can_suspend: cfg.disk.interface == perp_vm::config::DiskInterface::VirtioBlk,
         bundle: bundle.root().to_path_buf(),
         cpus: cfg.cpu.count,
         memory_mib: cfg.memory_mib,
@@ -1357,6 +1430,7 @@ fn require_stopped(bundle: &VmBundle) -> Result<()> {
 fn set(a: SetArgs) -> Result<()> {
     let mut bundle = find(&a.name)?;
     require_stopped(&bundle)?;
+    bundle.require_not_suspended()?;
     let host = HostInfo::detect();
     {
         let cfg = bundle.config_mut();

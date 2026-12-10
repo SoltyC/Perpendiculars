@@ -153,7 +153,10 @@ struct SettingsSheet: View {
             .formStyle(.grouped)
 
             HStack {
-                if !vm.isStopped {
+                if vm.isSuspended {
+                    Text("Resume the VM and shut it down to change its settings.")
+                        .foregroundStyle(.secondary)
+                } else if !vm.isStopped {
                     Text("Shut the VM down to change its settings.")
                         .foregroundStyle(.secondary)
                 }
@@ -162,7 +165,7 @@ struct SettingsSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button("Save") { save() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(changes == nil || saving || !vm.isStopped
+                    .disabled(changes == nil || saving || !vm.isStopped || vm.isSuspended
                               || settings.forwards.contains { !$0.isValid })
             }
             .padding()

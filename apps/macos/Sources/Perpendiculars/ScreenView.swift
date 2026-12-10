@@ -30,9 +30,10 @@ struct ScreenWindow: View {
                     Image(systemName: vm?.isStopped ?? true ? "power" : "hourglass")
                         .font(.system(size: 48))
                     Text(vm == nil ? "\u{201C}\(name)\u{201D} no longer exists"
+                         : vm!.isSuspended ? "\u{201C}\(name)\u{201D} is suspended"
                          : vm!.isStopped ? "\u{201C}\(name)\u{201D} is shut down" : "Starting\u{2026}")
                     if let vm, vm.isStopped {
-                        Button("Start") { library.start(vm) }
+                        Button(vm.isSuspended ? "Resume" : "Start") { library.start(vm) }
                             .controlSize(.large)
                     }
                 }

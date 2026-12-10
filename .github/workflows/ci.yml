@@ -75,7 +75,7 @@ jobs:
           shim=$(find shim -name 'shimaa64.efi.signed*' ! -name '*.previous' | sort | head -n 1)
           test -n "$shim"
           echo "PERP_TEST_SIGNED_EFI=$PWD/$shim" >> "$GITHUB_ENV"
-      - name: Secure Boot refuses unsigned bootloaders and starts signed ones; the app's screen takes keys
+      - name: Secure Boot refuses unsigned bootloaders and starts signed ones; the app's screen takes keys; suspend and resume
         env:
           PERP_TEST_FIRMWARE_DIR: ${{ github.workspace }}/build/firmware
           PERP_TEST_SCREENSHOTS: ${{ github.workspace }}/screenshots
@@ -83,9 +83,11 @@ jobs:
           cargo test -p perp-qemu --test secure_boot -- --nocapture 2>&1 | tee sb-test.log
           # Without --nocapture, so its notes do not split the "... ok" line.
           cargo test -p perp-qemu --test display 2>&1 | tee -a sb-test.log
+          cargo test -p perp-qemu --test suspend 2>&1 | tee -a sb-test.log
           grep -q "refuses_unsigned_bootloaders_with_microsofts_keys ... ok" sb-test.log
           grep -q "shows_the_screen_and_takes_keys ... ok" sb-test.log
-          if grep -q -E "skipping|not checking" sb-test.log; then exit 1; fi
+          grep -q "saves_the_vm_and_carries_on_from_the_file ... ok" sb-test.log
+          if grep -q -E "skipping|not checking|not typing" sb-test.log; then exit 1; fi
       - name: What the app's screen showed (from the framebuffer file)
         if: always()
         run: |
@@ -190,10 +192,12 @@ jobs:
         run: |
           cargo test -p perp-qemu --test secure_boot --test boot_firmware -- --nocapture 2>&1 | tee t.log
           cargo test -p perp-qemu --test display 2>&1 | tee -a t.log
+          cargo test -p perp-qemu --test suspend 2>&1 | tee -a t.log
           cargo test -p perp-qemu --lib smb -- --nocapture 2>&1 | tee -a t.log
           grep -q "refuses_unsigned_bootloaders_with_microsofts_keys ... ok" t.log
           grep -q "boots_uefi_with_tpm_and_obeys_qmp ... ok" t.log
           grep -q "shows_the_screen_and_takes_keys ... ok" t.log
+          grep -q "saves_the_vm_and_carries_on_from_the_file ... ok" t.log
           grep -q "serves_a_folder_like_windows_expects ... ok" t.log
           grep -q "RPC server: .*/build/qemu-test/bin/samba-dcerpcd" t.log
           if grep -q -e "skipping" -e "not checking the share list" t.log; then exit 1; fi

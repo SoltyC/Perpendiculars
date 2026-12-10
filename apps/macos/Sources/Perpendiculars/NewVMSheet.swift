@@ -66,6 +66,11 @@ struct NewVMSheet: View {
                     }
                     Toggle("Share my Home folder with Windows", isOn: $request.shareHome)
                         .help("Your Mac home folder appears in Windows as the drive \u{201C}Mac Home\u{201D}. Needs Samba (brew install samba).")
+                    Toggle("Allow Suspend", isOn: $request.fastDisk)
+                        .disabled(request.drivers == nil)
+                        .help(request.drivers == nil
+                              ? "Needs the drivers ISO: Windows Setup loads the virtio disk driver from it."
+                              : "Gives Windows a virtio disk instead of NVMe, so the VM can be saved to disk and resumed later.")
                 }
                 if let failure {
                     Text(failure)

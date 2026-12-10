@@ -364,6 +364,15 @@ fn create_start_control_stop_delete() {
             .contains("already running")
     );
 
+    // QEMU cannot save an NVMe disk: suspend says so and the VM runs on.
+    let out = env.perpctl(&["suspend", "Test VM"], None);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("NVMe"),
+        "{out:?}"
+    );
+    assert!(env.ok(&["status", "Test VM"], None).contains("running"));
+
     // USB passthrough. This machine may have no USB devices, but QEMU
     // takes a device that is not plugged in yet and waits for it.
     let out = env.perpctl(&["usb", "list", "Test VM"], None);
@@ -701,4 +710,116 @@ fn answers_the_installer_prompt() {
         nvme < usb,
         "the empty disk must be tried before the installer"
     );
+}
+
+#[test]
+fn suspends_and_resumes() {
+    if cfg!(target_os = "macos")
+        || !have("xorriso")
+        || perp_qemu::QemuTools::discover()
+            .map(|t| t.swtpm.is_none())
+            .unwrap_or(true)
+    {
+        eprintln!("skipping: needs xorriso, QEMU, swtpm and aarch64 firmware");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let env = Env {
+        home: tmp.path().join("home"),
+        runtime: tmp.path().join("run"),
+        _tmp: tmp,
+    };
+    let base = env._tmp.path();
+    let win_iso = base.join("Win11_ARM64.iso");
+    make_iso(
+        &base.join("win"),
+        &[("efi/boot/bootaa64.efi", "x"), ("sources/install.wim", "x")],
+        &win_iso,
+    );
+    let no_viostor = base.join("old-virtio-win.iso");
+    make_iso(
+        &base.join("old"),
+        &[("NetKVM/w11/ARM64/netkvm.inf", "x")],
+        &no_viostor,
+    );
+    let virtio = base.join("virtio-win.iso");
+    make_iso(
+        &base.join("virtio"),
+        &[
+            ("NetKVM/w11/ARM64/netkvm.inf", "x"),
+            ("viostor/w11/ARM64/viostor.inf", "x"),
+        ],
+        &virtio,
+    );
+    let create = |name: &str, drivers: &Path| {
+        env.perpctl(
+            &[
+                "create",
+                name,
+                "--iso",
+                win_iso.to_str().unwrap(),
+                "--drivers",
+                drivers.to_str().unwrap(),
+                "--fast-disk",
+                "--no-password",
+                "--headless",
+                "--memory",
+                "4G",
+            ],
+            None,
+        )
+    };
+
+    // Windows Setup could not find a virtio disk without viostor.
+    let out = create("No Driver", &no_viostor);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("viostor"));
+    assert!(!env.home.join("VMs/No Driver.perpvm").exists());
+
+    let out = create("Sleepy", &virtio);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("disk: virtio"), "{text}");
+    let status = || -> serde_json::Value {
+        serde_json::from_str(&env.ok(&["status", "Sleepy", "--json"], None)).unwrap()
+    };
+    assert_eq!(status()["can_suspend"], true);
+
+    env.ok(&["start", "Sleepy"], None);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let text = env.ok(&["suspend", "Sleepy"], None);
+    assert!(text.contains("is suspended"), "{text}");
+    assert_eq!(status()["state"], "suspended");
+    assert!(env.home.join("VMs/Sleepy.perpvm/saved-state.bin").is_file());
+    // Its hardware must stay as the saved state expects.
+    let out = env.perpctl(&["set", "Sleepy", "--cpus", "1"], None);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("suspended"));
+    assert!(
+        !env.perpctl(&["snapshot", "take", "Sleepy"], None)
+            .status
+            .success()
+    );
+    // A plain stop does not throw the state away.
+    assert!(!env.perpctl(&["stop", "Sleepy"], None).status.success());
+
+    let text = env.ok(&["start", "Sleepy"], None);
+    assert!(text.contains("Resuming"), "{text}");
+    assert_eq!(status()["state"], "running");
+    let logs = env.ok(&["logs", "Sleepy", "--lines", "200"], None);
+    assert!(logs.contains("resumed where it left off"), "{logs}");
+    assert!(!env.home.join("VMs/Sleepy.perpvm/saved-state.bin").exists());
+
+    // Suspend again, then discard the state instead of resuming.
+    env.ok(&["suspend", "Sleepy"], None);
+    let text = env.ok(&["stop", "Sleepy", "--force"], None);
+    assert!(text.contains("Discarded"), "{text}");
+    assert_eq!(status()["state"], "stopped");
+    let text = env.ok(&["start", "Sleepy"], None);
+    assert!(!text.contains("Resuming"), "{text}");
+    env.ok(&["stop", "Sleepy", "--force"], None);
 }

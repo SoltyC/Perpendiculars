@@ -63,6 +63,9 @@ impl RunState {
 pub struct LaunchOptions {
     /// `guestfwd=` rules for the user-mode network (see [`crate::smb`]).
     pub guestfwd: Vec<String>,
+    /// Start waiting for a saved state ([`QemuVm::restore`]) instead of
+    /// booting.
+    pub incoming: bool,
 }
 
 pub struct QemuVm {
@@ -143,6 +146,7 @@ impl QemuVm {
             serial_log: logs.join("serial.log"),
             platform,
             guestfwd: options.guestfwd.clone(),
+            incoming: options.incoming,
         };
         let qemu_args = args::build(&spec);
         let qemu_log = logs.join("qemu.log");
@@ -271,6 +275,71 @@ impl QemuVm {
         Ok(())
     }
 
+    /// Saves the VM's memory and devices to `path` and leaves it paused;
+    /// QEMU should then quit. A `file:` path must not hold commas: pass a
+    /// link from the runtime folder. On failure the VM runs on.
+    pub fn save(&mut self, path: &Path, timeout: Duration) -> Result<(), VmError> {
+        let target = path.to_string_lossy();
+        if target.contains(',') {
+            return Err(VmError::Io {
+                context: format!("saving to {target}"),
+                source: io::Error::other("the path holds a comma"),
+            });
+        }
+        let was_running = self.status()? == RunState::Running;
+        self.qmp.execute("stop", None)?;
+        let result = self
+            .qmp
+            .execute("migrate", Some(json!({ "uri": format!("file:{target}") })))
+            .map_err(VmError::from)
+            .and_then(|_| self.wait_migration(timeout));
+        if result.is_err() && was_running {
+            let _ = self.qmp.execute("cont", None);
+        }
+        result
+    }
+
+    /// Loads a state [`Self::save`] wrote, into a QEMU launched with
+    /// `incoming`, and lets the VM run on from where it was.
+    pub fn restore(&mut self, path: &Path, timeout: Duration) -> Result<(), VmError> {
+        let source = path.to_string_lossy();
+        self.qmp.execute(
+            "migrate-incoming",
+            Some(json!({ "uri": format!("file:{source}") })),
+        )?;
+        self.wait_migration(timeout)?;
+        if self.status()? != RunState::Running {
+            self.qmp.execute("cont", None)?;
+        }
+        Ok(())
+    }
+
+    fn wait_migration(&mut self, timeout: Duration) -> Result<(), VmError> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let r = self.qmp.execute("query-migrate", None)?;
+            match r["status"].as_str().unwrap_or("") {
+                "completed" => return Ok(()),
+                "failed" | "cancelled" => {
+                    let why = r["error-desc"].as_str().unwrap_or("no reason given");
+                    return Err(VmError::Io {
+                        context: "saving or loading the VM's state".into(),
+                        source: io::Error::other(why.to_string()),
+                    });
+                }
+                _ => {}
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = self.qmp.execute("migrate_cancel", None);
+                return Err(VmError::Io {
+                    context: "saving or loading the VM's state".into(),
+                    source: io::Error::other(format!("not done after {} s", timeout.as_secs())),
+                });
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     pub fn next_event(&mut self, timeout: Duration) -> Result<Option<Event>, VmError> {
         Ok(self.qmp.next_event(timeout)?)
     }
@@ -373,15 +442,41 @@ fn start_swtpm(
     std::fs::create_dir_all(state_dir)
         .map_err(io_ctx(format!("creating {}", state_dir.display())))?;
     let _ = std::fs::remove_file(socket);
-    let mut child = Command::new(swtpm)
+    // swtpm's options cannot hold commas, which the path to a VM can: reach
+    // the state through a link beside the socket, in the private runtime
+    // folder, and hand it the log as fd 3 (it refuses links and stderr).
+    let link = socket.with_file_name("tpm-state");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(state_dir, &link)
+        .map_err(io_ctx(format!("linking {}", link.display())))?;
+    let log_file = open_log(log)?;
+    let log_fd = std::os::fd::AsRawFd::as_raw_fd(&log_file);
+    let mut cmd = Command::new(swtpm);
+    // SAFETY: dup2 is async-signal-safe; log_fd stays open until spawn
+    // returns.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut cmd, move || {
+            let ok = if log_fd == 3 {
+                // Already there: just keep it open across exec.
+                libc::fcntl(3, libc::F_SETFD, 0) >= 0
+            } else {
+                libc::dup2(log_fd, 3) >= 0
+            };
+            if !ok {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = cmd
         .arg("socket")
         .arg("--tpm2")
         .arg("--tpmstate")
-        .arg(format!("dir={}", state_dir.display()))
+        .arg(format!("dir={}", link.display()))
         .arg("--ctrl")
         .arg(format!("type=unixio,path={}", socket.display()))
         .arg("--log")
-        .arg(format!("file={},level=1", log.display()))
+        .arg("fd=3,level=1")
         // Exit when QEMU disconnects, so no TPM process outlives its VM.
         .arg("--terminate")
         .stdin(Stdio::null())

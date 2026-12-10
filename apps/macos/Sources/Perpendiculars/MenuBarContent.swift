@@ -17,7 +17,7 @@ struct MenuBarContent: View {
         ForEach(library.vms) { vm in
             Menu("\(vm.name): \(vm.stateLabel)") {
                 if vm.isStopped {
-                    Button("Start") {
+                    Button(vm.isSuspended ? "Resume" : "Start") {
                         library.start(vm)
                         if vm.opensWindow { show(vm) }
                     }
@@ -32,6 +32,9 @@ struct MenuBarContent: View {
                     Button("Restart") { library.restart(vm) }
                         .disabled(!vm.hasGuestTools)
                     Button("Pause") { library.pause(vm) }
+                    if vm.suspendable {
+                        Button("Suspend") { library.suspend(vm) }
+                    }
                 }
             }
         }

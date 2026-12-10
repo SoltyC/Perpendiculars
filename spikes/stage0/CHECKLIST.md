@@ -105,6 +105,9 @@ have them; the rows marked *tools* then don't apply.)
 | *tools*: `brew install samba`, stopped, `perpctl share add "Windows 11" ~`, start: File Explorer shows "Mac Home" as a drive; a file saved there appears in Finder, and back | | |
 | *tools*: with a shared folder, typing `\\10.0.2.4` in Explorer's address bar lists the shares (log has no "will not be able to list the shares") | | |
 | *tools*: `perpctl status` lists the shared folder with its drive letter | | |
+| *tools*: a second VM with `perpctl create … --drivers virtio-win.iso --fast-disk`: Windows Setup finds the virtio disk by itself and the install finishes unattended | | |
+| *tools*: on that VM with Notepad open and unsaved text, `perpctl suspend`, then `perpctl start`: Notepad and the text are still there; the clock is right within a few seconds (log: "synced the guest clock (resumed from the saved state)"); the clipboard and shared folders work again | | |
+| *tools*: note how long suspend and resume take and the size of `saved-state.bin` for an 8 GB VM | | |
 | *tools*: stopped, `perpctl set "Windows 11" --disk 160G`, start: File Explorer shows C: about 32 GB bigger (log: "extended C:") | | |
 
 If something fails, `perpctl logs "Windows 11" --lines 100` shows the

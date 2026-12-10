@@ -105,7 +105,7 @@ With the guest tools installed, the setup discs are removed by themselves
 the first time you stop the VM after Windows is installed.
 
 `perpctl --help` lists the other commands (`status`, `list`, `pause`,
-`resume`, `restart`, `screenshot`, `set`, `share`, `usb`, `snapshot`, `clone`,
+`resume`, `restart`, `suspend`, `screenshot`, `set`, `share`, `usb`, `snapshot`, `clone`,
 `rename`, `logs`, `delete`, ...). When something goes wrong, `perpctl logs "Windows 11"`
 (or **Logs…** on the VM in the app) shows the engine, QEMU, TPM and firmware
 logs.
@@ -123,6 +123,13 @@ keeps those it has a driver for, such as disks, keyboards and mice:
 ```bash
 ./target/release/perpctl usb list "Windows 11"
 ./target/release/perpctl usb attach "Windows 11" 2e8a:000c
+```
+
+A VM created with `--fast-disk` (Allow Suspend in the app) can be suspended:
+its memory goes to disk and the next start carries on where it left off:
+
+```bash
+./target/release/perpctl suspend "Windows 11"
 ```
 
 Snapshots save a stopped VM's disk, UEFI settings and TPM; on APFS they are

@@ -116,6 +116,7 @@ impl VmBundle {
     /// stopped. `name` defaults to "Snapshot N".
     pub fn take_snapshot(&self, name: Option<&str>) -> Result<Snapshot, BundleError> {
         let _lock = self.try_lock()?.ok_or(BundleError::Running)?;
+        self.require_not_suspended()?;
         let existing = self.snapshots()?;
         let name = match name {
             Some(n) => {
@@ -185,6 +186,7 @@ impl VmBundle {
     /// are now.
     pub fn restore_snapshot(&mut self, snap: &Snapshot) -> Result<(), BundleError> {
         let _lock = self.try_lock()?.ok_or(BundleError::Running)?;
+        self.require_not_suspended()?;
         let src = self.snapshots_dir().join(&snap.id);
         if !src.join(SNAPSHOT_FILE).is_file() {
             return Err(BundleError::SnapshotNotFound(snap.id.clone()));

@@ -152,6 +152,9 @@ public struct CreateRequest: Equatable, Sendable {
     public var diskGiB: Int?
     /// Share the Mac home folder with Windows as a drive.
     public var shareHome = true
+    /// A virtio disk instead of NVMe, so the VM can be suspended. Needs the
+    /// drivers ISO (Windows Setup loads viostor from it).
+    public var fastDisk = false
 
     public init() {}
 
@@ -174,6 +177,7 @@ public struct CreateRequest: Equatable, Sendable {
         if let memoryGiB { args += ["--memory", "\(memoryGiB)G"] }
         if let diskGiB { args += ["--disk", "\(diskGiB)G"] }
         if shareHome { args.append("--share-home") }
+        if fastDisk && drivers != nil { args.append("--fast-disk") }
         return args
     }
 

@@ -1551,16 +1551,39 @@ struct GuestTools {
 /// Finds the guest tools: the folder or `perp-service.exe` named, else
 /// `$PERP_GUEST_TOOLS`, else the folder this program is in.
 fn find_guest_tools(named: Option<&Path>) -> Result<Option<GuestTools>> {
-    let (path, explicit) = match named {
-        Some(p) => (p.to_path_buf(), true),
-        None => match std::env::var_os("PERP_GUEST_TOOLS") {
-            Some(p) => (PathBuf::from(p), true),
-            None => match std::env::current_exe()?.parent() {
-                Some(dir) => (dir.to_path_buf(), false),
-                None => return Ok(None),
-            },
-        },
+    if let Some(p) = named {
+        return guest_tools_at(p.to_path_buf(), true);
+    }
+    if let Some(p) = std::env::var_os("PERP_GUEST_TOOLS") {
+        return guest_tools_at(PathBuf::from(p), true);
+    }
+    for dir in default_guest_tools_dirs(&std::env::current_exe()?) {
+        if let Some(found) = guest_tools_at(dir, false)? {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
+/// Where the guest tools are without being named: beside perpctl (the
+/// preview download), or in the app's `Contents/Resources/GuestTools` when
+/// perpctl is the one inside Perpendiculars.app.
+fn default_guest_tools_dirs(exe: &Path) -> Vec<PathBuf> {
+    let Some(dir) = exe.parent() else {
+        return Vec::new();
     };
+    let mut dirs = vec![dir.to_path_buf()];
+    if let Some(contents) = dir.parent()
+        && dir.file_name() == Some(std::ffi::OsStr::new("MacOS"))
+    {
+        dirs.push(contents.join("Resources/GuestTools"));
+    }
+    dirs
+}
+
+/// The guest tools at `path` (a folder, or `perp-service.exe`). `explicit`:
+/// the user named it, so anything wrong is an error rather than "none".
+fn guest_tools_at(path: PathBuf, explicit: bool) -> Result<Option<GuestTools>> {
     let service = if path.is_dir() {
         path.join(media::GUEST_TOOLS_FILE)
     } else {
@@ -1614,6 +1637,23 @@ fn find_guest_tools(named: Option<&Path>) -> Result<Option<GuestTools>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_guest_tools_inside_the_app() {
+        assert_eq!(
+            default_guest_tools_dirs(Path::new(
+                "/Applications/Perpendiculars.app/Contents/MacOS/perpctl"
+            )),
+            [
+                PathBuf::from("/Applications/Perpendiculars.app/Contents/MacOS"),
+                PathBuf::from("/Applications/Perpendiculars.app/Contents/Resources/GuestTools"),
+            ]
+        );
+        assert_eq!(
+            default_guest_tools_dirs(Path::new("/Users/ada/preview/perpctl")),
+            [PathBuf::from("/Users/ada/preview")]
+        );
+    }
 
     #[test]
     fn parses_memory_and_forwards() {

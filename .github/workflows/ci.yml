@@ -53,9 +53,11 @@ jobs:
         continue-on-error: true
         run: |
           brew install samba
+          ls "$(brew --prefix)/sbin" "$(brew --prefix)/bin" | grep -i -E 'smb|pdbedit' || true
           cargo test -p perp-qemu --lib smb -- --nocapture 2>&1 | tee smb-test.log
           grep -q "serves_a_folder_like_windows_expects ... ok" smb-test.log
-          ! grep -q "skipping" smb-test.log
+          # A bare `! grep` never fails a step under `bash -e`.
+          if grep -q "skipping" smb-test.log; then exit 1; fi
       - name: Build and run perp-probe
         run: |
           ./tools/perp-probe/build.sh

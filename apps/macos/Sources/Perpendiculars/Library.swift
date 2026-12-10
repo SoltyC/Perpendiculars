@@ -16,6 +16,9 @@ final class Library: ObservableObject {
     @Published var showingNewVM = false
     /// This Mac's limits for VM settings.
     @Published private(set) var host: HostSummary?
+    /// What this Mac has and lacks (QEMU, swtpm, Samba, ...).
+    @Published private(set) var setup: SetupReport?
+    @Published var showingSetup = false
 
     let perpctl: Perpctl?
     private var timer: Timer?
@@ -28,10 +31,31 @@ final class Library: ObservableObject {
         Task {
             await refresh()
             host = try? await perpctl?.info()
+            await checkSetup()
         }
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.refresh() }
         }
+        // Coming back from Terminal after `brew install`: look again.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.setup?.isReady == false else { return }
+                await self.checkSetup()
+            }
+        }
+    }
+
+    /// Runs `perpctl doctor`.
+    func checkSetup() async {
+        guard let perpctl else { return }
+        do {
+            setup = SetupReport(try await perpctl.doctor(), bundledGuestTools: bundledGuestTools != nil)
+        } catch {
+            // An older perpctl without doctor: say nothing rather than guess.
+        }
+        host = try? await perpctl.info()
     }
 
     func refresh() async {

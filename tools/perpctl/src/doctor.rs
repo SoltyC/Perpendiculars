@@ -131,7 +131,7 @@ pub fn run(guest_tools_found: bool) -> Vec<Check> {
         if cfg!(target_os = "macos") {
             format!("brew install {pkg}")
         } else {
-            format!("install the {pkg} package")
+            format!("install {pkg} with your package manager")
         }
     };
     match perp_qemu::QemuTools::discover() {
@@ -241,7 +241,7 @@ pub fn run(guest_tools_found: bool) -> Vec<Check> {
             "guest-tools",
             "Guest tools",
             Status::Warning,
-            "not found beside perpctl: new VMs install without shared clipboard, folders or clean shutdown",
+            "not found beside perpctl or in the app: new VMs install without shared clipboard, folders or clean shutdown",
         )
         .fix("pass --guest-tools to perpctl create, or set PERP_GUEST_TOOLS")
     });

@@ -41,25 +41,43 @@ impl SmbTools {
     pub fn discover() -> Option<Self> {
         let smbd = match std::env::var_os("PERP_SMBD") {
             Some(p) => Some(PathBuf::from(p)).filter(|p| p.is_file())?,
-            None => [
-                "/opt/homebrew/sbin/smbd",
-                "/usr/local/sbin/smbd",
-                "/usr/sbin/smbd",
-            ]
-            .iter()
-            .map(PathBuf::from)
-            .find(|p| p.is_file())?,
+            None => SMBD_CANDIDATES
+                .iter()
+                .map(PathBuf::from)
+                .find(|p| p.is_file())?,
         };
-        let dir = smbd.parent()?;
-        let pdbedit = [
-            dir.join("pdbedit"),
-            dir.parent()?.join("bin/pdbedit"),
-            PathBuf::from("/usr/bin/pdbedit"),
-        ]
-        .into_iter()
-        .find(|p| p.is_file())?;
+        let pdbedit = pdbedit_candidates(&smbd)
+            .into_iter()
+            .find(|p| p.is_file())?;
         Some(Self { smbd, pdbedit })
     }
+}
+
+/// Where `smbd` may be. Homebrew installs it as `samba-dot-org-smbd`, so it
+/// cannot be mistaken for anything macOS ships.
+const SMBD_CANDIDATES: &[&str] = &[
+    "/opt/homebrew/sbin/samba-dot-org-smbd",
+    "/opt/homebrew/sbin/smbd",
+    "/usr/local/sbin/samba-dot-org-smbd",
+    "/usr/local/sbin/smbd",
+    "/usr/sbin/smbd",
+];
+
+/// Where `pdbedit` may be for a given `smbd`: beside it, in the matching
+/// `bin` (`/opt/homebrew/sbin` → `/opt/homebrew/bin`), with Homebrew's
+/// prefix, or the system's.
+fn pdbedit_candidates(smbd: &Path) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Some(dir) = smbd.parent() {
+        v.push(dir.join("pdbedit"));
+        v.push(dir.join("samba-dot-org-pdbedit"));
+        if let Some(prefix) = dir.parent() {
+            v.push(prefix.join("bin/pdbedit"));
+            v.push(prefix.join("bin/samba-dot-org-pdbedit"));
+        }
+    }
+    v.push(PathBuf::from("/usr/bin/pdbedit"));
+    v
 }
 
 /// One folder to serve.
@@ -256,6 +274,14 @@ mod tests {
                 read_only: true,
             },
         ]
+    }
+
+    #[test]
+    fn finds_homebrews_renamed_samba() {
+        assert!(SMBD_CANDIDATES.contains(&"/opt/homebrew/sbin/samba-dot-org-smbd"));
+        let p = pdbedit_candidates(Path::new("/opt/homebrew/sbin/samba-dot-org-smbd"));
+        assert!(p.contains(&PathBuf::from("/opt/homebrew/bin/pdbedit")));
+        assert_eq!(p.last().unwrap(), Path::new("/usr/bin/pdbedit"));
     }
 
     #[test]

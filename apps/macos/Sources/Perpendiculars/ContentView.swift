@@ -14,6 +14,11 @@ struct ContentView: View {
                 VMRow(vm: vm)
             }
             .navigationSplitViewColumnWidth(min: 210, ideal: 240)
+            .safeAreaInset(edge: .bottom) {
+                if let setup = library.setup, !setup.isReady {
+                    SetupBanner(report: setup)
+                }
+            }
             .overlay {
                 if library.vms.isEmpty {
                     ContentUnavailableView {
@@ -44,6 +49,10 @@ struct ContentView: View {
         }
         .sheet(isPresented: $library.showingNewVM) {
             NewVMSheet()
+                .environmentObject(library)
+        }
+        .sheet(isPresented: $library.showingSetup) {
+            SetupSheet()
                 .environmentObject(library)
         }
         .alert("Something went wrong", isPresented: errorShown) {

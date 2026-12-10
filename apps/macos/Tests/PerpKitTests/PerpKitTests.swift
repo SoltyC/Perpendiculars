@@ -178,4 +178,36 @@ final class PerpKitTests: XCTestCase {
         none.forwards.removeAll()
         XCTAssertEqual(none.arguments(name: "Fresh", from: fresh), ["set", "Fresh", "--clear-forwards"])
     }
+
+    /// As `perpctl doctor --json` prints it on a Mac without QEMU or Samba.
+    func testReadsDoctorReports() throws {
+        let json = """
+        [
+          {"id": "mac", "title": "Mac", "status": "ok", "detail": "Apple M4, 10 cores, 16 GiB"},
+          {"id": "qemu", "title": "QEMU", "status": "missing", "detail": "not found", "fix": "brew install qemu swtpm"},
+          {"id": "swtpm", "title": "TPM (swtpm)", "status": "missing", "detail": "not found", "fix": "brew install swtpm"},
+          {"id": "samba", "title": "Shared folders (Samba)", "status": "warning", "detail": "not found", "fix": "brew install samba"},
+          {"id": "guest-tools", "title": "Guest tools", "status": "warning", "detail": "not found", "fix": "pass --guest-tools to perpctl create, or set PERP_GUEST_TOOLS"}
+        ]
+        """
+        let checks = try PerpJSON.decoder().decode([DoctorCheck].self, from: Data(json.utf8))
+        let report = SetupReport(checks)
+        XCTAssertFalse(report.isReady)
+        XCTAssertEqual(report.missing.map(\.id), ["qemu", "swtpm"])
+        XCTAssertEqual(report.summary, "QEMU and TPM (swtpm) are missing. VMs can\u{2019}t start until they are installed.")
+        XCTAssertEqual(report.brewCommand, "brew install qemu swtpm samba")
+        XCTAssertEqual(checks[1].command, "brew install qemu swtpm")
+        XCTAssertNil(checks[4].command)
+        XCTAssertNil(checks[0].fix)
+
+        // The app carries the guest tools, so that note goes away.
+        let bundled = SetupReport(checks, bundledGuestTools: true)
+        XCTAssertTrue(bundled.checks.first { $0.id == "guest-tools" }!.isOK)
+        XCTAssertEqual(bundled.warnings.map(\.id), ["samba"])
+
+        let ready = SetupReport(checks.filter { !$0.isMissing })
+        XCTAssertTrue(ready.isReady)
+        XCTAssertNil(ready.summary)
+        XCTAssertEqual(ready.brewCommand, "brew install samba")
+    }
 }

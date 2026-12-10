@@ -165,6 +165,79 @@ public struct HostSummary: Codable, Hashable, Sendable {
     public let samba: Bool?
 }
 
+/// One item of `perpctl doctor --json`: something Perpendiculars needs.
+public struct DoctorCheck: Codable, Identifiable, Hashable, Sendable {
+    /// e.g. "qemu", "swtpm", "samba", "guest-tools".
+    public let id: String
+    public let title: String
+    /// "ok", "warning" (works, with something missing) or "missing" (VMs
+    /// can't start until it is fixed).
+    public let status: String
+    public let detail: String
+    /// What to do about it, often a command for Terminal.
+    public let fix: String?
+
+    public init(id: String, title: String, status: String, detail: String, fix: String? = nil) {
+        self.id = id
+        self.title = title
+        self.status = status
+        self.detail = detail
+        self.fix = fix
+    }
+
+    public var isOK: Bool { status == "ok" }
+    public var isMissing: Bool { status == "missing" }
+    public var isWarning: Bool { status == "warning" }
+
+    /// The fix when it is a command to paste into Terminal.
+    public var command: String? {
+        guard let fix else { return nil }
+        let commands = ["brew ", "xattr ", "sudo "]
+        return commands.contains(where: fix.hasPrefix) ? fix : nil
+    }
+}
+
+/// What `perpctl doctor` found, as the app shows it.
+public struct SetupReport: Hashable, Sendable {
+    public let checks: [DoctorCheck]
+
+    /// `bundledGuestTools`: the app carries the guest tools itself, so a
+    /// perpctl that can't see them is no reason to worry.
+    public init(_ checks: [DoctorCheck], bundledGuestTools: Bool = false) {
+        self.checks = checks.map { c in
+            guard bundledGuestTools, c.id == "guest-tools", !c.isOK else { return c }
+            return DoctorCheck(id: c.id, title: c.title, status: "ok", detail: "inside the app; new VMs get them")
+        }
+    }
+
+    /// Things that stop VMs from starting.
+    public var missing: [DoctorCheck] { checks.filter(\.isMissing) }
+    public var warnings: [DoctorCheck] { checks.filter(\.isWarning) }
+    public var isReady: Bool { missing.isEmpty }
+
+    /// One line for a banner, or nil when there is nothing to fix.
+    public var summary: String? {
+        switch missing.count {
+        case 0: return nil
+        case 1: return "\(missing[0].title) is missing. VMs can\u{2019}t start until it is installed."
+        default:
+            let names = missing.map(\.title)
+            return "\(names.dropLast().joined(separator: ", ")) and \(names.last!) are missing. VMs can\u{2019}t start until they are installed."
+        }
+    }
+
+    /// All the Homebrew installs in one command, e.g. "brew install qemu swtpm samba".
+    public var brewCommand: String? {
+        let packages = checks.filter { !$0.isOK }.compactMap(\.fix).flatMap { fix -> [String] in
+            guard fix.hasPrefix("brew install ") else { return [] }
+            return fix.dropFirst("brew install ".count).split(separator: " ").map(String.init)
+        }
+        var seen = Set<String>()
+        let unique = packages.filter { seen.insert($0).inserted }
+        return unique.isEmpty ? nil : "brew install " + unique.joined(separator: " ")
+    }
+}
+
 /// The settings a stopped VM can change, turned into `perpctl set`.
 public struct VMSettings: Equatable, Sendable {
     public static let gib: UInt64 = 1024 * 1024 * 1024

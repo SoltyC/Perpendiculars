@@ -111,6 +111,12 @@ public final class Perpctl: @unchecked Sendable {
         return try PerpJSON.decoder().decode(HostSummary.self, from: Data(json.utf8))
     }
 
+    /// What this Mac has and lacks (`perpctl doctor --json`).
+    public func doctor() async throws -> [DoctorCheck] {
+        let json = try await run(["doctor", "--json"])
+        return try PerpJSON.decoder().decode([DoctorCheck].self, from: Data(json.utf8))
+    }
+
     public func create(_ request: CreateRequest) async throws -> String {
         try await run(request.arguments(), input: request.standardInput)
     }

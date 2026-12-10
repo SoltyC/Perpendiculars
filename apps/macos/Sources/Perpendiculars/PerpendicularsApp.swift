@@ -14,6 +14,9 @@ struct PerpendicularsApp: App {
                 .frame(minWidth: 760, minHeight: 480)
         }
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check Setup…") { library.showingSetup = true }
+            }
             CommandGroup(replacing: .newItem) {
                 Button("New Windows VM…") { library.showingNewVM = true }
                     .keyboardShortcut("n")

@@ -850,6 +850,20 @@ owner's M4 test report doc either): ask the owner.
 
 ## Where CI stands at handoff
 
+- 7313d27 (the fifth session's sandbox work, ADR 0006 step 2, perpctl
+  type/keys/windows/focus): run 48874842699 all green. The bundled-tools
+  job (re-run: its first attempt never got a macOS runner) booted the
+  firmware, Secure Boot, display, suspend and SMB tests with QEMU,
+  swtpm, `smbd` and `samba-dcerpcd` each in their Seatbelt profiles, and
+  the macOS build job ran all four probe tests. One earlier run
+  (48869562714, same Samba code) got an empty share list once: the
+  `rpcd_*` workers exited at start and port 135 could not be bound, and
+  the job was cancelled before the sandbox's refusals were printed. If it
+  comes back, read "What the sandbox refused" for `rpcd_`/`samba-dcerpcd`
+  lines before blaming the old dcerpcd flake. (The workers' "Unable to
+  open new log file …/samba-prefix/var/log.rpcd_*" lines are harmless:
+  that default is opened before the configuration is read.)
+
 - 218b131 (the fourth session's last): run 48674031663 all green,
   including the macOS app build, so the quit handler's, install progress'
   and update button's Swift compiles. Firmware bisect run 48652040198

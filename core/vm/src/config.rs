@@ -294,6 +294,12 @@ pub struct NetworkConfig {
     pub mode: NetworkMode,
     #[serde(default)]
     pub port_forwards: Vec<PortForward>,
+    /// Windows may connect to services on the Mac that listen only on its
+    /// own localhost (through 10.0.2.2). Off: such services are meant for
+    /// the Mac alone (docs/decisions/0005-protecting-the-mac.md). Shared
+    /// folders and forwarded ports work either way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reach_mac: bool,
 }
 
 impl Default for NetworkConfig {
@@ -301,6 +307,7 @@ impl Default for NetworkConfig {
         Self {
             mode: NetworkMode::UserNat,
             port_forwards: Vec::new(),
+            reach_mac: false,
         }
     }
 }

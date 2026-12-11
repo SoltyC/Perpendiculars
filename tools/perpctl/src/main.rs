@@ -384,6 +384,11 @@ struct SetArgs {
     /// Remove all port forwards (applied before --forward).
     #[arg(long)]
     clear_forwards: bool,
+    /// Whether Windows may connect to services on this Mac that listen
+    /// only on its localhost, through 10.0.2.2: on or off (the default).
+    /// Shared folders and forwarded ports work either way.
+    #[arg(long, value_name = "on|off", value_parser = on_off)]
+    reach_mac: Option<bool>,
     /// Share a Mac folder with Windows (repeatable).
     #[arg(long = "share")]
     shares: Vec<PathBuf>,
@@ -1503,6 +1508,9 @@ fn status_one(name: &str) -> Result<()> {
             f.protocol, f.host_port, f.guest_port
         );
     }
+    if cfg.network.reach_mac {
+        println!("  network       Windows can reach services on this Mac's localhost");
+    }
     let mapped = st
         .as_ref()
         .and_then(|s| s.guest.as_ref())
@@ -1637,6 +1645,8 @@ struct VmSummary {
     /// cores (the Mac is on battery).
     power_saving: bool,
     port_forwards: Vec<PortForward>,
+    /// Windows may reach services on the Mac's localhost.
+    reach_mac: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -1715,6 +1725,7 @@ fn summary(bundle: &VmBundle) -> VmSummary {
         display_adapter: cfg.display.adapter.as_str().into(),
         power: cfg.power.to_string(),
         port_forwards: cfg.network.port_forwards.clone(),
+        reach_mac: cfg.network.reach_mac,
         shared_folders: cfg.sharing.folders.clone(),
         snapshots: bundle
             .snapshots()
@@ -1930,6 +1941,9 @@ fn set(a: SetArgs) -> Result<()> {
         if a.clear_forwards {
             cfg.network.port_forwards.clear();
         }
+        if let Some(on) = a.reach_mac {
+            cfg.network.reach_mac = on;
+        }
         if a.fixed_display {
             cfg.display.adapter = DisplayAdapter::Ramfb;
         }
@@ -2036,6 +2050,15 @@ fn set(a: SetArgs) -> Result<()> {
         println!("The display has a fixed size again.");
     }
     Ok(())
+}
+
+/// "on" or "off", for switches that can be turned either way.
+fn on_off(text: &str) -> std::result::Result<bool, String> {
+    match text.to_ascii_lowercase().as_str() {
+        "on" | "yes" | "true" => Ok(true),
+        "off" | "no" | "false" => Ok(false),
+        _ => Err(format!("\"{text}\": say on or off")),
+    }
 }
 
 fn parse_forward(text: &str) -> Result<PortForward> {
@@ -2638,6 +2661,27 @@ mod tests {
         assert!(parse(&["Windows 11", "--app", "Notepad"]).is_ok());
         assert!(parse(&["Windows 11"]).is_err(), "nothing to open");
         assert!(parse(&["Windows 11", "a.docx", "--app", "Notepad"]).is_err());
+    }
+
+    #[test]
+    fn reach_mac_is_on_or_off() {
+        use clap::Parser;
+        let reach = |value: &str| match Cli::try_parse_from([
+            "perpctl",
+            "set",
+            "Windows 11",
+            "--reach-mac",
+            value,
+        ]) {
+            Ok(Cli {
+                command: Cmd::Set(a),
+            }) => Ok(a.reach_mac),
+            Ok(_) => panic!("not set"),
+            Err(e) => Err(e.to_string()),
+        };
+        assert_eq!(reach("on"), Ok(Some(true)));
+        assert_eq!(reach("Off"), Ok(Some(false)));
+        assert!(reach("maybe").is_err());
     }
 
     #[test]

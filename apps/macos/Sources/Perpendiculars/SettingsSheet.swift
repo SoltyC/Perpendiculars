@@ -151,6 +151,13 @@ struct SettingsSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 Section {
+                    Toggle("Windows can reach services on this Mac", isOn: $settings.reachMac)
+                } footer: {
+                    Text("Programs on this Mac that only accept connections from the Mac itself, such as a development web server or a database, become reachable from Windows at 10.0.2.2. Leave this off unless Windows needs one of them. Shared folders and port forwarding work either way.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Section {
                     ForEach($settings.sharedFolders) { $folder in
                         HStack {
                             Image(systemName: "folder")

@@ -1,0 +1,76 @@
+From: Perpendiculars <noreply@perpendiculars.invalid>
+Subject: [PATCH] net/slirp: add host-loopback=on|off to -netdev user
+
+The user-mode network forwards guest connections to the host's address
+(10.0.2.2) and the network's other unused addresses to the host's
+loopback interface. Services that listen only on 127.0.0.1 because they
+are meant for the host alone (development servers, databases without a
+password, local admin pages) are then reachable from any guest.
+
+libslirp can turn that off (SlirpConfig.disable_host_loopback, since
+libslirp 4.1), but -netdev user had no option for it. host-loopback=off
+sets it; the default (on) keeps today's behaviour.
+
+Perpendiculars passes host-loopback=off unless the user allows Windows
+to reach the Mac's own services (docs/decisions/0005-protecting-the-mac.md).
+Not sent upstream yet.
+---
+diff --git a/net/slirp.c b/net/slirp.c
+index 9e9941f..8acb949 100644
+--- a/net/slirp.c
++++ b/net/slirp.c
+@@ -431,6 +431,7 @@ static SaveVMHandlers savevm_slirp_state = {
+ 
+ static int net_slirp_init(NetClientState *peer, const char *model,
+                           const char *name, int restricted,
++                          bool host_loopback,
+                           bool ipv4, const char *vnetwork, const char *vhost,
+                           bool ipv6, const char *vprefix6, int vprefix6_len,
+                           const char *vhost6,
+@@ -646,6 +647,14 @@ static int net_slirp_init(NetClientState *peer, const char *model,
+          SLIRP_CHECK_VERSION(4, 9, 0) ? 6 :
+          SLIRP_CHECK_VERSION(4, 7, 0) ? 4 : 1;
+     cfg.restricted = restricted;
++    if (!host_loopback) {
++        /* SlirpConfig gained disable_host_loopback in version 2. */
++        if (cfg.version < 2) {
++            error_setg(errp, "host-loopback=off needs libslirp 4.1 or later");
++            goto error;
++        }
++        cfg.disable_host_loopback = true;
++    }
+     cfg.in_enabled = ipv4;
+     cfg.vnetwork = net;
+     cfg.vnetmask = mask;
+@@ -1305,6 +1314,7 @@ int net_init_slirp(const Netdev *netdev, const char *name,
+     net_init_slirp_configs_guest(user->guestfwd);
+ 
+     ret = net_slirp_init(peer, "user", name, user->q_restrict,
++                         !user->has_host_loopback || user->host_loopback,
+                          ipv4, vnet, user->host,
+                          ipv6, user->ipv6_prefix, user->ipv6_prefixlen,
+                          user->ipv6_host, user->hostname, user->tftp,
+diff --git a/qapi/net.json b/qapi/net.json
+index 1a63828..6501c60 100644
+--- a/qapi/net.json
++++ b/qapi/net.json
+@@ -309,6 +309,11 @@
+ #
+ # @restrict: isolate the guest from the host
+ #
++# @host-loopback: whether connections from the guest to the host's
++#     address (10.0.2.2 by default) and the network's other unused
++#     addresses reach the host's loopback interface, where services
++#     meant only for the host listen; default true (since 11.1)
++#
+ # @ipv4: whether to support IPv4, default true for enabled (since 2.6)
+ #
+ # @ipv6: whether to support IPv6, default true for enabled (since 2.6)
+@@ -366,6 +371,7 @@
+   'data': {
+     '*hostname':  'str',
+     '*restrict':  'bool',
++    '*host-loopback': 'bool',
+     '*ipv4':      'bool',
+     '*ipv6':      'bool',
+     '*ip':        'str',

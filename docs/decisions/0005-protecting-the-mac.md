@@ -1,6 +1,6 @@
 # ADR 0005: Protecting the Mac from the VM
 
-- Status: Proposed
+- Status: Accepted (2026-12-11, by the owner)
 - Date: 2026-12-11
 
 ## Context
@@ -176,7 +176,14 @@ planned.
 ## Order of work
 
 1. QEMU patch for host loopback, on by default; the per-VM setting. Small,
-   and closes a real hole today.
+   and closes a real hole today. **Done** (fifth session, after the owner accepted it):
+   `tools/bundle/patches/qemu/0002-slirp-host-loopback.patch`,
+   `NetworkConfig::reach_mac` (`perpctl set --reach-mac on|off`, the app's
+   "Windows can reach services on this Mac"), and
+   `engine/qemu/tests/host_loopback.rs`, which writes raw frames into
+   QEMU's network and shows the hole with any QEMU and its closing with
+   ours (macOS CI job). DNS through 10.0.2.3 and shared folders
+   (`guestfwd`) are unaffected; UDP is blocked like TCP.
 2. `perp-sandbox` and the `swtpm` profile (the simplest), with the CI probe
    harness.
 3. The QEMU profile (the largest risk), then `smbd`, then the engine.

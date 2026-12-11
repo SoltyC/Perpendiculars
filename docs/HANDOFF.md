@@ -672,6 +672,31 @@ owner's M4 test report doc either): ask the owner.
 5. Also fixed: the guest test `installs_new_tools_and_restarts` raced
    (the restart is counted just after the answer goes out); it now waits
    for it.
+6. **ADRs 0005 and 0006 accepted by the owner** ("Those sound good, i
+   approve"). ADR 0005 step 1, Windows kept off the Mac's localhost:
+   - Patch `tools/bundle/patches/qemu/0002-slirp-host-loopback.patch`
+     adds `host-loopback=on|off` to `-netdev user` (libslirp's
+     `disable_host_loopback`; refused with libslirp older than 4.1).
+     Written against a sparse 11.1.3 checkout and checked to apply; it is
+     only compiled in CI (macOS bundled-tools job), which also checks
+     `qemu --version` names `slirp-host-loopback`.
+   - Engine: `Platform::block_host_loopback` from `qemu --version`;
+     `-netdev user,...,host-loopback=off` unless `network.reach_mac`.
+     With a QEMU that can't (Homebrew's), `qemu.log` says so and
+     `perpctl doctor` warns ("Mac's own services").
+   - `perpctl set NAME --reach-mac on|off`; `reach_mac` in `list --json`;
+     the app's Settings toggle "Windows can reach services on this Mac"
+     (off).
+   - Test `engine/qemu/tests/host_loopback.rs`: QEMU with no machine, its
+     user network on a hub with a `dgram` netdev; the test writes ARP and
+     TCP SYN frames by hand. Any QEMU: a SYN to 10.0.2.2 reaches a
+     listener on 127.0.0.1 (the hole, shown on Ubuntu's 8.2 here and in
+     the Linux job). Ours with `host-loopback=off`: 10.0.2.2 and 10.0.2.77
+     get no connection, a `guestfwd` address (shared folders) still
+     answers. Runs in the macOS job; skipped there would fail the job.
+   - DNS (10.0.2.3) is not affected, even when the Mac's resolver is on
+     127.0.0.1: libslirp translates the DNS address before the loopback
+     check. CHECKLIST row "Windows can't reach the Mac's own services".
 
 ## Where CI stands at handoff
 
@@ -710,12 +735,10 @@ owner's M4 test report doc either): ask the owner.
 
 ## Next steps, in order
 
-0. Plans written in the fifth session, both "Proposed" for the owner to
-   accept: [ADR 0005](decisions/0005-protecting-the-mac.md) (protecting the
-   Mac: sandboxes, network, shared folders; its first step, a QEMU patch
-   so Windows can't reach the Mac's 127.0.0.1 through 10.0.2.2, is small
-   and closes a real hole) and [ADR 0006](decisions/0006-agent-control-over-mcp.md)
-   (an MCP server for AI agents). Each ends with an order of work.
+0. Carry on with [ADR 0005](decisions/0005-protecting-the-mac.md)
+   (accepted; step 1 done, fifth session item 6) from step 2, `perp-sandbox`
+   and the swtpm profile, and [ADR 0006](decisions/0006-agent-control-over-mcp.md)
+   (accepted) from step 1, `perp-mcp`. See their "Order of work".
    Ask the owner for the round 2 bisect output and the balloon footprint
    measurement (fifth session, item 2) when they next test.
 1. The firmware hang under HVF (see "Start here"): get the owner's round 2

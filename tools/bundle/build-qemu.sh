@@ -62,8 +62,9 @@ for p in "$here"/patches/qemu/*.patch; do
 done
 
 # `qemu-system-aarch64 --version` names the patches, without number and
-# extension ("QEMU emulator version 11.1.3 (perpendiculars: coreaudio-input)"):
-# the engine gives Windows a microphone on the Mac only with that one.
+# extension ("QEMU emulator version 11.1.3 (perpendiculars: coreaudio-input
+# slirp-host-loopback)"): the engine gives Windows a microphone on the Mac,
+# and keeps it off the Mac's localhost, only when they are named.
 features=()
 for p in ${patches[@]+"${patches[@]}"}; do
     f="${p%.patch}"

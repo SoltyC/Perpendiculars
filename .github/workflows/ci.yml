@@ -170,6 +170,8 @@ jobs:
       - run: cat build/qemu-prefix/PERP-BUILD.txt
       # The engine gives Windows a microphone only when QEMU says it records.
       - run: "build/qemu-prefix/bin/qemu-system-aarch64 --version | grep -E 'perpendiculars: .*coreaudio-input'"
+      # The engine keeps Windows off the Mac's localhost only when QEMU can.
+      - run: "build/qemu-prefix/bin/qemu-system-aarch64 --version | grep -E 'perpendiculars: .*slirp-host-loopback'"
       - uses: actions/cache@v4
         id: samba-cache
         with:
@@ -295,11 +297,13 @@ jobs:
           cargo test -p perp-qemu --test display 2>&1 | tee -a t.log
           cargo test -p perp-qemu --test suspend 2>&1 | tee -a t.log
           cargo test -p perp-qemu --lib smb -- --nocapture 2>&1 | tee -a t.log
+          cargo test -p perp-qemu --test host_loopback -- --nocapture 2>&1 | tee -a t.log
           grep -q "refuses_unsigned_bootloaders_with_microsofts_keys ... ok" t.log
           grep -q "boots_uefi_with_tpm_and_obeys_qmp ... ok" t.log
           grep -q "shows_the_screen_and_takes_keys ... ok" t.log
           grep -q "saves_the_vm_and_carries_on_from_the_file ... ok" t.log
           grep -q "serves_a_folder_like_windows_expects ... ok" t.log
+          grep -q "host_loopback_off_keeps_the_guest_off_the_hosts_localhost ... ok" t.log
           grep -q "RPC server: .*/build/qemu-test/bin/samba-dcerpcd" t.log
           if grep -q -e "skipping" -e "not checking the share list" t.log; then exit 1; fi
       - name: Crash reports from the test step

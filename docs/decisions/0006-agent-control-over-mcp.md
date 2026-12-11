@@ -1,6 +1,6 @@
 # ADR 0006: AI agents control the VM over MCP
 
-- Status: Proposed
+- Status: Accepted (2026-12-11, by the owner)
 - Date: 2026-12-11
 
 ## Context

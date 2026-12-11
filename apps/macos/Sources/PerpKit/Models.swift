@@ -39,6 +39,9 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
     /// versions); see `DisplayChoice`.
     public let display: String?
     public let portForwards: [PortForward]?
+    /// Windows may reach services on the Mac's localhost (missing from
+    /// older perpctl versions, which had no say: they could).
+    public let reachMac: Bool?
     /// Mac folders Windows sees as drives.
     public let sharedFolders: [SharedFolderSetting]?
     /// While running: the engine's socket, for keyboard and mouse input.
@@ -426,6 +429,9 @@ public struct VMSettings: Equatable, Sendable {
     public var diskGiB: Int
     public var display: DisplayChoice
     public var forwards: [PortForward]
+    /// Windows may connect to services that listen only on this Mac's
+    /// localhost.
+    public var reachMac: Bool
     public var sharedFolders: [SharedFolderSetting]
     /// The virtio disk, which lets the VM be suspended.
     public var fastDisk: Bool
@@ -439,6 +445,7 @@ public struct VMSettings: Equatable, Sendable {
         diskGiB = Int(vm.diskBytes / VMSettings.gib)
         display = vm.displayChoice
         forwards = vm.portForwards ?? []
+        reachMac = vm.reachMac ?? false
         sharedFolders = vm.sharedFolders ?? []
         fastDisk = vm.wantsFastDisk
         resizableDisplay = vm.resizableDisplay
@@ -457,6 +464,7 @@ public struct VMSettings: Equatable, Sendable {
             args.append("--clear-forwards")
             for f in forwards where f.isValid { args += ["--forward", f.argument] }
         }
+        if reachMac != original.reachMac { args += ["--reach-mac", reachMac ? "on" : "off"] }
         if sharedFolders != original.sharedFolders {
             args.append("--clear-shares")
             for f in sharedFolders {

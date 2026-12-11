@@ -183,6 +183,7 @@ From the `perpendiculars-preview` CI download (`Perpendiculars.zip`), after
 | Sound plays (HD Audio inbox driver) | play a video / test sound | |
 | Microphone (HD Audio input), with the app or preview download (their QEMU records; `perpctl doctor` says "Microphone: Windows records…"; Homebrew's QEMU only plays and `qemu.log` says "no microphone"): macOS asks for the microphone the first time Windows records, the level meter moves when you speak, and the Mac's orange dot shows only while recording. A VM suspended by an older build gets its microphone after the next Windows restart | Sound settings → Input → Test your microphone; Voice Recorder | |
 | Network after installing NetKVM from the virtio-win disc | Device Manager → update driver | |
+| Windows can't reach the Mac's own services, with the app or preview download (`perpctl doctor` says "Windows can't reach services that listen only on this Mac's localhost"): on the Mac run `python3 -m http.server --bind 127.0.0.1 8000`; in Windows, Edge at `http://10.0.2.2:8000` fails to connect, while the internet and shared folders work. Then `perpctl set NAME --reach-mac on` (VM stopped; or Settings → "Windows can reach services on this Mac"), start it, and the page lists the folder | Edge; `perpctl set` | |
 | Device Manager: devices with no driver | list each one | |
 | x64 app runs under Prism | install e.g. 7-Zip x64 or Notepad++ x64 | |
 | Windows Update works | Settings → Windows Update | |

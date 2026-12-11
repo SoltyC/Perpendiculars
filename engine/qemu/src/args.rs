@@ -182,8 +182,13 @@ pub fn build(spec: &LaunchSpec<'_>) -> Vec<String> {
     }
 
     // Network: NAT inside QEMU; forwarded ports listen on localhost only.
+    // Windows reaches the Mac's own localhost (through 10.0.2.2) only when
+    // the VM allows it and this QEMU can say no (see Platform).
     if cfg.network.mode == NetworkMode::UserNat {
         let mut netdev = "user,id=net0".to_string();
+        if !cfg.network.reach_mac && spec.platform.block_host_loopback {
+            netdev.push_str(",host-loopback=off");
+        }
         for f in &cfg.network.port_forwards {
             let proto = match f.protocol {
                 Protocol::Tcp => "tcp",
@@ -296,6 +301,7 @@ mod tests {
             window_display: "cocoa",
             audio_driver: "coreaudio",
             audio_input: true,
+            block_host_loopback: false,
         }
     }
 
@@ -308,8 +314,16 @@ mod tests {
         media: Vec<(MediaKind, PathBuf)>,
         guestfwd: Vec<String>,
     ) -> Vec<String> {
+        build_on(&platform(), cfg, media, guestfwd)
+    }
+
+    fn build_on(
+        platform: &Platform,
+        cfg: &VmConfig,
+        media: Vec<(MediaKind, PathBuf)>,
+        guestfwd: Vec<String>,
+    ) -> Vec<String> {
         let runtime = RuntimePaths::under("/tmp/perp/abc".into());
-        let platform = platform();
         build(&LaunchSpec {
             config: cfg,
             disk: "/VMs/Windows 11.perpvm/disk.img".into(),
@@ -318,7 +332,7 @@ mod tests {
             media,
             runtime: &runtime,
             serial_log: "/VMs/Windows 11.perpvm/logs/serial.log".into(),
-            platform: &platform,
+            platform,
             guestfwd,
             incoming: false,
             qemu_version: Some((11, 1)),
@@ -494,6 +508,27 @@ mod tests {
             values(&args, "-netdev"),
             ["user,id=net0,guestfwd=tcp:10.0.2.4:445-cmd:/run/perp/abc/smb/smbd.sh"]
         );
+    }
+
+    #[test]
+    fn windows_stays_off_the_macs_localhost_unless_allowed() {
+        let mut cfg = config();
+        let ours = Platform {
+            block_host_loopback: true,
+            ..platform()
+        };
+        let netdev = |p: &Platform, cfg: &VmConfig| {
+            let args = build_on(p, cfg, vec![], vec![]);
+            values(&args, "-netdev")
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(netdev(&ours, &cfg), ["user,id=net0,host-loopback=off"]);
+        // A QEMU without the option (Homebrew's) would refuse to start.
+        assert_eq!(netdev(&platform(), &cfg), ["user,id=net0"]);
+        cfg.network.reach_mac = true;
+        assert_eq!(netdev(&ours, &cfg), ["user,id=net0"]);
     }
 
     #[test]

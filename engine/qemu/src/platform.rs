@@ -65,10 +65,16 @@ pub struct Platform {
     /// `coreaudio-input` patch in `tools/bundle/patches/qemu`). See
     /// [`Platform::with_qemu`].
     pub audio_input: bool,
+    /// Whether QEMU's user-mode network can keep the guest off the host's
+    /// loopback interface (`host-loopback=off`, our `slirp-host-loopback`
+    /// patch). Without it, 10.0.2.2 in Windows is the Mac's 127.0.0.1.
+    pub block_host_loopback: bool,
 }
 
 /// Our QEMU patch that lets the CoreAudio driver record.
 pub const COREAUDIO_INPUT_PATCH: &str = "coreaudio-input";
+/// Our QEMU patch that adds `host-loopback=on|off` to `-netdev user`.
+pub const HOST_LOOPBACK_PATCH: &str = "slirp-host-loopback";
 
 impl Platform {
     /// Detects the host. `PERP_ACCEL=hvf|kvm|tcg` overrides the accelerator.
@@ -83,6 +89,7 @@ impl Platform {
                 window_display: "cocoa",
                 audio_driver: "coreaudio",
                 audio_input: false,
+                block_host_loopback: false,
             }
         } else {
             Self {
@@ -90,6 +97,7 @@ impl Platform {
                 window_display: "gtk",
                 audio_driver: "none",
                 audio_input: false,
+                block_host_loopback: false,
             }
         }
     }
@@ -97,8 +105,9 @@ impl Platform {
 
 impl Platform {
     /// The platform with what this QEMU can do (from `qemu --version`):
-    /// on the Mac, a microphone with our build of QEMU.
-    /// `PERP_AUDIO_INPUT=0|1` overrides.
+    /// on the Mac, a microphone with our build of QEMU; anywhere, keeping
+    /// Windows off the host's localhost with our build.
+    /// `PERP_AUDIO_INPUT=0|1` overrides the microphone.
     pub fn with_qemu(&self, version_text: &str) -> Self {
         let records = match std::env::var("PERP_AUDIO_INPUT").ok().as_deref() {
             Some("1") => true,
@@ -111,6 +120,8 @@ impl Platform {
         };
         Self {
             audio_input: records,
+            block_host_loopback: self.block_host_loopback
+                || crate::tools::has_patch(version_text, HOST_LOOPBACK_PATCH),
             ..self.clone()
         }
     }
@@ -142,6 +153,7 @@ mod tests {
             window_display: "cocoa",
             audio_driver: "coreaudio",
             audio_input: false,
+            block_host_loopback: false,
         };
         let ours = "QEMU emulator version 11.1.3 (perpendiculars: coreaudio-input)";
         let brew = "QEMU emulator version 11.1.3";
@@ -158,5 +170,29 @@ mod tests {
         };
         assert!(!none.with_qemu(ours).audio_input);
         assert_eq!(mac.with_qemu(ours).audio_driver, "coreaudio");
+    }
+
+    #[test]
+    fn keeps_windows_off_localhost_with_our_qemu() {
+        let linux = Platform {
+            accelerator: Accelerator::Tcg,
+            window_display: "gtk",
+            audio_driver: "none",
+            audio_input: false,
+            block_host_loopback: false,
+        };
+        let ours =
+            "QEMU emulator version 11.1.3 (perpendiculars: coreaudio-input slirp-host-loopback)";
+        assert!(linux.with_qemu(ours).block_host_loopback);
+        assert!(
+            !linux
+                .with_qemu("QEMU emulator version 11.1.3 (perpendiculars: coreaudio-input)")
+                .block_host_loopback
+        );
+        assert!(
+            !linux
+                .with_qemu("QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)")
+                .block_host_loopback
+        );
     }
 }

@@ -53,6 +53,7 @@ final class PerpKitTests: XCTestCase {
         "guest": null,
         "display": "headless",
         "port_forwards": [{"protocol": "tcp", "host_port": 13389, "guest_port": 3389}],
+        "reach_mac": true,
         "snapshots": [
           {"id": "3f9c2a1b", "name": "Clean install", "created": 1796866020, "install_pending": false}
         ]
@@ -209,6 +210,13 @@ final class PerpKitTests: XCTestCase {
         battery.power = .battery
         XCTAssertEqual(battery.arguments(name: "Windows 11", from: win), ["set", "Windows 11", "--power", "battery"])
 
+        // Reaching the Mac's localhost: off unless perpctl says on.
+        XCTAssertFalse(win.reachMac)
+        var reach = win
+        reach.reachMac = true
+        XCTAssertEqual(reach.arguments(name: "Windows 11", from: win), ["set", "Windows 11", "--reach-mac", "on"])
+        XCTAssertEqual(win.arguments(name: "Windows 11", from: reach), ["set", "Windows 11", "--reach-mac", "off"])
+
         // Shared folders are replaced as a whole.
         var shared = win
         shared.sharedFolders[0].readOnly = true
@@ -226,6 +234,7 @@ final class PerpKitTests: XCTestCase {
         // Removing the last forward clears them.
         let fresh = VMSettings(vms[1])
         XCTAssertEqual(fresh.display, .headless)
+        XCTAssertTrue(fresh.reachMac)
         var qemu = fresh
         qemu.display = .qemuWindow
         XCTAssertEqual(qemu.arguments(name: "Fresh", from: fresh), ["set", "Fresh", "--qemu-window"])

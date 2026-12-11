@@ -187,21 +187,39 @@ pub fn run(guest_tools_found: bool) -> Vec<Check> {
                      their own firmware (or build it: tools/firmware/build-edk2.sh)",
                 )
             });
+            let version = perp_qemu::tools::qemu_version_text(&tools.qemu).unwrap_or_default();
+            let platform = perp_qemu::Platform::detect().with_qemu(&version);
+            checks.push(if platform.block_host_loopback {
+                check(
+                    "host-loopback",
+                    "Mac's own services",
+                    Status::Ok,
+                    "Windows can't reach services that listen only on this Mac's localhost \
+                     (unless a VM allows it: perpctl set --reach-mac on)",
+                )
+            } else {
+                check(
+                    "host-loopback",
+                    "Mac's own services",
+                    Status::Warning,
+                    "this QEMU lets Windows reach services that listen only on this Mac's \
+                     localhost, through 10.0.2.2",
+                )
+                .fix(
+                    "use perpctl from Perpendiculars.app or the preview download, which bring \
+                     their own QEMU (or build it: tools/bundle/build-qemu.sh)",
+                )
+            });
             if cfg!(target_os = "macos") {
-                let version = perp_qemu::tools::qemu_version_text(&tools.qemu).unwrap_or_default();
-                checks.push(
-                    if perp_qemu::Platform::detect()
-                        .with_qemu(&version)
-                        .audio_input
-                    {
-                        check(
-                            "microphone",
-                            "Microphone",
-                            Status::Ok,
-                            "Windows records from the Mac's input (macOS asks first)",
-                        )
-                    } else {
-                        check(
+                checks.push(if platform.audio_input {
+                    check(
+                        "microphone",
+                        "Microphone",
+                        Status::Ok,
+                        "Windows records from the Mac's input (macOS asks first)",
+                    )
+                } else {
+                    check(
                         "microphone",
                         "Microphone",
                         Status::Warning,
@@ -211,8 +229,7 @@ pub fn run(guest_tools_found: bool) -> Vec<Check> {
                         "use perpctl from Perpendiculars.app or the preview download, which bring \
                          their own QEMU (or build it: tools/bundle/build-qemu.sh)",
                     )
-                    },
-                );
+                });
             }
             checks.push(match &tools.swtpm {
                 Some(p) => check("swtpm", "TPM (swtpm)", Status::Ok, p.display().to_string()),

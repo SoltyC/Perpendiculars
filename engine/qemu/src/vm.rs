@@ -161,6 +161,15 @@ impl QemuVm {
             tools.qemu.display(),
             shell_words(&qemu_args)
         );
+        if spec.config.network.mode == perp_vm::config::NetworkMode::UserNat
+            && !spec.config.network.reach_mac
+            && !spec.platform.block_host_loopback
+        {
+            let _ = writeln!(
+                log,
+                "Windows can reach services that listen only on this computer's localhost (through 10.0.2.2): this QEMU cannot turn that off (Perpendiculars' own QEMU build can)"
+            );
+        }
         if spec.config.audio.input && !spec.platform.audio_input {
             let _ = writeln!(
                 log,

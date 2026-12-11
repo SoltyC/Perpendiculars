@@ -18,12 +18,22 @@
 //! given, each gets `PROGRAM` (the program's real path, the only one it may
 //! run) and `PROGRAM_ROOT` (the folder holding its `bin`, whose libraries
 //! it may read).
+//!
+//! For what varies from run to run (a VM's disc images, the folders it
+//! shares), `--read PATH` and `--read-write PATH` add a rule for that path
+//! to the profile: the rule names a parameter (`READ_0`, `READ_WRITE_0`,
+//! ...), and the path is that parameter's value. `--feature NAME` turns on
+//! the parts of a profile that check `FEATURE_NAME` (which is "yes", or
+//! "no" when not asked for).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// The profiles, by name.
-pub const PROFILES: &[(&str, &str)] = &[("swtpm", include_str!("../profiles/swtpm.sb"))];
+pub const PROFILES: &[(&str, &str)] = &[
+    ("qemu", include_str!("../profiles/qemu.sb")),
+    ("swtpm", include_str!("../profiles/swtpm.sb")),
+];
 
 pub fn profile(name: &str) -> Option<&'static str> {
     PROFILES.iter().find(|(n, _)| *n == name).map(|(_, p)| *p)
@@ -35,6 +45,12 @@ pub struct Invocation {
     pub profile: String,
     /// `--param KEY=VALUE`, values as given.
     pub params: Vec<(String, PathBuf)>,
+    /// `--read PATH`: read access to these too.
+    pub reads: Vec<PathBuf>,
+    /// `--read-write PATH`.
+    pub read_writes: Vec<PathBuf>,
+    /// `--feature NAME`, as `FEATURE_NAME`.
+    pub features: Vec<String>,
     /// `--max-open-files N`.
     pub max_open_files: Option<u64>,
     pub program: PathBuf,
@@ -42,6 +58,7 @@ pub struct Invocation {
 }
 
 pub const USAGE: &str = "usage: perp-sandbox --profile NAME [--param KEY=PATH]... \
+                         [--read PATH]... [--read-write PATH]... [--feature NAME]... \
                          [--max-open-files N] -- PROGRAM [ARGS]...";
 
 /// Reads the command line (without the program's own name).
@@ -50,6 +67,9 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation
     let mut chosen = None;
     let mut params = Vec::new();
     let mut max_open_files = None;
+    let mut reads = Vec::new();
+    let mut read_writes = Vec::new();
+    let mut features = Vec::new();
     loop {
         let Some(arg) = args.next() else {
             return Err(USAGE.into());
@@ -78,6 +98,32 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation
                 }
                 params.push((key, path));
             }
+            "--read" | "--read-write" => {
+                let path = PathBuf::from(value(text)?);
+                if !path.is_absolute() {
+                    return Err(format!("{text} needs an absolute path"));
+                }
+                if text == "--read" {
+                    reads.push(path);
+                } else {
+                    read_writes.push(path);
+                }
+            }
+            "--feature" => {
+                let name = value("--feature")?;
+                let name = name.to_str().unwrap_or_default();
+                let valid = !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+                if !valid {
+                    return Err(format!("bad feature name \"{name}\""));
+                }
+                let key = format!("FEATURE_{}", name.to_ascii_uppercase().replace('-', "_"));
+                if !features.contains(&key) {
+                    features.push(key);
+                }
+            }
             "--max-open-files" => {
                 let n = value("--max-open-files")?;
                 let n = n
@@ -94,6 +140,9 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation
     Ok(Invocation {
         profile,
         params,
+        reads,
+        read_writes,
+        features,
         max_open_files,
         program,
         args: args.collect(),
@@ -117,7 +166,10 @@ fn split_param(p: &std::ffi::OsStr) -> Result<(String, PathBuf), String> {
     if !valid {
         return Err(format!("bad parameter name \"{key}\""));
     }
-    if key == "PROGRAM" || key == "PROGRAM_ROOT" {
+    let reserved = ["READ_", "READ_WRITE_", "FEATURE_"]
+        .iter()
+        .any(|p| key.starts_with(p));
+    if key == "PROGRAM" || key == "PROGRAM_ROOT" || reserved {
         return Err(format!("{key} is set by perp-sandbox"));
     }
     let path = PathBuf::from(std::ffi::OsStr::from_bytes(&bytes[eq + 1..]));
@@ -178,11 +230,32 @@ pub fn program_root(program: &Path) -> PathBuf {
     }
 }
 
+/// The profile as applied: the named one, then a rule for each `--read`
+/// and `--read-write` path, which names the path's parameter only.
+pub fn full_profile(inv: &Invocation) -> Result<String, String> {
+    let mut text = profile(&inv.profile).ok_or("unknown profile")?.to_string();
+    if !inv.reads.is_empty() || !inv.read_writes.is_empty() {
+        text.push_str("\n;; Added by perp-sandbox for this run.\n");
+    }
+    for i in 0..inv.reads.len() {
+        text.push_str(&format!(
+            "(allow file-read* (subpath (param \"READ_{i}\")))\n"
+        ));
+    }
+    for i in 0..inv.read_writes.len() {
+        text.push_str(&format!(
+            "(allow file-read* file-write* (subpath (param \"READ_WRITE_{i}\")))\n"
+        ));
+    }
+    Ok(text)
+}
+
 /// Everything the profile gets: the given parameters as real paths, plus
-/// `PROGRAM` and `PROGRAM_ROOT`. Each parameter the profile reads must be
-/// there, and no other.
+/// `PROGRAM`, `PROGRAM_ROOT`, the `--read` and `--read-write` paths, and
+/// the features. Each parameter the profile reads must be there, and no
+/// other.
 pub fn parameters(inv: &Invocation, program: &Path) -> Result<Vec<(String, String)>, String> {
-    let text = profile(&inv.profile).ok_or("unknown profile")?;
+    let text = full_profile(inv)?;
     let mut out = vec![
         ("PROGRAM".to_string(), path_text(program)?),
         (
@@ -190,11 +263,42 @@ pub fn parameters(inv: &Invocation, program: &Path) -> Result<Vec<(String, Strin
             path_text(&program_root(program))?,
         ),
     ];
-    for (key, path) in &inv.params {
-        let real = real_path(path).map_err(|e| format!("{key}: {}: {e}", path.display()))?;
-        out.push((key.clone(), path_text(&real)?));
+    let given = inv
+        .params
+        .iter()
+        .cloned()
+        .chain(
+            inv.reads
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (format!("READ_{i}"), p.clone())),
+        )
+        .chain(
+            inv.read_writes
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (format!("READ_WRITE_{i}"), p.clone())),
+        );
+    for (key, path) in given {
+        let real = real_path(&path).map_err(|e| format!("{key}: {}: {e}", path.display()))?;
+        out.push((key, path_text(&real)?));
     }
-    let used = params_used(text);
+    let used = params_used(&text);
+    for feature in &inv.features {
+        if !used.contains(feature) {
+            return Err(format!(
+                "the {} profile has no feature {}",
+                inv.profile,
+                feature["FEATURE_".len()..]
+                    .to_ascii_lowercase()
+                    .replace('_', "-")
+            ));
+        }
+    }
+    for key in used.iter().filter(|k| k.starts_with("FEATURE_")) {
+        let on = inv.features.contains(key);
+        out.push((key.clone(), if on { "yes" } else { "no" }.into()));
+    }
     if let Some(missing) = used.iter().find(|u| !out.iter().any(|(k, _)| k == *u)) {
         return Err(format!(
             "the {} profile needs --param {missing}=PATH",
@@ -341,6 +445,16 @@ mod tests {
             params_used(profile("swtpm").unwrap()),
             ["PROGRAM", "PROGRAM_ROOT", "TPM_DIR", "TPM_LINK"]
         );
+        assert_eq!(
+            params_used(profile("qemu").unwrap()),
+            [
+                "PROGRAM",
+                "PROGRAM_ROOT",
+                "RUN_DIR",
+                "FEATURE_REACH_MAC",
+                "FEATURE_AUDIO"
+            ]
+        );
     }
 
     #[test]
@@ -366,6 +480,9 @@ mod tests {
         let inv = |params: Vec<(String, PathBuf)>| Invocation {
             profile: "swtpm".into(),
             params,
+            reads: vec![],
+            read_writes: vec![],
+            features: vec![],
             max_open_files: None,
             program: "/x/bin/swtpm".into(),
             args: vec![],
@@ -404,6 +521,85 @@ mod tests {
                 .unwrap_err()
                 .contains("HOME_DIR")
         );
+    }
+
+    #[test]
+    fn adds_a_rule_for_each_path_and_turns_features_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(tmp.path()).unwrap();
+        let disk = tmp.path().join("disk.img");
+        std::fs::write(&disk, "").unwrap();
+        let fw = tmp.path().join("firmware.fd");
+        let iso = tmp.path().join("setup.iso");
+        let inv = parse_args(args(&[
+            "--profile",
+            "qemu",
+            "--param",
+            &format!("RUN_DIR={}", tmp.path().display()),
+            "--read",
+            fw.to_str().unwrap(),
+            "--read",
+            iso.to_str().unwrap(),
+            "--read-write",
+            disk.to_str().unwrap(),
+            "--feature",
+            "audio",
+            "--",
+            "/x/bin/qemu-system-aarch64",
+        ]))
+        .unwrap();
+        assert_eq!(inv.features, ["FEATURE_AUDIO"]);
+        let text = full_profile(&inv).unwrap();
+        assert!(text.starts_with(profile("qemu").unwrap()));
+        let added = &text[profile("qemu").unwrap().len()..];
+        assert_eq!(
+            added,
+            "\n;; Added by perp-sandbox for this run.\n\
+             (allow file-read* (subpath (param \"READ_0\")))\n\
+             (allow file-read* (subpath (param \"READ_1\")))\n\
+             (allow file-read* file-write* (subpath (param \"READ_WRITE_0\")))\n"
+        );
+        let got = parameters(&inv, Path::new("/x/bin/qemu-system-aarch64")).unwrap();
+        let get = |k: &str| got.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(
+            get("READ_0"),
+            Some(real.join("firmware.fd").to_str().unwrap())
+        );
+        assert_eq!(
+            get("READ_1"),
+            Some(real.join("setup.iso").to_str().unwrap())
+        );
+        assert_eq!(
+            get("READ_WRITE_0"),
+            Some(real.join("disk.img").to_str().unwrap())
+        );
+        assert_eq!(get("FEATURE_AUDIO"), Some("yes"));
+        assert_eq!(get("FEATURE_REACH_MAC"), Some("no"));
+        assert_eq!(get("RUN_DIR"), Some(real.to_str().unwrap()));
+
+        // Features a profile doesn't have, and reserved names, are refused.
+        let swtpm = parse_args(args(&[
+            "--profile",
+            "swtpm",
+            "--param",
+            "TPM_DIR=/t",
+            "--param",
+            "TPM_LINK=/t",
+            "--feature",
+            "audio",
+            "--",
+            "/x/bin/swtpm",
+        ]))
+        .unwrap();
+        assert!(
+            parameters(&swtpm, Path::new("/x/bin/swtpm"))
+                .unwrap_err()
+                .contains("no feature audio")
+        );
+        let bad = |a: &[&str]| parse_args(args(a)).unwrap_err();
+        assert!(bad(&["--profile", "qemu", "--param", "READ_0=/x", "--", "a"]).contains("set by"));
+        assert!(bad(&["--profile", "qemu", "--feature", "Audio", "--", "a"]).contains("bad"));
+        assert!(bad(&["--profile", "qemu", "--read", "rel", "--", "a"]).contains("absolute"));
     }
 
     #[test]

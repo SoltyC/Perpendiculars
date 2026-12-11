@@ -1,0 +1,95 @@
+;; Copyright 2026 The Perpendiculars Authors
+;; SPDX-License-Identifier: Apache-2.0
+;;
+;; QEMU, the VM: it runs Windows, so it is what an attack from inside
+;; Windows reaches first. It gets the VM's own files and sockets, the
+;; network Windows uses, USB devices it is given, and sound when the VM
+;; has it. Not the home folder, other VMs, the VM's settings, or the
+;; engine's control socket, and it starts no programs (shared folders
+;; reach Samba through the engine: QEMU's slirp-guestfwd-unix patch).
+;;
+;; Parameters: PROGRAM and PROGRAM_ROOT (from perp-sandbox), RUN_DIR (the
+;; VM's runtime folder), FEATURE_AUDIO and FEATURE_REACH_MAC. The engine
+;; adds the VM's disk, firmware variables, serial log and saved state with
+;; --read-write, and the firmware and disc images with --read.
+
+(version 1)
+(deny default)
+(import "system.sb")
+
+;; The program, its libraries and data (ROMs, keymaps), bundled beside it
+;; or from Homebrew.
+(allow process-exec (literal (param "PROGRAM")))
+(allow file-read* (subpath (param "PROGRAM_ROOT")))
+(allow file-read* (subpath "/opt/homebrew") (subpath "/usr/local"))
+(allow file-read-metadata)
+(allow file-read* (literal "/dev/urandom") (literal "/dev/random"))
+(allow file-read* file-write* (literal "/dev/null"))
+(allow sysctl-read)
+(allow signal (target self))
+;; The Mac's time zone, for Windows' clock (-rtc base=localtime).
+(allow file-read*
+  (literal "/private/etc/localtime")
+  (subpath "/private/var/db/timezone")
+  (subpath "/usr/share/zoneinfo"))
+
+;; Its sockets in the runtime folder: control (QMP), the guest tools'
+;; channel and the screen, which it serves; the TPM and shared folders,
+;; which it connects to. Not the engine's socket beside them.
+(define (run-file name) (string-append (param "RUN_DIR") "/" name))
+(allow file-read* file-write*
+  (literal (run-file "qmp.sock"))
+  (literal (run-file "agent.sock"))
+  (literal (run-file "display.sock")))
+(allow network-bind network-inbound
+  (literal (run-file "qmp.sock"))
+  (literal (run-file "agent.sock"))
+  (literal (run-file "display.sock")))
+(allow network-outbound
+  (literal (run-file "tpm.sock"))
+  (literal (run-file "smb/conn.sock")))
+;; Suspending and resuming go through a link here to the saved state.
+(allow file-read* (literal (run-file "saved-state")))
+
+;; Windows' network (user-mode NAT): QEMU makes Windows' connections, and
+;; forwarded ports listen on the Mac's localhost only.
+(allow network-outbound (remote ip))
+(allow network-bind network-inbound (local ip "localhost:*"))
+;; Not to services on the Mac's own localhost, unless the VM allows it,
+;; whatever QEMU's network does.
+(if (string=? (param "FEATURE_REACH_MAC") "no")
+  (deny network-outbound (remote ip "localhost:*")))
+;; The Mac's DNS settings, for Windows' DNS through 10.0.2.3.
+(allow file-read*
+  (literal "/private/var/run/resolv.conf")
+  (literal "/private/etc/resolv.conf")
+  (literal "/private/etc/hosts"))
+(allow network-outbound (literal "/private/var/run/mDNSResponder"))
+
+;; USB passthrough (libusb): finding devices, and opening the ones given.
+(allow iokit-get-properties)
+(allow iokit-open
+  (iokit-user-client-class "IOUSBHostDeviceUserClientV2")
+  (iokit-user-client-class "IOUSBHostInterfaceUserClientV2")
+  (iokit-user-client-class "IOUSBDeviceUserClientV2")
+  (iokit-user-client-class "IOUSBInterfaceUserClientV2"))
+
+;; Sound (Core Audio), and the microphone (asked for through TCC).
+(if (string=? (param "FEATURE_AUDIO") "yes")
+  (begin
+    (allow mach-lookup
+      (global-name "com.apple.audio.coreaudiod")
+      (global-name "com.apple.audio.audiohald")
+      (global-name "com.apple.audio.AudioComponentRegistrar")
+      (global-name "com.apple.tccd")
+      (global-name "com.apple.tccd.system"))
+    (allow iokit-open
+      (iokit-user-client-class "IOAudioControlUserClient")
+      (iokit-user-client-class "IOAudioEngineUserClient"))
+    (allow file-read*
+      (subpath "/Library/Audio")
+      (subpath "/System/Library/Components")
+      (subpath "/System/Library/Extensions"))
+    (allow user-preference-read)
+    (allow ipc-posix-shm-read* ipc-posix-shm-write-data
+      (ipc-posix-name-regex #"^AudioIO"))))

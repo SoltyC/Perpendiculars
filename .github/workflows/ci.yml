@@ -172,6 +172,8 @@ jobs:
       - run: "build/qemu-prefix/bin/qemu-system-aarch64 --version | grep -E 'perpendiculars: .*coreaudio-input'"
       # The engine keeps Windows off the Mac's localhost only when QEMU can.
       - run: "build/qemu-prefix/bin/qemu-system-aarch64 --version | grep -E 'perpendiculars: .*slirp-host-loopback'"
+      # QEMU starts no programs (Samba) only when it can connect instead.
+      - run: "build/qemu-prefix/bin/qemu-system-aarch64 --version | grep -E 'perpendiculars: .*slirp-guestfwd-unix'"
       - uses: actions/cache@v4
         id: samba-cache
         with:
@@ -293,7 +295,7 @@ jobs:
           PERP_TEST_FIRMWARE_DIR: ${{ github.workspace }}/build/firmware
           PERP_ACCEL: tcg
           PERP_RUN_HVF_TESTS: "1"
-          # swtpm runs in its Seatbelt profile.
+          # QEMU and swtpm run in their Seatbelt profiles.
           PERP_SANDBOX: ${{ github.workspace }}/target/debug/perp-sandbox
         run: |
           cargo test -p perp-qemu --test secure_boot --test boot_firmware -- --nocapture 2>&1 | tee t.log
@@ -307,6 +309,8 @@ jobs:
           grep -q "saves_the_vm_and_carries_on_from_the_file ... ok" t.log
           grep -q "serves_a_folder_like_windows_expects ... ok" t.log
           grep -q "host_loopback_off_keeps_the_guest_off_the_hosts_localhost ... ok" t.log
+          grep -q "guestfwd_unix_connects_anew_for_each_guest_connection ... ok" t.log
+          grep -q "qemus_sandbox_keeps_it_off_the_macs_localhost ... ok" t.log
           grep -q "RPC server: .*/build/qemu-test/bin/samba-dcerpcd" t.log
           if grep -q -e "skipping" -e "not checking the share list" t.log; then exit 1; fi
       - name: What the sandbox refused
@@ -348,6 +352,7 @@ jobs:
         run: |
           cargo test -p perp-sandbox -- --nocapture 2>&1 | tee sandbox-test.log
           grep -q "swtpm_reaches_its_state_and_nothing_else ... ok" sandbox-test.log
+          grep -q "qemu_reaches_its_vm_and_nothing_else ... ok" sandbox-test.log
       - name: What the sandbox refused
         if: failure()
         run: log show --last 15m --style compact --predicate 'sender == "Sandbox"' | tail -n 200 || true

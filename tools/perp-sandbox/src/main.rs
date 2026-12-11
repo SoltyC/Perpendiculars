@@ -7,7 +7,7 @@
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode};
 
-use perp_sandbox::{apply, find_program, parameters, parse_args, profile};
+use perp_sandbox::{apply, find_program, full_profile, parameters, parse_args};
 
 fn main() -> ExitCode {
     match run() {
@@ -30,8 +30,8 @@ fn run() -> Result<std::convert::Infallible, String> {
         set_limit(libc::RLIMIT_NOFILE, n, "open files")?;
     }
 
-    let text = profile(&inv.profile).ok_or("unknown profile")?;
-    apply(text, &params).map_err(|e| format!("the {} profile: {e}", inv.profile))?;
+    let text = full_profile(&inv)?;
+    apply(&text, &params).map_err(|e| format!("the {} profile: {e}", inv.profile))?;
 
     // Becomes the program; open fds (sockets and logs from the engine)
     // pass through. Only returns on failure.

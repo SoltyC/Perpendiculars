@@ -16,8 +16,17 @@
 //! hands to the guest tools over the agent channel; they map the drives.
 //! Everything lives in a private folder under the VM's runtime directory.
 //!
-//! libslirp starts each `smbd` in a session of its own (`setsid`), which
-//! matters: `smbd` signals its whole process group when it finishes.
+//! With Perpendiculars' QEMU (the `slirp-guestfwd-unix` patch) QEMU starts
+//! nothing: each connection becomes a new connection to a Unix socket
+//! (`guestfwd=...-unix:`), and the engine starts `smbd` for it
+//! ([`SmbServer::listen`]), passing the bytes between that connection and
+//! a loopback TCP one, which `smbd` needs. So QEMU's sandbox can forbid
+//! starting programs, and `smbd` runs in a sandbox of its own rather than
+//! inside QEMU's.
+//!
+//! Each `smbd` runs in a session of its own (`setsid`, as libslirp does for
+//! `cmd:`), which matters: `smbd` signals its whole process group when it
+//! finishes.
 //!
 //! Listing the shares (what Explorer does for `\\10.0.2.4`) is an RPC call
 //! that `smbd` hands to `samba-dcerpcd`. Samba starts that helper from a
@@ -27,7 +36,7 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -155,9 +164,119 @@ pub struct SmbServer {
     pub dir: PathBuf,
     /// Run this with a connection on stdin/stdout to serve it.
     pub launcher: PathBuf,
+    pub smbd: PathBuf,
     pub conf: PathBuf,
     /// Started with [`Self::start_rpc`].
     pub rpc: Option<RpcTools>,
+}
+
+/// Serves connections to [`SmbServer::socket`]; stops listening, and stops
+/// the `smbd`s still serving, when dropped.
+pub struct SmbListener {
+    path: PathBuf,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for SmbListener {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn serve_connections(
+    server: &SmbServer,
+    listener: &std::os::unix::net::UnixListener,
+    stop: &std::sync::atomic::AtomicBool,
+) {
+    let mut children: Vec<std::process::Child> = Vec::new();
+    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+        match listener.accept() {
+            Ok((conn, _)) => match start_smbd(server, conn) {
+                Ok(child) => children.push(child),
+                Err(e) => {
+                    let _ = fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(server.dir.join("smbd.stderr"))
+                        .and_then(|mut f| writeln!(f, "could not start smbd: {e}"));
+                }
+            },
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                children.retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
+    // The VM is gone: its connections with it.
+    for c in &mut children {
+        // SAFETY: signals a process group this process started (setsid).
+        unsafe { libc::kill(-(c.id() as libc::pid_t), libc::SIGTERM) };
+    }
+    for mut c in children {
+        let _ = c.wait();
+    }
+}
+
+/// Starts `smbd` for one connection. `smbd` wants an IP connection (it
+/// asks for the client's address), so, as libslirp does for `cmd:`, it gets
+/// one end of a TCP connection over 127.0.0.1, and the bytes are passed
+/// between the other end and QEMU's connection.
+fn start_smbd(
+    server: &SmbServer,
+    conn: std::os::unix::net::UnixStream,
+) -> io::Result<std::process::Child> {
+    conn.set_nonblocking(false)?;
+    let (ours, theirs) = loopback_pair()?;
+    let out = theirs.try_clone()?;
+    let child = server
+        .smbd_command()?
+        .stdin(Stdio::from(std::os::fd::OwnedFd::from(theirs)))
+        .stdout(Stdio::from(std::os::fd::OwnedFd::from(out)))
+        .spawn()?;
+    relay(conn, ours)?;
+    Ok(child)
+}
+
+/// Two connected TCP sockets on 127.0.0.1. The listener lives only for the
+/// one connection, and takes no other.
+fn loopback_pair() -> io::Result<(std::net::TcpStream, std::net::TcpStream)> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    let ours = std::net::TcpStream::connect(listener.local_addr()?)?;
+    let want = ours.local_addr()?;
+    loop {
+        let (theirs, peer) = listener.accept()?;
+        if peer == want {
+            ours.set_nodelay(true)?;
+            theirs.set_nodelay(true)?;
+            return Ok((ours, theirs));
+        }
+    }
+}
+
+/// Passes bytes both ways until each side has finished.
+fn relay(unix: std::os::unix::net::UnixStream, tcp: std::net::TcpStream) -> io::Result<()> {
+    let (mut unix_in, mut tcp_out) = (unix.try_clone()?, tcp.try_clone()?);
+    std::thread::Builder::new()
+        .name("smb-relay".into())
+        .spawn(move || {
+            let _ = io::copy(&mut unix_in, &mut tcp_out);
+            let _ = tcp_out.shutdown(std::net::Shutdown::Write);
+        })?;
+    let (mut tcp_in, mut unix_out) = (tcp, unix);
+    std::thread::Builder::new()
+        .name("smb-relay".into())
+        .spawn(move || {
+            let _ = io::copy(&mut tcp_in, &mut unix_out);
+            let _ = unix_out.shutdown(std::net::Shutdown::Write);
+        })?;
+    Ok(())
 }
 
 /// A running `samba-dcerpcd`; stopped (with its services) when dropped.
@@ -185,12 +304,68 @@ impl Drop for RpcDaemon {
 }
 
 impl SmbServer {
-    /// The `guestfwd` value for QEMU's `-netdev user`.
+    /// The `guestfwd` value for QEMU's `-netdev user` when QEMU starts
+    /// `smbd` itself, for each connection (any QEMU).
     pub fn guestfwd(&self) -> String {
         format!(
             "tcp:{SERVER_ADDR}:445-cmd:{}",
             crate::args::esc(&self.launcher.to_string_lossy())
         )
+    }
+
+    /// The socket [`Self::listen`] serves.
+    pub fn socket(&self) -> PathBuf {
+        self.dir.join("conn.sock")
+    }
+
+    /// The `guestfwd` value when QEMU connects to [`Self::socket`] for each
+    /// connection (our QEMU, with the `slirp-guestfwd-unix` patch).
+    pub fn guestfwd_unix(&self) -> String {
+        format!(
+            "tcp:{SERVER_ADDR}:445-unix:{}",
+            crate::args::esc(&self.socket().to_string_lossy())
+        )
+    }
+
+    /// `smbd` for one connection, which it reads on stdin and answers on
+    /// stdout, in a session of its own.
+    pub fn smbd_command(&self) -> io::Result<Command> {
+        let mut cmd = Command::new(&self.smbd);
+        cmd.arg("-s").arg(&self.conf);
+        let log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(self.dir.join("smbd.stderr"))?;
+        cmd.stderr(log);
+        // SAFETY: setsid is async-signal-safe.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        Ok(cmd)
+    }
+
+    /// Listens on [`Self::socket`] and serves each connection with its own
+    /// `smbd`, until dropped.
+    pub fn listen(&self) -> io::Result<SmbListener> {
+        let path = self.socket();
+        let _ = fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path)?;
+        listener.set_nonblocking(true)?;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let server = self.clone();
+        let flag = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("smb-listener".into())
+            .spawn(move || serve_connections(&server, &listener, &flag))?;
+        Ok(SmbListener {
+            path,
+            stop,
+            thread: Some(thread),
+        })
     }
 
     /// Starts Samba's RPC server for this run, so Windows can list the
@@ -404,6 +579,7 @@ pub fn prepare(tools: &SmbTools, dir: &Path, shares: &[Share]) -> io::Result<Smb
         password,
         dir: dir.to_path_buf(),
         launcher,
+        smbd: tools.smbd.clone(),
         conf: conf_path,
         rpc: tools.rpc.clone(),
     })
@@ -486,10 +662,19 @@ mod tests {
             password: a,
             dir: "/tmp/x".into(),
             launcher: "/tmp/a,b/smbd.sh".into(),
+            smbd: "/usr/sbin/smbd".into(),
             conf: "/tmp/x/smb.conf".into(),
             rpc: None,
         };
         assert_eq!(server.guestfwd(), "tcp:10.0.2.4:445-cmd:/tmp/a,,b/smbd.sh");
+        let server = SmbServer {
+            dir: "/tmp/a,b".into(),
+            ..server
+        };
+        assert_eq!(
+            server.guestfwd_unix(),
+            "tcp:10.0.2.4:445-unix:/tmp/a,,b/conn.sock"
+        );
         assert_eq!(SmbServer::unc("Home"), r"\\10.0.2.4\Home");
         assert!(!current_user().unwrap().is_empty());
     }
@@ -535,13 +720,34 @@ mod tests {
                 .map_or("none".into(), |r| r.dcerpcd.display().to_string())
         );
 
-        // Stand in for QEMU: each connection gets its own smbd.
+        // Stand in for QEMU: each connection gets its own smbd, through
+        // the engine's socket (our QEMU) or the launcher (any QEMU's cmd:).
+        let smb_listener = server.listen().unwrap();
+        let socket = server.socket();
+        let via_launcher = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let use_launcher = via_launcher.clone();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let launcher = server.launcher.clone();
         std::thread::spawn(move || {
             for conn in listener.incoming() {
                 let Ok(conn) = conn else { return };
+                if !use_launcher.load(std::sync::atomic::Ordering::Relaxed) {
+                    // As libslirp's slirp_add_unix: a new connection to the
+                    // socket for each, with the bytes passed both ways.
+                    let unix = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+                    let (mut a, mut b) = (conn.try_clone().unwrap(), unix.try_clone().unwrap());
+                    std::thread::spawn(move || {
+                        let _ = io::copy(&mut a, &mut b);
+                        let _ = b.shutdown(std::net::Shutdown::Write);
+                    });
+                    let (mut a, mut b) = (unix, conn);
+                    std::thread::spawn(move || {
+                        let _ = io::copy(&mut a, &mut b);
+                        let _ = b.shutdown(std::net::Shutdown::Write);
+                    });
+                    continue;
+                }
                 let out = conn.try_clone().unwrap();
                 let mut cmd = Command::new(&launcher);
                 // libslirp starts the command in its own session; smbd
@@ -609,6 +815,11 @@ mod tests {
         assert!(!shares[1].path.join("nope.txt").exists());
         let (ok, _) = client("Home", "wrong-password", "ls");
         assert!(!ok);
+        // QEMU's cmd: way serves the same.
+        via_launcher.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (ok, text) = client("Home", &server.password, "ls");
+        assert!(ok && text.contains("hello.txt"), "{text}");
+        via_launcher.store(false, std::sync::atomic::Ordering::Relaxed);
 
         // Listing the shares, as Explorer does for \\10.0.2.4: an RPC call.
         // samba-dcerpcd's pipe can exist a moment before its share service
@@ -620,6 +831,8 @@ mod tests {
                 .arg("-U")
                 .arg(format!("{}%{}", server.user, server.password))
                 .args(["-m", "SMB3", "--client-protection=sign"])
+                // An answer that doesn't come in 10 s is asked for again.
+                .args(["-t", "10"])
                 .output()
                 .unwrap();
             let text = format!(
@@ -630,8 +843,9 @@ mod tests {
             (out, text)
         };
         // samba-dcerpcd starts its RPC workers on the first request, which
-        // took over 5 s on a busy CI runner.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        // took over 5 s on a busy CI runner, and on the macOS runner the
+        // first request once went unanswered for over 20 s.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let (out, text) = loop {
             let (out, text) = list();
             let listed = text.contains("Home") && text.contains("Old Stuff");
@@ -658,6 +872,8 @@ mod tests {
             eprintln!("not checking the share list: no samba-dcerpcd\n{text}");
         }
         drop(rpc);
+        drop(smb_listener);
+        assert!(!server.socket().exists());
         assert!(
             !server.dir.join("ncalrpc/np/srvsvc").exists()
                 || std::os::unix::net::UnixStream::connect(server.dir.join("ncalrpc/np/srvsvc"))

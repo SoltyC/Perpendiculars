@@ -63,8 +63,9 @@ done
 
 # `qemu-system-aarch64 --version` names the patches, without number and
 # extension ("QEMU emulator version 11.1.3 (perpendiculars: coreaudio-input
-# slirp-host-loopback)"): the engine gives Windows a microphone on the Mac,
-# and keeps it off the Mac's localhost, only when they are named.
+# slirp-host-loopback slirp-guestfwd-unix)"): the engine gives Windows a
+# microphone on the Mac, keeps it off the Mac's localhost, and serves
+# shared folders without QEMU starting Samba, only when they are named.
 features=()
 for p in ${patches[@]+"${patches[@]}"}; do
     f="${p%.patch}"

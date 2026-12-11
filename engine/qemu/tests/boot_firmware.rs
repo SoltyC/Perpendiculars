@@ -91,6 +91,13 @@ fn boots_uefi_with_tpm_and_obeys_qmp() {
 
     // The TPM socket came up and QEMU attached to it.
     let qemu_log = std::fs::read_to_string(vm.qemu_log()).unwrap();
+    // With perp-sandbox (the macOS CI job), QEMU booted in its sandbox.
+    if std::env::var_os("PERP_SANDBOX").is_some_and(|p| !p.is_empty()) {
+        assert!(
+            qemu_log.contains("QEMU runs in its sandbox"),
+            "QEMU was not sandboxed:\n{qemu_log}"
+        );
+    }
     assert!(
         !qemu_log.contains("tpm-emulator: "),
         "TPM errors in qemu.log:\n{qemu_log}"

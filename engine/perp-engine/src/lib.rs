@@ -211,7 +211,11 @@ fn host_clipboard() -> Option<Box<dyn perp_clipboard::LocalClipboard + Send>> {
 
 /// The file server for a run.
 struct FileSharing {
-    server: perp_qemu::smb::SmbServer,
+    /// QEMU's `guestfwd` rule for the server.
+    guestfwd: String,
+    /// Starts `smbd` for each connection when QEMU connects to a socket
+    /// rather than starting it; stopped when dropped.
+    _listener: Option<perp_qemu::smb::SmbListener>,
     offer: agent::SharedFolders,
     /// Samba's RPC server, which lets Windows list the shares; stopped when
     /// dropped, at the end of the run.
@@ -223,6 +227,7 @@ struct FileSharing {
 fn prepare_shared_folders(
     bundle: &VmBundle,
     runtime: &perp_vm::RuntimePaths,
+    platform: &Platform,
 ) -> Option<FileSharing> {
     use perp_qemu::smb;
     let folders = &bundle.config().sharing.folders;
@@ -296,8 +301,22 @@ fn prepare_shared_folders(
                     None
                 }
             };
+            // Our QEMU connects to the engine for each connection, and
+            // the engine starts smbd: QEMU itself starts nothing.
+            let (guestfwd, listener) = if platform.guestfwd_unix {
+                match server.listen() {
+                    Ok(l) => (server.guestfwd_unix(), Some(l)),
+                    Err(e) => {
+                        log(format!("shared folders are off: {e}"));
+                        return None;
+                    }
+                }
+            } else {
+                (server.guestfwd(), None)
+            };
             Some(FileSharing {
-                server,
+                guestfwd,
+                _listener: listener,
                 offer,
                 _rpc: rpc,
             })
@@ -447,12 +466,14 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
         log("note: firmware has no Secure Boot keys enrolled; Secure Boot will be off in Windows");
     }
 
-    let shared_folders = prepare_shared_folders(bundle, runtime);
+    // What this QEMU can do (our build's patches).
+    let version = perp_qemu::tools::qemu_version_text(&tools.qemu).unwrap_or_default();
+    let shared_folders = prepare_shared_folders(bundle, runtime, &platform.with_qemu(&version));
     let resuming = bundle.is_suspended();
     let options = perp_qemu::LaunchOptions {
         guestfwd: shared_folders
             .iter()
-            .map(|sharing| sharing.server.guestfwd())
+            .map(|sharing| sharing.guestfwd.clone())
             .collect(),
         incoming: resuming,
     };

@@ -194,7 +194,24 @@ planned.
    sets core dumps off and, on request, open files; memory stays with the
    balloon and the engine.
 3. The QEMU profile (the largest risk), then `smbd`, then the engine.
-   Each profile ships only with its probe tests.
+   Each profile ships only with its probe tests. **QEMU done** (fifth
+   session; HVF, sound and USB to be checked on the M4):
+   `profiles/qemu.sb`. First QEMU stopped starting programs: patch
+   `0003-slirp-guestfwd-unix.patch` adds `guestfwd=...-unix:PATH` (each
+   guest connection a new connection to the socket, libslirp's
+   `slirp_add_unix`), and the engine serves it with an `smbd` per
+   connection (`SmbServer::listen`), relaying through a loopback TCP pair
+   because `smbd` wants an IP peer. The profile then allows only QEMU
+   itself; the VM's disk, firmware variables, serial log and saved state
+   (`--read-write`, which perp-sandbox turns into rules naming
+   parameters); the firmware and disc images (`--read`); its own sockets
+   by name in the runtime folder (not the engine's); outbound IP, but not
+   the Mac's localhost unless the VM allows it (`--feature reach-mac`, so
+   this holds even with a QEMU without patch 0002); USB device user
+   clients; and Core Audio only with `--feature audio`. Not config.json,
+   which says what may be shared. The engine runs QEMU outside it, and
+   says so in `qemu.log`, for `-display cocoa`, for a QEMU that has to
+   start Samba itself, or with `PERP_SANDBOX_QEMU=0`.
 4. Shared-folder defaults and vetoes in the New VM sheet and `smb.rs`.
 5. Fuzz targets; then hardened runtime with library validation once the
    libraries are our own builds (HANDOFF "Bundling follow-up").

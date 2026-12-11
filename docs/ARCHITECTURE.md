@@ -236,8 +236,9 @@ cannot take the app (or other VMs) down. The engine and the programs it
 starts (QEMU, `smbd`, `swtpm`) are to be sandboxed, each holding only what
 it needs: hypervisor, file access to its VM bundle and user-chosen shares,
 and network, through `perp-sandbox` (`tools/perp-sandbox`), which applies a
-Seatbelt profile and then runs the program. So far only `swtpm` has a
-profile; the rest of the plan is
+Seatbelt profile and then runs the program. QEMU and `swtpm` have
+profiles; QEMU starts no programs (shared folders reach `smbd` through
+the engine). The rest of the plan is
 [ADR 0005](decisions/0005-protecting-the-mac.md).
 
 ## 5. Virtual machine platform

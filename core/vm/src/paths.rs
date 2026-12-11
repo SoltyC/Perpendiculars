@@ -41,7 +41,9 @@ pub fn runtime_dir() -> io::Result<PathBuf> {
         None => PathBuf::from(format!("/tmp/perpendiculars-{}", unsafe { libc::getuid() })),
     };
     ensure_private_dir(&dir)?;
-    Ok(dir)
+    // As the kernel sees it (`/tmp` is `/private/tmp` on a Mac), which is
+    // what sandbox profiles name.
+    std::fs::canonicalize(&dir)
 }
 
 #[cfg(unix)]

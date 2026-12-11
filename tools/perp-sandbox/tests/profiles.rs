@@ -91,9 +91,20 @@ impl Planted {
 }
 
 fn check(planted: &Planted, options: Vec<String>, allowed: Vec<String>) {
+    check_more(planted, options, allowed, vec![]);
+}
+
+/// [`check`], with more that this profile must forbid.
+fn check_more(
+    planted: &Planted,
+    options: Vec<String>,
+    allowed: Vec<String>,
+    also_forbidden: Vec<String>,
+) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let forbidden = planted.forbidden(port);
+    let mut forbidden = planted.forbidden(port);
+    forbidden.extend(also_forbidden);
     let all: Vec<String> = forbidden.iter().chain(&allowed).cloned().collect();
 
     for (action, ok) in probe(None, &all) {
@@ -139,6 +150,101 @@ fn swtpm_reaches_its_state_and_nothing_else() {
     // perp-sandbox turned core dumps off before applying the profile.
     let core = probe(Some(&options), &["core-dumps-off:".to_string()]);
     assert!(core[0].1, "core dumps are on");
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn qemu_reaches_its_vm_and_nothing_else() {
+    let planted = Planted::new();
+    let vm = planted.root.join("Windows.perpvm");
+    std::fs::create_dir_all(vm.join("logs")).unwrap();
+    std::fs::write(vm.join("disk.img"), "disk").unwrap();
+    std::fs::write(vm.join("nvram.fd"), "vars").unwrap();
+    std::fs::write(vm.join("setup.iso"), "iso").unwrap();
+    std::fs::write(vm.join("config.json"), "{}").unwrap();
+    let firmware = planted.root.join("firmware/code.fd");
+    std::fs::create_dir_all(firmware.parent().unwrap()).unwrap();
+    std::fs::write(&firmware, "code").unwrap();
+    let iso = planted.root.join("Downloads/Win11.iso");
+    std::fs::create_dir_all(iso.parent().unwrap()).unwrap();
+    std::fs::write(&iso, "iso").unwrap();
+    let run = planted.root.join("run");
+    std::fs::create_dir_all(run.join("smb")).unwrap();
+    // What QEMU connects to (the TPM, shared folders), what it must not
+    // (the engine's control socket, a service in the home folder like an
+    // SSH agent), all listening.
+    let _listening: Vec<_> = [
+        run.join("tpm.sock"),
+        run.join("smb/conn.sock"),
+        run.join("engine.sock"),
+        planted.root.join("agent.sock"),
+    ]
+    .iter()
+    .map(|p| std::os::unix::net::UnixListener::bind(p).unwrap())
+    .collect();
+    let s = |p: std::path::PathBuf| p.to_str().unwrap().to_string();
+    let options = |reach_mac: bool| {
+        let mut o: Vec<String> = vec![
+            "--profile".into(),
+            "qemu".into(),
+            "--param".into(),
+            format!("RUN_DIR={}", run.display()),
+            "--read".into(),
+            s(firmware.clone()),
+            "--read".into(),
+            s(vm.join("setup.iso")),
+            "--read".into(),
+            s(iso.clone()),
+        ];
+        for f in [
+            "disk.img",
+            "nvram.fd",
+            "logs/serial.log",
+            "saved-state.partial",
+        ] {
+            o.push("--read-write".into());
+            o.push(s(vm.join(f)));
+        }
+        if reach_mac {
+            o.extend(["--feature".into(), "reach-mac".into()]);
+        }
+        o
+    };
+    let allowed = vec![
+        format!("write:{}", vm.join("disk.img").display()),
+        format!("write:{}", vm.join("nvram.fd").display()),
+        format!("write:{}", vm.join("logs/serial.log").display()),
+        format!("write:{}", vm.join("saved-state.partial").display()),
+        format!("read:{}", firmware.display()),
+        format!("read:{}", vm.join("setup.iso").display()),
+        format!("read:{}", iso.display()),
+        format!("listen-unix:{}", run.join("qmp.sock").display()),
+        format!("listen-unix:{}", run.join("agent.sock").display()),
+        format!("listen-unix:{}", run.join("display.sock").display()),
+        format!("connect-unix:{}", run.join("tpm.sock").display()),
+        format!("connect-unix:{}", run.join("smb/conn.sock").display()),
+    ];
+    let also_forbidden = vec![
+        // Its own settings (which say what it may share), the TPM's state.
+        format!("write:{}", vm.join("config.json").display()),
+        format!("read:{}", vm.join("tpm/tpm2-00.permall").display()),
+        format!("connect-unix:{}", run.join("engine.sock").display()),
+        format!("connect-unix:{}", planted.root.join("agent.sock").display()),
+        format!("listen-unix:{}", planted.root.join("other.sock").display()),
+        // (Not the engine's own name: binding it would replace the
+        // listener the connect above needs.)
+        format!("listen-unix:{}", run.join("other.sock").display()),
+    ];
+    std::fs::create_dir_all(vm.join("tpm")).unwrap();
+    std::fs::write(vm.join("tpm/tpm2-00.permall"), "state").unwrap();
+    check_more(&planted, options(false), allowed, also_forbidden);
+
+    // A VM allowed to reach the Mac's own services may connect to them.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let local = format!("connect:127.0.0.1:{port}");
+    let r = probe(Some(&options(true)), std::slice::from_ref(&local));
+    assert!(r[0].1, "{local} failed with reach-mac");
 }
 
 #[test]

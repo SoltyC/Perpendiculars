@@ -3,7 +3,7 @@
 
 //! Tries each thing it is told to and says whether it worked, one line
 //! each: `read:PATH`, `write:PATH`, `list:DIR`, `connect:HOST:PORT`,
-//! `exec:PATH`, `core-dumps-off:`. The sandbox tests run it with and without a profile.
+//! `listen-unix:PATH`, `connect-unix:PATH`, `exec:PATH`, `core-dumps-off:`. The sandbox tests run it with and without a profile.
 //! Not shipped.
 
 use std::io::Read;
@@ -22,6 +22,11 @@ fn main() {
                 let _ = d.count();
             }),
             "connect" => std::net::TcpStream::connect(target).map(drop),
+            "listen-unix" => {
+                let _ = std::fs::remove_file(target);
+                std::os::unix::net::UnixListener::bind(target).map(drop)
+            }
+            "connect-unix" => std::os::unix::net::UnixStream::connect(target).map(drop),
             "exec" => Command::new(target)
                 .arg("-c")
                 .arg("true")

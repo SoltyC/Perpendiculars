@@ -87,6 +87,12 @@ impl QemuVm {
         let cfg = bundle.config();
         perp_vm::paths::ensure_private_dir(&runtime.dir)
             .map_err(io_ctx(format!("creating {}", runtime.dir.display())))?;
+        // QEMU names its sockets as the kernel sees them (`/var` is
+        // `/private/var` on a Mac), as its sandbox profile does.
+        let runtime = &match std::fs::canonicalize(&runtime.dir) {
+            Ok(dir) => RuntimePaths::under(dir),
+            Err(_) => runtime.clone(),
+        };
         for sock in [
             &runtime.qmp_socket,
             &runtime.tpm_socket,
@@ -183,7 +189,7 @@ impl QemuVm {
                 }
             );
         }
-        let mut qemu = Command::new(&tools.qemu)
+        let mut qemu = qemu_command(tools, bundle, &spec, &options.guestfwd, &mut log)
             .args(&qemu_args)
             .stdin(Stdio::null())
             .stdout(log.try_clone().map_err(io_ctx("opening qemu.log"))?)
@@ -578,6 +584,67 @@ fn connect_qmp(qemu: &mut Child, socket: &Path, log: &Path) -> Result<Qmp, VmErr
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// QEMU, in its sandbox (perp-sandbox's `qemu` profile) where it can be:
+/// the VM's own files and sockets, its network and devices, nothing else
+/// of the Mac's. Not when QEMU shows its own window (`-display cocoa`
+/// needs the window server), when it must start Samba itself (a QEMU
+/// without our `slirp-guestfwd-unix` patch, with shared folders), or with
+/// `PERP_SANDBOX_QEMU=0`; the log says so.
+fn qemu_command(
+    tools: &QemuTools,
+    bundle: &VmBundle,
+    spec: &LaunchSpec<'_>,
+    guestfwd: &[String],
+    log: &mut File,
+) -> Command {
+    let Some(sandbox) = &tools.sandbox else {
+        return Command::new(&tools.qemu);
+    };
+    let unsandboxed = if std::env::var_os("PERP_SANDBOX_QEMU").is_some_and(|v| v == "0") {
+        Some("PERP_SANDBOX_QEMU=0")
+    } else if spec.config.display.mode == perp_vm::config::DisplayMode::QemuWindow {
+        Some("QEMU shows its own window")
+    } else if guestfwd.iter().any(|g| g.contains("-cmd:")) {
+        Some(
+            "this QEMU starts Samba itself for shared folders (Perpendiculars' own QEMU build does not)",
+        )
+    } else {
+        None
+    };
+    if let Some(why) = unsandboxed {
+        let _ = writeln!(log, "QEMU runs outside its sandbox: {why}");
+        return Command::new(&tools.qemu);
+    }
+    let cfg = spec.config;
+    let mut c = Command::new(sandbox);
+    c.args(["--profile", "qemu", "--param"])
+        .arg(param("RUN_DIR", &spec.runtime.dir));
+    if cfg.network.reach_mac {
+        c.args(["--feature", "reach-mac"]);
+    }
+    if cfg.audio.output || cfg.audio.input {
+        c.args(["--feature", "audio"]);
+    }
+    let reads = std::iter::once(&spec.firmware_code).chain(spec.media.iter().map(|(_, p)| p));
+    for path in reads {
+        c.arg("--read").arg(path);
+    }
+    let state = bundle.saved_state_path();
+    let writes = [
+        spec.disk.clone(),
+        spec.nvram.clone(),
+        spec.serial_log.clone(),
+        state.with_extension("partial"),
+        state,
+    ];
+    for path in writes {
+        c.arg("--read-write").arg(path);
+    }
+    c.arg("--").arg(&tools.qemu);
+    let _ = writeln!(log, "QEMU runs in its sandbox ({})", sandbox.display());
+    c
 }
 
 fn start_swtpm(

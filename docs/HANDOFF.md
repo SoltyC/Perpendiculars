@@ -758,6 +758,34 @@ owner's M4 test report doc either): ask the owner.
      VM) and an MCP round trip over an in-memory pipe (initialize,
      tools/list, an image result, a refused tool). Not run against a real
      Windows: CHECKLIST row "An AI agent through perp-mcp".
+9. **ADR 0005 step 3, QEMU's sandbox.** See the ADR's order of work for
+   what the profile allows. The pieces:
+   - Patch `0003-slirp-guestfwd-unix.patch` (`guestfwd=...-unix:PATH`);
+     `Platform::guestfwd_unix`; `SmbServer::listen` starts `smbd` for each
+     connection (through a loopback TCP pair: `smbd` refuses a Unix peer,
+     "get_remote_hostname failed"), and the engine uses it with our QEMU.
+     QEMU's `cmd:` way stays for other QEMUs.
+   - perp-sandbox: `--read PATH`, `--read-write PATH` (rules added per
+     run, naming `READ_n` / `READ_WRITE_n` parameters) and
+     `--feature NAME` (`FEATURE_NAME` is "yes" or "no" in the profile).
+   - `profiles/qemu.sb`; `vm.rs` `qemu_command` starts QEMU through it.
+     The runtime folder is canonical now (`paths::runtime_dir`, and in
+     `QemuVm::launch`), as the profile names it.
+   - Tests: the sandbox test `qemu_reaches_its_vm_and_nothing_else`
+     (also: config.json and the TPM state not writable or readable, the
+     engine's socket and a socket in the home folder not reachable,
+     binding elsewhere refused, localhost reachable only with
+     `reach-mac`); `host_loopback.rs` joins QEMU's network through an
+     inherited socket pair now, and gains
+     `guestfwd_unix_connects_anew_for_each_guest_connection` and
+     `qemus_sandbox_keeps_it_off_the_macs_localhost` (the sandbox alone
+     stops 10.0.2.2 → 127.0.0.1). The boot tests in the bundled-tools
+     job run QEMU in the profile (`boot_firmware` checks `qemu.log`).
+   - Checked here: the patch built into QEMU 11.1.3 on Linux, and the
+     guestfwd test passes with it; boot, display and suspend tests pass
+     with a stand-in launcher that records the options. The profile
+     itself only runs in the macOS jobs; HVF, sound, the microphone and
+     USB only on a real Mac: CHECKLIST row "QEMU in its sandbox".
 
 ## Where CI stands at handoff
 
@@ -797,8 +825,10 @@ owner's M4 test report doc either): ask the owner.
 ## Next steps, in order
 
 0. Carry on with [ADR 0005](decisions/0005-protecting-the-mac.md)
-   (accepted; steps 1 and 2 done, fifth session items 6 and 7) from step 3,
-   the QEMU profile (then smbd, the engine and perp-mcp), and
+   (accepted; steps 1 and 2 done, and step 3's QEMU profile: fifth session
+   items 6, 7 and 9) with step 3's `smbd` profile (shared folders as
+   `--read`/`--read-write`; `smbd` already runs outside QEMU), then the
+   engine and perp-mcp, and
    [ADR 0006](decisions/0006-agent-control-over-mcp.md) (accepted; step 1
    done, item 8) from step 2: `type_text`, `press_keys` through the guest
    agent, `list_windows`, "screen settled". See their "Order of work".

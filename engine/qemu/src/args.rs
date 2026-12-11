@@ -302,6 +302,7 @@ mod tests {
             audio_driver: "coreaudio",
             audio_input: true,
             block_host_loopback: false,
+            guestfwd_unix: false,
         }
     }
 
@@ -515,6 +516,7 @@ mod tests {
         let mut cfg = config();
         let ours = Platform {
             block_host_loopback: true,
+            guestfwd_unix: false,
             ..platform()
         };
         let netdev = |p: &Platform, cfg: &VmConfig| {

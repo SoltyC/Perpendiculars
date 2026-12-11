@@ -24,9 +24,19 @@ mkdir "$stage"
 ditto "$app" "$stage/Perpendiculars.app"
 ln -s /Applications "$stage/Applications"
 cp "$root/THIRD_PARTY_NOTICES.md" "$root/LICENSE" "$stage/"
-rm -f "$dmg"
-hdiutil create -quiet -volname Perpendiculars -srcfolder "$stage" -fs HFS+ \
-  -format UDZO -imagekey zlib-level=9 "$dmg"
+# hdiutil now and then fails with "Resource busy" on a busy Mac (CI runners
+# especially): try again, and say why each time.
+for try in 1 2 3; do
+  rm -f "$dmg"
+  if hdiutil create -volname Perpendiculars -srcfolder "$stage" -fs HFS+ \
+    -format UDZO -imagekey zlib-level=9 "$dmg" >"$tmp/hdiutil.log" 2>&1; then
+    break
+  fi
+  echo "hdiutil create failed (try $try):" >&2
+  cat "$tmp/hdiutil.log" >&2
+  [ "$try" = 3 ] && exit 1
+  sleep $((try * 5))
+done
 
 if [ -n "${MACOS_SIGNING_IDENTITY:-}" ]; then
   codesign --force --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$dmg"

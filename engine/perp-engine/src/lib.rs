@@ -1435,9 +1435,10 @@ const MAX_TYPED: usize = 20_000;
 
 /// How long keys and windows may take in Windows, and typing on top of
 /// [`TYPE_WAIT_PER_CHAR`] (the guest tools type a character at a time,
-/// once the window has taken the one before: about a hundred a second).
+/// once the window has taken the one before: dozens a second, about ten
+/// for characters not on Windows' keyboard layout).
 const INPUT_WAIT: Duration = Duration::from_secs(120);
-const TYPE_WAIT_PER_CHAR: Duration = Duration::from_millis(30);
+const TYPE_WAIT_PER_CHAR: Duration = Duration::from_millis(150);
 
 /// How long Windows may take to list or open apps (PowerShell's first
 /// start after a sign-in can take seconds).

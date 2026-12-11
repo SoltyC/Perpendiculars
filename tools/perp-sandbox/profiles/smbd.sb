@@ -1,0 +1,47 @@
+;; Copyright 2026 The Perpendiculars Authors
+;; SPDX-License-Identifier: Apache-2.0
+;;
+;; smbd, serving one SMB connection from Windows: it reads Windows'
+;; requests, so it is the second thing an attack from Windows reaches. It
+;; gets its private Samba folder (configuration, account, locks, logs and
+;; the sockets Samba's processes talk over) and the shared folders, read
+;; only or not as the VM says. The connection comes in on stdin and
+;; stdout, from the engine or QEMU: smbd makes no network connections.
+;;
+;; Parameters: PROGRAM and PROGRAM_ROOT (from perp-sandbox), SMB_DIR (the
+;; private folder). The engine adds each shared folder with --read or
+;; --read-write.
+
+(version 1)
+(deny default)
+(import "system.sb")
+
+;; The program, its libraries and modules, bundled or from Homebrew.
+(allow process-exec (literal (param "PROGRAM")))
+(allow file-read* (subpath (param "PROGRAM_ROOT")))
+(allow file-read* (subpath "/opt/homebrew") (subpath "/usr/local"))
+(allow file-read-metadata)
+(allow file-read* (literal "/dev/urandom") (literal "/dev/random"))
+(allow file-read* file-write* (literal "/dev/null"))
+(allow sysctl-read)
+;; smbd forks helpers of its own (no other programs), and signals them.
+(allow process-fork)
+(allow signal (target same-sandbox))
+
+;; Its private folder, and the sockets in it: Samba's messaging between
+;; its processes, and the share-listing service's pipes.
+(allow file-read* file-write* (subpath (param "SMB_DIR")))
+(allow network-bind network-inbound network-outbound (subpath (param "SMB_DIR")))
+
+;; Who the Mac user is (it serves as them): Open Directory.
+(allow mach-lookup
+  (global-name "com.apple.system.opendirectoryd.libinfo")
+  (global-name "com.apple.system.opendirectoryd.membership")
+  (global-name "com.apple.system.DirectoryService.libinfo_v1"))
+(allow file-read*
+  (literal "/private/etc/passwd")
+  (literal "/private/etc/group")
+  (literal "/private/etc/services")
+  (literal "/private/etc/localtime")
+  (subpath "/private/var/db/timezone")
+  (subpath "/usr/share/zoneinfo"))

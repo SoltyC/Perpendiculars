@@ -248,6 +248,50 @@ fn qemu_reaches_its_vm_and_nothing_else() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
+fn smbd_reaches_its_folders_and_nothing_else() {
+    let planted = Planted::new();
+    let smb = planted.root.join("run/smb");
+    std::fs::create_dir_all(smb.join("ncalrpc/np")).unwrap();
+    std::fs::write(smb.join("smb.conf"), "[global]").unwrap();
+    let shared = planted.root.join("Documents/Shared");
+    let read_only = planted.root.join("Old Stuff");
+    for d in [&shared, &read_only] {
+        std::fs::create_dir_all(d).unwrap();
+        std::fs::write(d.join("hello.txt"), "hi").unwrap();
+    }
+    // The share-listing service's pipe, and Samba's messaging.
+    let _pipe = std::os::unix::net::UnixListener::bind(smb.join("ncalrpc/np/srvsvc")).unwrap();
+    let options = vec![
+        "--profile".into(),
+        "smbd".into(),
+        "--param".into(),
+        format!("SMB_DIR={}", smb.display()),
+        "--read-write".into(),
+        shared.to_str().unwrap().into(),
+        "--read".into(),
+        read_only.to_str().unwrap().into(),
+    ];
+    let allowed = vec![
+        format!("read:{}", smb.join("smb.conf").display()),
+        format!("write:{}", smb.join("passdb.tdb").display()),
+        format!("read:{}", shared.join("hello.txt").display()),
+        format!("write:{}", shared.join("new.txt").display()),
+        format!("list:{}", shared.display()),
+        format!("read:{}", read_only.join("hello.txt").display()),
+        format!("connect-unix:{}", smb.join("ncalrpc/np/srvsvc").display()),
+        format!("listen-unix:{}", smb.join("msg.sock-1234").display()),
+    ];
+    let also_forbidden = vec![
+        format!("write:{}", read_only.join("new.txt").display()),
+        // The folder above a shared one.
+        format!("list:{}", planted.root.join("Documents").display()),
+        format!("listen-unix:{}", planted.root.join("other.sock").display()),
+    ];
+    check_more(&planted, options, allowed, also_forbidden);
+}
+
+#[test]
 #[cfg(not(target_os = "macos"))]
 fn refuses_to_run_unconfined_elsewhere() {
     let out = Command::new(SANDBOX)

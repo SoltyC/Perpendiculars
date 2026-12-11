@@ -211,7 +211,13 @@ planned.
    clients; and Core Audio only with `--feature audio`. Not config.json,
    which says what may be shared. The engine runs QEMU outside it, and
    says so in `qemu.log`, for `-display cocoa`, for a QEMU that has to
-   start Samba itself, or with `PERP_SANDBOX_QEMU=0`.
+   start Samba itself, or with `PERP_SANDBOX_QEMU=0`. **`smbd` done**
+   (fifth session): `profiles/smbd.sb`, its private folder (sockets
+   included) and the shared folders, each `--read` or `--read-write` as
+   the VM says; no network beyond the connection it is handed. Both ways
+   of starting it (the engine's listener, QEMU's `cmd:` launcher) go
+   through it. `samba-dcerpcd` (share listing, reached only through
+   `smbd`) still runs unsandboxed.
 4. Shared-folder defaults and vetoes in the New VM sheet and `smb.rs`.
 5. Fuzz targets; then hardened runtime with library validation once the
    libraries are our own builds (HANDOFF "Bundling follow-up").

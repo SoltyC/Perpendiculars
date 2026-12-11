@@ -295,7 +295,7 @@ jobs:
           PERP_TEST_FIRMWARE_DIR: ${{ github.workspace }}/build/firmware
           PERP_ACCEL: tcg
           PERP_RUN_HVF_TESTS: "1"
-          # QEMU and swtpm run in their Seatbelt profiles.
+          # QEMU, swtpm and smbd run in their Seatbelt profiles.
           PERP_SANDBOX: ${{ github.workspace }}/target/debug/perp-sandbox
         run: |
           cargo test -p perp-qemu --test secure_boot --test boot_firmware -- --nocapture 2>&1 | tee t.log
@@ -353,6 +353,7 @@ jobs:
           cargo test -p perp-sandbox -- --nocapture 2>&1 | tee sandbox-test.log
           grep -q "swtpm_reaches_its_state_and_nothing_else ... ok" sandbox-test.log
           grep -q "qemu_reaches_its_vm_and_nothing_else ... ok" sandbox-test.log
+          grep -q "smbd_reaches_its_folders_and_nothing_else ... ok" sandbox-test.log
       - name: What the sandbox refused
         if: failure()
         run: log show --last 15m --style compact --predicate 'sender == "Sandbox"' | tail -n 200 || true

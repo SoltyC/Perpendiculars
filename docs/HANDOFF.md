@@ -781,6 +781,13 @@ owner's M4 test report doc either): ask the owner.
      `qemus_sandbox_keeps_it_off_the_macs_localhost` (the sandbox alone
      stops 10.0.2.2 → 127.0.0.1). The boot tests in the bundled-tools
      job run QEMU in the profile (`boot_firmware` checks `qemu.log`).
+   - `smbd` in its own profile (`profiles/smbd.sb`): its private Samba
+     folder and the shared folders, read only or not; `SmbTools::sandbox`
+     (the engine sets it), `SmbServer::smbd_argv`, used by the listener
+     and the `cmd:` launcher alike. Probe test
+     `smbd_reaches_its_folders_and_nothing_else`; the SMB test runs
+     `smbd` sandboxed in the bundled-tools job. `samba-dcerpcd` is not
+     sandboxed yet. `program_root` also takes `sbin`.
    - Checked here: the patch built into QEMU 11.1.3 on Linux, and the
      guestfwd test passes with it; boot, display and suspend tests pass
      with a stand-in launcher that records the options. The profile
@@ -826,9 +833,8 @@ owner's M4 test report doc either): ask the owner.
 
 0. Carry on with [ADR 0005](decisions/0005-protecting-the-mac.md)
    (accepted; steps 1 and 2 done, and step 3's QEMU profile: fifth session
-   items 6, 7 and 9) with step 3's `smbd` profile (shared folders as
-   `--read`/`--read-write`; `smbd` already runs outside QEMU), then the
-   engine and perp-mcp, and
+   items 6, 7 and 9, with `smbd`'s) with `samba-dcerpcd`'s profile, then
+   the engine's and perp-mcp's, and
    [ADR 0006](decisions/0006-agent-control-over-mcp.md) (accepted; step 1
    done, item 8) from step 2: `type_text`, `press_keys` through the guest
    agent, `list_windows`, "screen settled". See their "Order of work".

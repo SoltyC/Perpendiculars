@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 /// The profiles, by name.
 pub const PROFILES: &[(&str, &str)] = &[
     ("qemu", include_str!("../profiles/qemu.sb")),
+    ("smbd", include_str!("../profiles/smbd.sb")),
     ("swtpm", include_str!("../profiles/swtpm.sb")),
 ];
 
@@ -220,12 +221,16 @@ pub fn find_program(program: &Path) -> Result<PathBuf, String> {
     std::fs::canonicalize(&found).map_err(|e| format!("{}: {e}", found.display()))
 }
 
-/// The folder whose files the program may read: the one above `bin`
-/// (`qemu/bin/swtpm` → `qemu`, with `qemu/lib` beside it), else its own.
+/// The folder whose files the program may read: the one above `bin` or
+/// `sbin` (`qemu/bin/swtpm` → `qemu`, with `qemu/lib` beside it), else its
+/// own.
 pub fn program_root(program: &Path) -> PathBuf {
     let dir = program.parent().unwrap_or(Path::new("/"));
+    let in_bin = ["bin", "sbin"]
+        .map(std::ffi::OsStr::new)
+        .contains(&dir.file_name().unwrap_or_default());
     match dir.parent() {
-        Some(up) if dir.file_name() == Some(std::ffi::OsStr::new("bin")) => up.to_path_buf(),
+        Some(up) if in_bin => up.to_path_buf(),
         _ => dir.to_path_buf(),
     }
 }
@@ -446,6 +451,10 @@ mod tests {
             ["PROGRAM", "PROGRAM_ROOT", "TPM_DIR", "TPM_LINK"]
         );
         assert_eq!(
+            params_used(profile("smbd").unwrap()),
+            ["PROGRAM", "PROGRAM_ROOT", "SMB_DIR"]
+        );
+        assert_eq!(
             params_used(profile("qemu").unwrap()),
             [
                 "PROGRAM",
@@ -462,6 +471,10 @@ mod tests {
         assert_eq!(
             program_root(Path::new("/App/Contents/Resources/qemu/bin/swtpm")),
             PathBuf::from("/App/Contents/Resources/qemu")
+        );
+        assert_eq!(
+            program_root(Path::new("/build/samba/sbin/smbd")),
+            PathBuf::from("/build/samba")
         );
         assert_eq!(
             program_root(Path::new("/work/target/debug/perp-sandbox-probe")),

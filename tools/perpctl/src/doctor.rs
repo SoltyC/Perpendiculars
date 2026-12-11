@@ -238,7 +238,7 @@ pub fn run(guest_tools_found: bool) -> Vec<Check> {
                         "Sandbox",
                         Status::Ok,
                         format!(
-                            "QEMU and swtpm run in their own sandboxes ({})",
+                            "QEMU, swtpm and Samba run in their own sandboxes ({})",
                             p.display()
                         ),
                     ),
@@ -246,7 +246,7 @@ pub fn run(guest_tools_found: bool) -> Vec<Check> {
                         "sandbox",
                         "Sandbox",
                         Status::Warning,
-                        "perp-sandbox not found: QEMU and swtpm run with your full access",
+                        "perp-sandbox not found: QEMU, swtpm and Samba run with your full access",
                     )
                     .fix(
                         "use perpctl from Perpendiculars.app or the preview download, which \

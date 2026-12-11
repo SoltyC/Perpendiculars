@@ -51,6 +51,9 @@ pub struct SmbTools {
     /// Samba's RPC server, for listing shares; without it the shares still
     /// work, by name.
     pub rpc: Option<RpcTools>,
+    /// perp-sandbox, to run each `smbd` in its profile (the engine sets it
+    /// from [`crate::QemuTools::sandbox`]).
+    pub sandbox: Option<PathBuf>,
 }
 
 /// `samba-dcerpcd` and the RPC services it runs.
@@ -117,7 +120,12 @@ impl SmbTools {
             .into_iter()
             .find(|p| p.is_file())?;
         let rpc = find_rpc(&smbd);
-        Some(Self { smbd, pdbedit, rpc })
+        Some(Self {
+            smbd,
+            pdbedit,
+            rpc,
+            sandbox: None,
+        })
     }
 }
 
@@ -168,6 +176,10 @@ pub struct SmbServer {
     pub conf: PathBuf,
     /// Started with [`Self::start_rpc`].
     pub rpc: Option<RpcTools>,
+    /// The folders shared (the Mac's, not the links to them).
+    pub shares: Vec<Share>,
+    /// perp-sandbox, when each `smbd` runs in its profile.
+    pub sandbox: Option<PathBuf>,
 }
 
 /// Serves connections to [`SmbServer::socket`]; stops listening, and stops
@@ -327,11 +339,42 @@ impl SmbServer {
         )
     }
 
+    /// What runs `smbd` for one connection: in its sandbox (perp-sandbox's
+    /// `smbd` profile: its private folder, and the shared folders, read
+    /// only or not) when there is one.
+    pub fn smbd_argv(&self) -> Vec<std::ffi::OsString> {
+        let mut argv: Vec<std::ffi::OsString> = Vec::new();
+        if let Some(sandbox) = &self.sandbox {
+            argv.push(sandbox.into());
+            argv.extend(["--profile", "smbd", "--param"].map(Into::into));
+            let mut dir = std::ffi::OsString::from("SMB_DIR=");
+            dir.push(&self.dir);
+            argv.push(dir);
+            for share in &self.shares {
+                argv.push(
+                    if share.read_only {
+                        "--read"
+                    } else {
+                        "--read-write"
+                    }
+                    .into(),
+                );
+                argv.push(share.path.clone().into());
+            }
+            argv.push("--".into());
+        }
+        argv.push(self.smbd.clone().into());
+        argv.push("-s".into());
+        argv.push(self.conf.clone().into());
+        argv
+    }
+
     /// `smbd` for one connection, which it reads on stdin and answers on
     /// stdout, in a session of its own.
     pub fn smbd_command(&self) -> io::Result<Command> {
-        let mut cmd = Command::new(&self.smbd);
-        cmd.arg("-s").arg(&self.conf);
+        let argv = self.smbd_argv();
+        let mut cmd = Command::new(&argv[0]);
+        cmd.args(&argv[1..]);
         let log = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -562,27 +605,32 @@ pub fn prepare(tools: &SmbTools, dir: &Path, shares: &[Share]) -> io::Result<Smb
         )));
     }
 
-    let launcher = dir.join("smbd.sh");
-    fs::write(
-        &launcher,
-        format!(
-            "#!/bin/sh\n# One SMB connection from the VM on stdin/stdout.\nexec {} -s {} 2>>{}\n",
-            sh_quote(&tools.smbd.to_string_lossy()),
-            sh_quote(&conf_path.to_string_lossy()),
-            sh_quote(&dir.join("smbd.stderr").to_string_lossy()),
-        ),
-    )?;
-    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700))?;
-
-    Ok(SmbServer {
+    let server = SmbServer {
         user,
         password,
         dir: dir.to_path_buf(),
-        launcher,
+        launcher: dir.join("smbd.sh"),
         smbd: tools.smbd.clone(),
         conf: conf_path,
         rpc: tools.rpc.clone(),
-    })
+        shares: shares.to_vec(),
+        sandbox: tools.sandbox.clone(),
+    };
+    let command: Vec<String> = server
+        .smbd_argv()
+        .iter()
+        .map(|a| sh_quote(&a.to_string_lossy()))
+        .collect();
+    fs::write(
+        &server.launcher,
+        format!(
+            "#!/bin/sh\n# One SMB connection from the VM on stdin/stdout.\nexec {} 2>>{}\n",
+            command.join(" "),
+            sh_quote(&dir.join("smbd.stderr").to_string_lossy()),
+        ),
+    )?;
+    fs::set_permissions(&server.launcher, fs::Permissions::from_mode(0o700))?;
+    Ok(server)
 }
 
 /// 32 random letters and digits (about 190 bits).
@@ -665,6 +713,8 @@ mod tests {
             smbd: "/usr/sbin/smbd".into(),
             conf: "/tmp/x/smb.conf".into(),
             rpc: None,
+            shares: shares(Path::new("/Users/ada")),
+            sandbox: None,
         };
         assert_eq!(server.guestfwd(), "tcp:10.0.2.4:445-cmd:/tmp/a,,b/smbd.sh");
         let server = SmbServer {
@@ -675,6 +725,33 @@ mod tests {
             server.guestfwd_unix(),
             "tcp:10.0.2.4:445-unix:/tmp/a,,b/conn.sock"
         );
+        // smbd alone, or in its sandbox with the shared folders.
+        assert_eq!(
+            server.smbd_argv(),
+            ["/usr/sbin/smbd", "-s", "/tmp/x/smb.conf"]
+        );
+        let server = SmbServer {
+            sandbox: Some("/App/perp-sandbox".into()),
+            ..server
+        };
+        assert_eq!(
+            server.smbd_argv(),
+            [
+                "/App/perp-sandbox",
+                "--profile",
+                "smbd",
+                "--param",
+                "SMB_DIR=/tmp/a,b",
+                "--read-write",
+                "/Users/ada/home",
+                "--read",
+                "/Users/ada/old",
+                "--",
+                "/usr/sbin/smbd",
+                "-s",
+                "/tmp/x/smb.conf"
+            ]
+        );
         assert_eq!(SmbServer::unc("Home"), r"\\10.0.2.4\Home");
         assert!(!current_user().unwrap().is_empty());
     }
@@ -684,10 +761,13 @@ mod tests {
     /// Skipped without Samba and smbclient.
     #[test]
     fn serves_a_folder_like_windows_expects() {
-        let Some(tools) = SmbTools::discover() else {
+        let Some(mut tools) = SmbTools::discover() else {
             eprintln!("skipping: Samba (smbd, pdbedit) not found");
             return;
         };
+        // In its sandbox with PERP_SANDBOX (the macOS CI job sets it).
+        tools.sandbox = crate::tools::find_sandbox();
+        eprintln!("smbd sandbox: {:?}", tools.sandbox);
         let smbclient = std::env::var("PERP_SMBCLIENT").ok();
         let smbclient = smbclient
             .as_deref()
@@ -707,7 +787,10 @@ mod tests {
             fs::create_dir(&s.path).unwrap();
         }
         fs::write(shares[0].path.join("hello.txt"), "from the Mac").unwrap();
-        let server = prepare(&tools, &tmp.path().join("smb"), &shares).unwrap();
+        // As the engine names it: as the kernel sees it, which is what
+        // smbd's sandbox profile names.
+        let smb_dir = fs::canonicalize(tmp.path()).unwrap().join("smb");
+        let server = prepare(&tools, &smb_dir, &shares).unwrap();
         let mode = fs::metadata(&server.dir).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
         // As the engine does: Samba's RPC server for the run, if there is one.
@@ -889,8 +972,8 @@ mod tests {
             fs::read_to_string(shares[0].path.join("hello.txt")).unwrap(),
             "from the Mac"
         );
-        prepare(&tools, &tmp.path().join("smb"), &shares).unwrap();
-        prepare(&tools, &tmp.path().join("smb"), &shares).unwrap();
+        prepare(&tools, &smb_dir, &shares).unwrap();
+        prepare(&tools, &smb_dir, &shares).unwrap();
         assert!(shares[0].path.join("hello.txt").is_file());
     }
 }

@@ -228,16 +228,19 @@ fn prepare_shared_folders(
     bundle: &VmBundle,
     runtime: &perp_vm::RuntimePaths,
     platform: &Platform,
+    sandbox: Option<&std::path::Path>,
 ) -> Option<FileSharing> {
     use perp_qemu::smb;
     let folders = &bundle.config().sharing.folders;
     if folders.is_empty() {
         return None;
     }
-    let Some(tools) = smb::SmbTools::discover() else {
+    let Some(mut tools) = smb::SmbTools::discover() else {
         log("shared folders need Samba, which was not found: brew install samba");
         return None;
     };
+    // Each smbd in its own sandbox: its folder and the shared folders.
+    tools.sandbox = sandbox.map(Into::into);
     let shares: Vec<smb::Share> = folders
         .iter()
         .map(|f| smb::Share {
@@ -468,7 +471,12 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
 
     // What this QEMU can do (our build's patches).
     let version = perp_qemu::tools::qemu_version_text(&tools.qemu).unwrap_or_default();
-    let shared_folders = prepare_shared_folders(bundle, runtime, &platform.with_qemu(&version));
+    let shared_folders = prepare_shared_folders(
+        bundle,
+        runtime,
+        &platform.with_qemu(&version),
+        tools.sandbox.as_deref(),
+    );
     let resuming = bundle.is_suspended();
     let options = perp_qemu::LaunchOptions {
         guestfwd: shared_folders

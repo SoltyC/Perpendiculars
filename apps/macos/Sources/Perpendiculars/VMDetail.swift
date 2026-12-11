@@ -208,6 +208,9 @@ struct VMDetail: View {
                     Label(notice, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                 }
+                if vm.isRunning {
+                    AgentBanner(vm: vm)
+                }
                 if vm.canUpdateGuestTools {
                     HStack {
                         Label("Newer guest tools came with this version of Perpendiculars.",
@@ -439,6 +442,33 @@ struct ScreenPreview: View {
             while !Task.isCancelled && vm.isRunning && vm.screen == nil {
                 await library.refreshScreen(vm)
                 try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+}
+
+/// Shows that an AI agent is using the VM, with Stop: the person always
+/// sees and can end it (ADR 0006).
+struct AgentBanner: View {
+    @EnvironmentObject private var library: Library
+    let vm: VMSummary
+
+    var body: some View {
+        if let agent = vm.agent {
+            HStack {
+                Label("An AI agent (\(agent.client)) is using Windows", systemImage: "sparkles")
+                    .foregroundStyle(.purple)
+                Button("Stop", role: .destructive) { library.stopAgent(vm) }
+                    .controlSize(.small)
+                    .help("End the agent\u{2019}s session. Agents can\u{2019}t use this VM again until you allow them.")
+            }
+        } else if vm.agentsStopped == true {
+            HStack {
+                Label("You stopped AI agents for this VM.", systemImage: "hand.raised")
+                    .foregroundStyle(.secondary)
+                    .font(.callout)
+                Button("Allow Again") { library.allowAgentsAgain(vm) }
+                    .controlSize(.small)
             }
         }
     }

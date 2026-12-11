@@ -15,7 +15,11 @@ struct MenuBarContent: View {
             Text("No Windows VMs")
         }
         ForEach(library.vms) { vm in
-            Menu("\(vm.name): \(vm.stateLabel)") {
+            Menu("\(vm.name): \(vm.stateLabel)\(vm.agent != nil ? " \u{2014} AI agent" : "")") {
+                if vm.agent != nil {
+                    Button("Stop the AI Agent") { library.stopAgent(vm) }
+                    Divider()
+                }
                 if vm.isStopped {
                     Button(vm.isSuspended ? "Resume" : "Start") {
                         library.start(vm)

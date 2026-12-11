@@ -29,6 +29,16 @@ struct SettingsSheet: View {
         max(Int((library.host?.maxMemoryMib ?? 16384) / 1024), original.memoryGiB)
     }
     private var changes: [String]? { settings.arguments(name: vm.name, from: original) }
+    private var agentChanges: [String]? { settings.agentArguments(name: vm.name, from: original) }
+
+    private func agentScope(_ scope: String) -> Binding<Bool> {
+        Binding(
+            get: { settings.agentScopes.contains(scope) },
+            set: { on in
+                if on { settings.agentScopes.insert(scope) } else { settings.agentScopes.remove(scope) }
+            }
+        )
+    }
 
     private var displayFooter: String {
         if vm.installPending {
@@ -151,6 +161,17 @@ struct SettingsSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 Section {
+                    Toggle("See the screen and the VM\u{2019}s status", isOn: agentScope("observe"))
+                    Toggle("Use Windows: keyboard, pointer and apps", isOn: agentScope("operate"))
+                    Toggle("Start, shut down and suspend the VM", isOn: agentScope("lifecycle"))
+                } header: {
+                    Text("AI agents")
+                } footer: {
+                    Text("What an AI agent connected with perp-mcp may do with this VM (none until you allow it). While one does, the VM\u{2019}s page and window say so, with a Stop button; moving the mouse or typing in Windows pauses it. perpctl agent \u{201C}\(vm.name)\u{201D} --log lists what agents did.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Section {
                     Toggle("Windows can reach services on this Mac", isOn: $settings.reachMac)
                 } footer: {
                     Text("Programs on this Mac that only accept connections from the Mac itself, such as a development web server or a database, become reachable from Windows at 10.0.2.2. Leave this off unless Windows needs one of them. Shared folders and port forwarding work either way.")
@@ -227,7 +248,9 @@ struct SettingsSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button("Save") { save() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(changes == nil || saving || !vm.isStopped || vm.isSuspended
+                    // What agents may do can change while the VM runs.
+                    .disabled((changes == nil && agentChanges == nil) || saving
+                              || (changes != nil && (!vm.isStopped || vm.isSuspended))
                               || settings.forwards.contains { !$0.isValid })
             }
             .padding()
@@ -248,13 +271,14 @@ struct SettingsSheet: View {
     }
 
     private func save() {
-        guard let changes else { return }
+        guard changes != nil || agentChanges != nil else { return }
         saving = true
         failure = nil
         Task {
             defer { saving = false }
             do {
-                try await library.apply(changes)
+                if let changes { try await library.apply(changes) }
+                if let agentChanges { try await library.apply(agentChanges) }
                 dismiss()
             } catch {
                 failure = error.localizedDescription

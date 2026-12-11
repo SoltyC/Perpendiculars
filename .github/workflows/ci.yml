@@ -376,7 +376,7 @@ jobs:
           apps/macos/build-app.sh --skip-cargo --out build
       # Tarballs keep the executable bits and signatures that artifact zips drop.
       - run: |
-          tar -czf perpctl-macos-arm64.tar.gz -C target/release perpctl perp-engine perp-sandbox
+          tar -czf perpctl-macos-arm64.tar.gz -C target/release perpctl perp-engine perp-sandbox perp-mcp
           tar -czf Perpendiculars-app.tar.gz -C build Perpendiculars.app
       - uses: actions/upload-artifact@v4
         with:

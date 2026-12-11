@@ -21,6 +21,7 @@ path = "src/bin/perp-engine.rs"
 anyhow.workspace = true
 clap.workspace = true
 libc.workspace = true
+perp-client.workspace = true
 perp-engine = { path = "../../engine/perp-engine" }
 perp-engine-api.workspace = true
 perp-proto.workspace = true

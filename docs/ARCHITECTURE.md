@@ -79,6 +79,7 @@ the rust-vmm project, Cloud Hypervisor, libkrun.
 | Guest agent and service | Rust (`windows-rs`), cross-compiled to `aarch64-pc-windows-msvc` | One language with the engine; no runtime to install |
 | Guest installer | WiX (MSI), signed | Silent install during setup, clean upgrades |
 | CLI | Rust (`perpctl`) talking to the same Engine API | First UI, then scripting and automation |
+| AI agents | Rust (`perp-mcp`, an MCP server on stdio) on an agent session of the Engine API | Off until the owner allows scopes; the app shows it and can stop it ([ADR 0006](decisions/0006-agent-control-over-mcp.md)) |
 
 ### Proposed repository layout
 
@@ -101,6 +102,9 @@ perpendiculars/
 │  ├─ drivers/            driver sources (ours) and pinned third-party drivers
 │  └─ installer/          WiX MSI + guest tools ISO builder
 ├─ tools/perpctl/         command-line tool (and the perp-engine binary)
+├─ tools/perp-client/     what perpctl and perp-mcp share (finding, starting, stopping VMs)
+├─ tools/perp-mcp/        MCP server for AI agents
+├─ tools/perp-sandbox/    runs helpers in their Seatbelt profiles
 ├─ tools/perp-probe/      chip and Hypervisor.framework capability probe
 ├─ spikes/                throwaway experiments (Stage 0)
 ├─ ci/                    build, signing, notarization, test-farm scripts

@@ -42,6 +42,13 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
     /// Windows may reach services on the Mac's localhost (missing from
     /// older perpctl versions, which had no say: they could).
     public let reachMac: Bool?
+    /// What AI agents may do: "observe", "operate", "lifecycle" (missing
+    /// from older perpctl versions, which had no agents).
+    public let agentScopes: [String]?
+    /// While running: the AI agent using the VM.
+    public let agent: AgentSessionStatus?
+    /// While running: the person stopped AI agents.
+    public let agentsStopped: Bool?
     /// Mac folders Windows sees as drives.
     public let sharedFolders: [SharedFolderSetting]?
     /// While running: the engine's socket, for keyboard and mouse input.
@@ -421,6 +428,15 @@ public enum PowerChoice: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// An AI agent using a VM through perp-mcp.
+public struct AgentSessionStatus: Codable, Hashable, Sendable {
+    /// The agent's name for itself, e.g. "claude-code".
+    public let client: String
+    /// Seconds since it began.
+    public let secs: UInt64
+    public let scopes: [String]
+}
+
 public struct VMSettings: Equatable, Sendable {
     public static let gib: UInt64 = 1024 * 1024 * 1024
 
@@ -438,6 +454,8 @@ public struct VMSettings: Equatable, Sendable {
     /// virtio-gpu: Windows follows the window's size.
     public var resizableDisplay: Bool
     public var power: PowerChoice
+    /// What AI agents may do (see `AgentScope`).
+    public var agentScopes: Set<String>
 
     public init(_ vm: VMSummary) {
         cpus = vm.cpus
@@ -450,6 +468,19 @@ public struct VMSettings: Equatable, Sendable {
         fastDisk = vm.wantsFastDisk
         resizableDisplay = vm.resizableDisplay
         power = PowerChoice(rawValue: vm.power ?? "") ?? .balanced
+        agentScopes = Set(vm.agentScopes ?? [])
+    }
+
+    /// The scopes in the order perpctl lists them.
+    public static let agentScopeOrder = ["observe", "operate", "lifecycle"]
+
+    /// Arguments for `perpctl agent` that change what agents may do, or nil
+    /// when that did not change. Unlike `arguments`, works while the VM runs.
+    public func agentArguments(name: String, from original: VMSettings) -> [String]? {
+        guard agentScopes != original.agentScopes else { return nil }
+        if agentScopes.isEmpty { return ["agent", name, "--off"] }
+        let scopes = VMSettings.agentScopeOrder.filter(agentScopes.contains)
+        return ["agent", name, "--allow", scopes.joined(separator: ",")]
     }
 
     /// Arguments for `perpctl` that change `original` into these settings,

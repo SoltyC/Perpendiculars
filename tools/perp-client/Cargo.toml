@@ -1,0 +1,15 @@
+[package]
+name = "perp-client"
+description = "What perpctl and perp-mcp share: finding VMs, and starting, stopping and talking to their engines"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+perp-engine-api.workspace = true
+perp-qemu.workspace = true
+perp-vm.workspace = true

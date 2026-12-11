@@ -54,6 +54,8 @@ final class PerpKitTests: XCTestCase {
         "display": "headless",
         "port_forwards": [{"protocol": "tcp", "host_port": 13389, "guest_port": 3389}],
         "reach_mac": true,
+        "agent_scopes": ["observe"],
+        "agent": {"client": "claude-code", "secs": 42, "scopes": ["observe"]},
         "snapshots": [
           {"id": "3f9c2a1b", "name": "Clean install", "created": 1796866020, "install_pending": false}
         ]
@@ -210,6 +212,17 @@ final class PerpKitTests: XCTestCase {
         battery.power = .battery
         XCTAssertEqual(battery.arguments(name: "Windows 11", from: win), ["set", "Windows 11", "--power", "battery"])
 
+        // AI agents: none until allowed; changed with perpctl agent.
+        XCTAssertTrue(win.agentScopes.isEmpty)
+        XCTAssertNil(win.agentArguments(name: "Windows 11", from: win))
+        var agents = win
+        agents.agentScopes = ["operate", "observe"]
+        XCTAssertNil(agents.arguments(name: "Windows 11", from: win))
+        XCTAssertEqual(agents.agentArguments(name: "Windows 11", from: win),
+                       ["agent", "Windows 11", "--allow", "observe,operate"])
+        XCTAssertEqual(win.agentArguments(name: "Windows 11", from: agents),
+                       ["agent", "Windows 11", "--off"])
+
         // Reaching the Mac's localhost: off unless perpctl says on.
         XCTAssertFalse(win.reachMac)
         var reach = win
@@ -235,6 +248,9 @@ final class PerpKitTests: XCTestCase {
         let fresh = VMSettings(vms[1])
         XCTAssertEqual(fresh.display, .headless)
         XCTAssertTrue(fresh.reachMac)
+        XCTAssertEqual(fresh.agentScopes, ["observe"])
+        XCTAssertEqual(vms[1].agent?.client, "claude-code")
+        XCTAssertNil(vms[0].agent)
         var qemu = fresh
         qemu.display = .qemuWindow
         XCTAssertEqual(qemu.arguments(name: "Fresh", from: fresh), ["set", "Fresh", "--qemu-window"])

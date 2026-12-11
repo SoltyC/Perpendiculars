@@ -167,6 +167,19 @@ instant and use space only for what changes afterwards:
 ./target/release/perpctl snapshot restore "Windows 11" "Clean install"
 ```
 
+An AI agent can use a VM through `perp-mcp`, an MCP server, once you allow
+it (nothing until then; **AI agents** in the VM's settings in the app):
+`observe` (status and screenshots), `operate` (keyboard, pointer, apps) and
+`lifecycle` (start, shut down, suspend). While an agent is connected the
+app shows it, with **Stop**; your own typing or mouse pauses the agent's,
+and every call goes in an audit log:
+
+```bash
+./target/release/perpctl agent "Windows 11" --allow observe,operate
+claude mcp add windows -- "$PWD/target/release/perp-mcp" --vm "Windows 11"
+./target/release/perpctl agent "Windows 11" --log
+```
+
 ## Documents
 
 | Document | What it covers |

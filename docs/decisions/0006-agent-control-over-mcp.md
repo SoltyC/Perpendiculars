@@ -174,7 +174,18 @@ next.
 1. `perp-client` crate; `perp-mcp` with the scope setting, audit log and
    the tools the Engine API already supports: lifecycle, screenshot,
    pointer, keys, apps, open. Agents can drive Windows from here, by
-   pixels. The app's banner and Stop button.
+   pixels. The app's banner and Stop button. **Done** (fifth session):
+   `tools/perp-client`, `tools/perp-mcp` (rmcp ~3.13, stdio), the
+   `agent_control` scopes (`perpctl agent`, the app's Settings), the
+   engine's agent session (`engine/perp-engine/src/control.rs`: scopes
+   checked again per request, one agent, Stop, the person's input wins
+   for 3 s), the audit log (`logs/agent.log`) and the banner with Stop
+   (VM page, screen window, menu bar). Tools: `vm_status`, `screenshot`,
+   `click`, `move_pointer`, `drag`, `scroll`, `press_keys`, `list_apps`,
+   `open_app`, `open_file`, `start_vm`, `shut_down_vm`, `suspend_vm`.
+   `perp-mcp` serves one VM (`--vm`), so `list_vms` is not offered. Not
+   yet: its own Seatbelt profile (with ADR 0005 step 3), resources, and
+   progress notifications.
 2. The guest agent's `type_text`, `press_keys` and `list_windows`/focus;
    "screen settled" in the engine; action-then-screenshot.
 3. UI Automation (`automation` feature): tree, find, act, wait. The

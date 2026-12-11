@@ -34,7 +34,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$cargo_build" = 1 ]; then
-  (cd "$root" && cargo build --release -p perpctl -p perp-sandbox)
+  (cd "$root" && cargo build --release -p perpctl -p perp-sandbox -p perp-mcp)
 fi
 swift build -c release --package-path "$here"
 bin="$(swift build -c release --package-path "$here" --show-bin-path)"
@@ -45,7 +45,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$here/Info.plist" "$app/Contents/Info.plist"
 cp "$bin/Perpendiculars" "$app/Contents/MacOS/Perpendiculars"
 cp "$root/target/release/perpctl" "$root/target/release/perp-engine" \
-  "$root/target/release/perp-sandbox" "$app/Contents/MacOS/"
+  "$root/target/release/perp-sandbox" "$root/target/release/perp-mcp" "$app/Contents/MacOS/"
 if [ -n "$tools" ]; then
   mkdir -p "$app/Contents/Resources/GuestTools"
   cp "$tools/perp-service.exe" "$app/Contents/Resources/GuestTools/"

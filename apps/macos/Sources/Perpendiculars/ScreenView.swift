@@ -35,6 +35,15 @@ struct ScreenWindow: View {
                         .padding(10)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
                 }
+                if vm.agent != nil {
+                    VStack {
+                        AgentBanner(vm: vm)
+                            .padding(8)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                            .padding(8)
+                        Spacer()
+                    }
+                }
             } else {
                 VStack(spacing: 12) {
                     Image(systemName: vm?.isStopped ?? true ? "power" : "hourglass")

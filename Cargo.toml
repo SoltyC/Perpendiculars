@@ -9,6 +9,8 @@ members = [
     "engine/qemu",
     "engine/perp-engine",
     "tools/perpctl",
+    "tools/perp-client",
+    "tools/perp-mcp",
     "tools/perp-sandbox",
     "guest/windows/service",
 ]
@@ -28,6 +30,7 @@ perp-proto = { path = "core/proto" }
 perp-clipboard = { path = "core/clipboard" }
 perp-engine-api = { path = "engine/api" }
 perp-qemu = { path = "engine/qemu" }
+perp-client = { path = "tools/perp-client" }
 perp-service = { path = "guest/windows/service" }
 
 anyhow = "1"

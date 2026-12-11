@@ -127,6 +127,33 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         paths: Vec<String>,
     },
+    /// Makes this connection an AI agent's (`perp-mcp`): from now on each
+    /// request on it must be within the scopes the owner allowed in the
+    /// VM's config, read afresh now, and the app shows that an agent is
+    /// using the VM. One agent at a time; the session ends with the
+    /// connection. Returns [`AgentSession`]. Errors: "agent_off" (the owner
+    /// allows no agents), "agent_busy" (another agent has the VM),
+    /// "agent_stopped" (the person pressed Stop).
+    AgentBegin {
+        /// Who is asking, for the person to see (the MCP client's name).
+        client: String,
+    },
+    /// The person stops the agent: its session ends, and agents are
+    /// refused until [`Request::AgentAllow`] or the VM's next start. Not
+    /// for agents.
+    AgentStop,
+    /// Lets agents in again after [`Request::AgentStop`]. Not for agents.
+    AgentAllow,
+}
+
+/// An AI agent's session (see [`Request::AgentBegin`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSession {
+    pub client: String,
+    /// Seconds since it began.
+    pub secs: u64,
+    /// What it may do: "observe", "operate", "lifecycle".
+    pub scopes: Vec<String>,
 }
 
 /// An app in Windows' Start menu.
@@ -402,6 +429,12 @@ pub struct Status {
     /// While Windows installs (first boot until the guest tools connect).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install: Option<InstallProgress>,
+    /// An AI agent is using the VM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentSession>,
+    /// The person stopped agents for this run (see [`Request::AgentStop`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agents_stopped: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -769,6 +802,8 @@ mod tests {
                     install: None,
                     guest: None,
                     display: None,
+                    agent: None,
+                    agents_stopped: false,
                 })
                 .unwrap()),
                 _ => Err(ApiError::new("unsupported", "nope")),

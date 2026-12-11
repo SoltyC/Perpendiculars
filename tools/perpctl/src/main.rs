@@ -7,26 +7,24 @@
 //! it stays as the scripting interface. It talks to each VM's engine process
 //! through the Engine API, exactly like the app will.
 
-use std::fs::OpenOptions;
 use std::io::{BufRead, IsTerminal, Write};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 mod diagnose;
 mod doctor;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
-use perp_engine_api::{ClientError, EngineClient, Request, VmState};
+use perp_engine_api::{EngineClient, Request, VmState};
 use perp_unattend::answer::{self, Edition, LocalAccount, Locale, ProductKey, UnattendOptions};
 use perp_unattend::iso::{self, WindowsIsoKind};
 use perp_unattend::media::{self, SetupMediaContents};
 use perp_unattend::timezone;
 use perp_vm::config::{
-    DiskInterface, DisplayAdapter, DisplayMode, Media, MediaKind, PortForward, PowerProfile,
-    Protocol, ScreenSize, VmOptions,
+    AgentControl, DiskInterface, DisplayAdapter, DisplayMode, Media, MediaKind, PortForward,
+    PowerProfile, Protocol, ScreenSize, VmOptions,
 };
 use perp_vm::size::{MIB, format_size, parse_size};
 use perp_vm::snapshot::format_utc;
@@ -185,6 +183,10 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// What AI agents may do with a VM through perp-mcp (off until you
+    /// allow it), and stopping one. Without options: what is allowed, and
+    /// the agent using the VM now.
+    Agent(AgentArgs),
     /// Delete a VM and its disk. This cannot be undone.
     Delete {
         name: String,
@@ -359,6 +361,30 @@ struct CreateArgs {
 }
 
 #[derive(Args)]
+struct AgentArgs {
+    name: String,
+    /// Allow agents these scopes, e.g. observe,operate: observe (status and
+    /// screen), operate (keyboard, pointer, apps), lifecycle (start, shut
+    /// down, suspend). Takes effect at an agent's next connection.
+    #[arg(long, value_name = "SCOPES", conflicts_with_all = ["off", "stop", "allow_again", "log"])]
+    allow: Option<String>,
+    /// Allow agents nothing (the default), and end the session of any
+    /// agent using the VM now.
+    #[arg(long, conflicts_with_all = ["stop", "allow_again", "log"])]
+    off: bool,
+    /// Stop the agent using the VM now; agents are refused until
+    /// --allow-again or the VM's next start.
+    #[arg(long, conflicts_with_all = ["allow_again", "log"])]
+    stop: bool,
+    /// Let agents in again after --stop.
+    #[arg(long, conflicts_with = "log")]
+    allow_again: bool,
+    /// Show the last N things agents did (the audit log).
+    #[arg(long, value_name = "N", num_args = 0..=1, default_missing_value = "40")]
+    log: Option<usize>,
+}
+
+#[derive(Args)]
 struct SetArgs {
     name: String,
     #[arg(long)]
@@ -504,11 +530,12 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Logs { name, lines } => logs(&name, lines),
         Cmd::Diagnose { name, output, json } => diagnose_vm(&name, output, json),
         Cmd::Delete { name, yes } => delete(&name, yes),
+        Cmd::Agent(a) => agent(a),
     }
 }
 
 fn find(name: &str) -> Result<VmBundle> {
-    Ok(VmBundle::find(&paths::library_dir(), name)?)
+    perp_client::find(name)
 }
 
 // ---------------------------------------------------------------- info
@@ -972,93 +999,38 @@ fn default_locale() -> String {
 
 // ---------------------------------------------------------------- start / stop
 
-fn engine_binary() -> Result<PathBuf> {
-    if let Some(p) = std::env::var_os("PERP_ENGINE") {
-        return Ok(p.into());
-    }
-    let exe = std::env::current_exe()?;
-    let sibling = exe.parent().map(|d| d.join("perp-engine"));
-    if let Some(p) = sibling.filter(|p| p.is_file()) {
-        return Ok(p);
-    }
-    bail!("perp-engine not found next to perpctl; set PERP_ENGINE")
-}
-
 fn start(name: &str) -> Result<()> {
     let bundle = find(name)?;
-    if bundle.is_running() {
-        println!("\"{name}\" is already running");
-        return Ok(());
-    }
-    let runtime = bundle.runtime_paths()?;
-    std::fs::create_dir_all(bundle.logs_dir())?;
-    let log_path = bundle.logs_dir().join("engine.log");
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)?;
-    let mut child = Command::new(engine_binary()?)
-        .arg(bundle.root())
-        .stdin(Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log)
-        // Own process group: closing the terminal does not stop the VM.
-        .process_group(0)
-        .spawn()
-        .context("starting perp-engine")?;
-
-    // Loading a saved state can take a while for a VM with lots of memory.
-    let resuming = bundle.is_suspended();
-    if resuming {
+    if bundle.is_suspended() && !bundle.is_running() {
         println!("Resuming \"{name}\" where it left off…");
     }
-    let wait = Duration::from_secs(if resuming { 660 } else { 60 });
-    let deadline = Instant::now() + wait;
-    loop {
-        if let Some(status) = child.try_wait()? {
-            bail!(
-                "the VM did not start ({status}). End of {}:\n{}",
-                log_path.display(),
-                perp_qemu::vm::tail(&log_path, 25)
-            );
-        }
-        if let Ok(mut client) = EngineClient::connect(&runtime.engine_socket)
-            && let Ok(st) = client.status()
-        {
-            println!("\"{name}\" is {} ({})", st.state, st.accelerator);
-            if bundle.config().display.mode == DisplayMode::Window {
-                println!(
-                    "Its screen is in the Perpendiculars app. Without the app: perpctl set \"{name}\" --qemu-window"
-                );
-            }
-            if st.watching_installer_prompt {
-                println!("First boot: Windows Setup starts by itself and needs no input.");
-                println!(
-                    "With the guest tools, the setup discs are removed by themselves the first time you stop it after Windows is installed."
-                );
-                println!(
-                    "Without them, when Windows is installed: perpctl stop \"{name}\" && perpctl finish-setup \"{name}\""
-                );
-            }
+    let st = match perp_client::start(&bundle)? {
+        perp_client::Started::AlreadyRunning => {
+            println!("\"{name}\" is already running");
             return Ok(());
         }
-        if Instant::now() >= deadline {
-            bail!(
-                "the engine did not answer within {} s; see {}",
-                wait.as_secs(),
-                log_path.display()
-            );
-        }
-        std::thread::sleep(Duration::from_millis(100));
+        perp_client::Started::Started(st) => st,
+    };
+    println!("\"{name}\" is {} ({})", st.state, st.accelerator);
+    if bundle.config().display.mode == DisplayMode::Window {
+        println!(
+            "Its screen is in the Perpendiculars app. Without the app: perpctl set \"{name}\" --qemu-window"
+        );
     }
+    if st.watching_installer_prompt {
+        println!("First boot: Windows Setup starts by itself and needs no input.");
+        println!(
+            "With the guest tools, the setup discs are removed by themselves the first time you stop it after Windows is installed."
+        );
+        println!(
+            "Without them, when Windows is installed: perpctl stop \"{name}\" && perpctl finish-setup \"{name}\""
+        );
+    }
+    Ok(())
 }
 
 fn connect(bundle: &VmBundle) -> Result<EngineClient> {
-    let runtime = bundle.runtime_paths()?;
-    EngineClient::connect(&runtime.engine_socket).map_err(|e| match e {
-        ClientError::NotRunning => anyhow!("\"{}\" is not running", bundle.config().name),
-        e => e.into(),
-    })
+    perp_client::connect(bundle)
 }
 
 fn simple(name: &str, request: Request, done: &str) -> Result<()> {
@@ -1193,28 +1165,7 @@ fn pick_app<'a>(
     apps: &'a [perp_engine_api::WindowsApp],
     wanted: &str,
 ) -> Result<&'a perp_engine_api::WindowsApp> {
-    if let Some(app) = apps.iter().find(|a| a.id == wanted) {
-        return Ok(app);
-    }
-    let lower = wanted.to_lowercase();
-    if let Some(app) = apps.iter().find(|a| a.name.to_lowercase() == lower) {
-        return Ok(app);
-    }
-    let starting: Vec<_> = apps
-        .iter()
-        .filter(|a| a.name.to_lowercase().starts_with(&lower))
-        .collect();
-    match starting.as_slice() {
-        [one] => Ok(one),
-        [] => bail!("Windows has no app called \"{wanted}\" (perpctl apps lists them)"),
-        many => bail!(
-            "\"{wanted}\" could be {}",
-            many.iter()
-                .map(|a| format!("\"{}\"", a.name))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    }
+    perp_client::pick_app(apps, wanted).map_err(|e| anyhow!("{e} (perpctl apps lists them)"))
 }
 
 fn open(name: &str, paths: Vec<PathBuf>, app: Option<&str>, json: bool) -> Result<()> {
@@ -1285,73 +1236,119 @@ fn screenshot(name: &str, output: Option<PathBuf>) -> Result<()> {
 
 fn suspend(name: &str) -> Result<()> {
     let bundle = find(name)?;
-    if !bundle.is_running() {
-        if bundle.is_suspended() {
-            println!("\"{name}\" is already suspended");
-            return Ok(());
-        }
-        bail!("\"{name}\" is not running");
+    if bundle.is_running() {
+        println!("Saving \"{name}\"…");
     }
-    connect(&bundle)?.call(&Request::Suspend)?;
-    println!("Saving \"{name}\"…");
-    let deadline = Instant::now() + Duration::from_secs(660);
-    while bundle.is_running() {
-        if Instant::now() >= deadline {
-            bail!("\"{name}\" is still saving after 11 minutes; see perpctl logs \"{name}\"");
-        }
-        std::thread::sleep(Duration::from_millis(200));
+    match perp_client::suspend(&bundle)? {
+        perp_client::Suspended::AlreadySuspended => println!("\"{name}\" is already suspended"),
+        perp_client::Suspended::Suspended => println!(
+            "\"{name}\" is suspended; perpctl start \"{name}\" carries on where it left off"
+        ),
     }
-    if !bundle.is_suspended() {
-        bail!(
-            "\"{name}\" stopped without saving; see perpctl logs \"{name}\":\n{}",
-            perp_qemu::vm::tail(&bundle.logs_dir().join("engine.log"), 10)
-        );
-    }
-    println!("\"{name}\" is suspended; perpctl start \"{name}\" carries on where it left off");
     Ok(())
 }
 
 fn stop(name: &str, force: bool, timeout: u64) -> Result<()> {
     let bundle = find(name)?;
-    if !bundle.is_running() {
-        if bundle.is_suspended() {
-            if !force {
-                bail!(
-                    "\"{name}\" is suspended. Start it and shut Windows down, or discard what was open in Windows with --force"
-                );
-            }
-            std::fs::remove_file(bundle.saved_state_path()).context("deleting the saved state")?;
-            println!("Discarded the saved state of \"{name}\"; it starts afresh next time");
-            return Ok(());
-        }
-        println!("\"{name}\" is not running");
-        return Ok(());
-    }
-    let mut client = connect(&bundle)?;
-    if force {
-        client.call(&Request::ForceStop)?;
-    } else {
-        client.call(&Request::Shutdown { reboot: false })?;
-        println!("Asked Windows to shut down…");
-    }
-    drop(client);
-    let wait = if force {
-        Duration::from_secs(15)
-    } else {
-        Duration::from_secs(timeout)
-    };
-    let deadline = Instant::now() + wait;
-    while bundle.is_running() {
-        if Instant::now() >= deadline {
+    if !bundle.is_running() && bundle.is_suspended() {
+        if !force {
             bail!(
-                "\"{name}\" is still running after {} s; use --force to turn it off",
-                wait.as_secs()
+                "\"{name}\" is suspended. Start it and shut Windows down, or discard what was open in Windows with --force"
             );
         }
-        std::thread::sleep(Duration::from_millis(200));
+        std::fs::remove_file(bundle.saved_state_path()).context("deleting the saved state")?;
+        println!("Discarded the saved state of \"{name}\"; it starts afresh next time");
+        return Ok(());
     }
-    println!("\"{name}\" stopped");
+    if bundle.is_running() && !force {
+        println!("Asking Windows to shut down…");
+    }
+    match perp_client::stop(&bundle, force, Duration::from_secs(timeout))? {
+        perp_client::Stopped::NotRunning => println!("\"{name}\" is not running"),
+        perp_client::Stopped::Stopped => println!("\"{name}\" stopped"),
+    }
     Ok(())
+}
+
+// ---------------------------------------------------------------- agents
+
+fn agent(a: AgentArgs) -> Result<()> {
+    let name = &a.name;
+    let mut bundle = find(name)?;
+    if let Some(n) = a.log {
+        let path = bundle.logs_dir().join("agent.log");
+        if !path.exists() {
+            println!("No agent has used \"{name}\"");
+            return Ok(());
+        }
+        print!("{}", perp_qemu::vm::tail(&path, n));
+        return Ok(());
+    }
+    if let Some(scopes) = &a.allow {
+        let allowed = AgentControl::parse(scopes).map_err(|e| anyhow!(e))?;
+        bundle.config_mut().agent_control = allowed;
+        bundle.save()?;
+        println!(
+            "AI agents may now: {} (at their next connection)",
+            bundle.config().agent_control.describe()
+        );
+        return Ok(());
+    }
+    if a.off {
+        bundle.config_mut().agent_control = AgentControl::default();
+        bundle.save()?;
+        if bundle.is_running() {
+            // End any session now; the config refuses the next one.
+            let mut client = connect(&bundle)?;
+            client.call(&Request::AgentStop)?;
+            client.call(&Request::AgentAllow)?;
+        }
+        println!("AI agents may not use \"{name}\"");
+        return Ok(());
+    }
+    if a.stop || a.allow_again {
+        let mut client = connect(&bundle)?;
+        if a.stop {
+            client.call(&Request::AgentStop)?;
+            println!(
+                "Stopped: agents may not use \"{name}\" until perpctl agent \"{name}\" --allow-again"
+            );
+        } else {
+            client.call(&Request::AgentAllow)?;
+            println!("Agents may use \"{name}\" again");
+        }
+        return Ok(());
+    }
+    let allowed = &bundle.config().agent_control;
+    println!("AI agents may: {}", allowed.describe());
+    if bundle.is_running()
+        && let Ok(st) = connect(&bundle).and_then(|mut c| Ok(c.status()?))
+    {
+        match st.agent {
+            Some(s) => println!(
+                "In use by {} for {} (may: {})",
+                s.client,
+                format_duration(s.secs),
+                s.scopes.join(", ")
+            ),
+            None if st.agents_stopped => {
+                println!("Stopped by you until perpctl agent \"{name}\" --allow-again")
+            }
+            None => println!("No agent is using it now"),
+        }
+    }
+    if allowed.is_off() {
+        println!("To allow: perpctl agent \"{name}\" --allow observe,operate");
+    }
+    Ok(())
+}
+
+fn format_duration(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs} s"),
+        60..3600 => format!("{} min", secs / 60),
+        _ => format!("{} h {} min", secs / 3600, secs % 3600 / 60),
+    }
 }
 
 // ---------------------------------------------------------------- status
@@ -1647,6 +1644,13 @@ struct VmSummary {
     port_forwards: Vec<PortForward>,
     /// Windows may reach services on the Mac's localhost.
     reach_mac: bool,
+    /// What AI agents may do: "observe", "operate", "lifecycle".
+    agent_scopes: Vec<String>,
+    /// While running: the AI agent using the VM.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent: Option<perp_engine_api::AgentSession>,
+    /// While running: the person stopped agents.
+    agents_stopped: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -1720,12 +1724,20 @@ fn summary(bundle: &VmBundle) -> VmSummary {
             .and_then(|s| s.guest.as_ref())
             .is_some_and(guest_tools_update_available),
         power_saving: st.as_ref().is_some_and(|s| s.power_saving),
-        guest: st.and_then(|s| s.guest),
+        guest: st.as_ref().and_then(|s| s.guest.clone()),
         display: cfg.display.mode.to_string(),
         display_adapter: cfg.display.adapter.as_str().into(),
         power: cfg.power.to_string(),
         port_forwards: cfg.network.port_forwards.clone(),
         reach_mac: cfg.network.reach_mac,
+        agent_scopes: cfg
+            .agent_control
+            .scopes
+            .iter()
+            .map(|s| s.as_str().into())
+            .collect(),
+        agent: st.as_ref().and_then(|s| s.agent.clone()),
+        agents_stopped: st.as_ref().is_some_and(|s| s.agents_stopped),
         shared_folders: cfg.sharing.folders.clone(),
         snapshots: bundle
             .snapshots()

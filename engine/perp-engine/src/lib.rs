@@ -26,6 +26,7 @@ use serde_json::Value;
 pub mod agent;
 pub mod apps;
 mod console;
+pub mod control;
 mod display;
 mod install;
 mod memory;
@@ -93,6 +94,8 @@ struct Shared {
     power_saving: bool,
     /// While Windows installs: where it is up to.
     install: Option<InstallTracker>,
+    /// AI agents' sessions (ADR 0006).
+    control: Arc<control::Control>,
 }
 
 #[derive(Debug)]
@@ -520,6 +523,7 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
         // Not known after a resume: the install's progress was in the
         // earlier run.
         install: (install_pending && !resuming).then(|| InstallTracker::new(Instant::now())),
+        control: Arc::default(),
     }));
 
     let listener = UnixListener::bind(&runtime.engine_socket)
@@ -590,9 +594,9 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
             Ok((stream, _)) => {
                 let _ = stream.set_nonblocking(false);
                 let shared = Arc::clone(&shared);
-                std::thread::spawn(move || {
-                    let _ = serve_connection(stream, |req| handle(&shared, req));
-                });
+                let control = Arc::clone(&lock(&shared).control);
+                let root = bundle.root().to_path_buf();
+                std::thread::spawn(move || serve_client(stream, &shared, &control, &root));
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
             Err(e) => log(format!("accept failed: {e}")),
@@ -1014,6 +1018,47 @@ fn answers_while_suspending(req: &Request) -> bool {
     matches!(req, Request::Hello | Request::Status | Request::ForceStop)
 }
 
+/// One client's connection. An AI agent's (after `AgentBegin`) is checked
+/// against what the owner allowed; anyone else's input makes the agent's
+/// wait (see [`control`]).
+fn serve_client(
+    stream: std::os::unix::net::UnixStream,
+    shared: &Mutex<Shared>,
+    control: &control::Control,
+    root: &Path,
+) {
+    let mut session: Option<u64> = None;
+    let _ = serve_connection(stream, |req| match (&req, session) {
+        (Request::AgentBegin { client }, None) => {
+            // What the owner allows now, not when the VM started.
+            let allowed = VmBundle::open(root)
+                .map(|b| b.config().agent_control.clone())
+                .unwrap_or_default();
+            session = Some(control.begin(client, allowed)?);
+            to_value(control.session())
+        }
+        (_, Some(id)) => {
+            control.check(id, &req)?;
+            handle(shared, req)
+        }
+        (Request::AgentStop, None) => {
+            control.stop();
+            Ok(Value::Null)
+        }
+        (Request::AgentAllow, None) => {
+            control.allow();
+            Ok(Value::Null)
+        }
+        (_, None) => {
+            control.person_used(&req);
+            handle(shared, req)
+        }
+    });
+    if let Some(id) = session {
+        control.end(id);
+    }
+}
+
 fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
     let mut sh = lock(shared);
     if sh.suspend.busy() && !answers_while_suspending(&req) {
@@ -1046,7 +1091,13 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
             install: sh.install.as_ref().map(InstallTracker::progress),
             guest: guest_status(&sh.agent),
             display: sh.display.as_ref().map(|d| d.status()),
+            agent: sh.control.session(),
+            agents_stopped: sh.control.stopped(),
         }),
+        // Answered per connection, in serve_client.
+        Request::AgentBegin { .. } | Request::AgentStop | Request::AgentAllow => Err(
+            ApiError::new("invalid", "agent sessions are per connection"),
+        ),
         Request::Pause => {
             sh.vm.pause().map_err(err)?;
             sh.state = VmState::Paused;

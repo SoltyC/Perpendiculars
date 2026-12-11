@@ -1,0 +1,28 @@
+[package]
+name = "perp-mcp"
+description = "MCP server that lets an AI agent use a Perpendiculars VM, within what its owner allows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+clap.workspace = true
+perp-client.workspace = true
+perp-engine-api.workspace = true
+perp-vm.workspace = true
+png = "0.18"
+# The MCP SDK; protocol revisions are what it negotiates. Pinned to a minor
+# version: MCP changes (ADR 0006).
+rmcp = { version = "~3.13", default-features = false, features = ["server", "transport-io"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "time"] }

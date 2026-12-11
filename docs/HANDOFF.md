@@ -719,9 +719,45 @@ owner's M4 test report doc either): ask the owner.
      runs it; the bundled-tools job boots with `PERP_SANDBOX` set, so
      the real swtpm runs in its profile. On failure both jobs print the
      unified log's Sandbox denials.
-   - Written without a Mac: whether `system.sb` imports from a profile
-     string, and whether swtpm needs more than the profile gives, is
-     settled by those CI jobs.
+   - On macOS CI (run 48697435638, macOS job): all six forbidden actions
+     were denied inside the profile and worked without it, the TPM state
+     stayed reachable, core dumps were off. `(import "system.sb")` works
+     from a profile string.
+8. **ADR 0006 step 1: agents over MCP.** The pieces:
+   - Config: `VmConfig::agent_control` (`AgentControl { scopes }`:
+     `observe`, `operate`, `lifecycle`; none by default).
+   - Engine (`control.rs`): `AgentBegin { client }` makes a connection an
+     agent's; the engine re-reads the scopes from config.json then, and
+     checks every later request on it (`scope_for`: Reset, ForceStop, USB,
+     tool updates and the person's controls are never the agent's). One
+     agent at a time. `AgentStop` (the person) ends it and refuses agents
+     until `AgentAllow` or the next start. Input from any other connection
+     makes the agent's input wait 3 s. `Status.agent` and
+     `agents_stopped`; begin, end and stop go in engine.log.
+   - `tools/perp-client`: find, connect, start, stop, suspend and
+     `pick_app`, moved out of perpctl (which keeps its messages).
+   - `perpctl agent NAME [--allow SCOPES | --off | --stop | --allow-again
+     | --log [N]]`; `list --json` has `agent_scopes`, `agent`,
+     `agents_stopped`. Scopes can change while the VM runs.
+   - `tools/perp-mcp`: `tools.rs` (the tools over a `Vm` trait, scopes
+     checked again, coordinates in the last screenshot's pixels and mapped
+     to the screen's, results that come from Windows labelled as data),
+     `live.rs` (the agent session; begun again after a restart),
+     `image.rs` (PNG/PPM decode, area-average shrink, PNG encode),
+     `keys.rs` (key names to Mac key codes, checked against `mac_to_xt`),
+     `audit.rs` (`logs/agent.log`, JSON lines, secret-looking arguments
+     redacted) and `mcp.rs` (rmcp's `ServerHandler`; tools run on
+     blocking threads).
+   - App: `AgentBanner` (VM page and screen window) with Stop / Allow
+     Again, a menu-bar item, and "AI agents" toggles in Settings (saved
+     with `perpctl agent`, also while running). Not built here: the macOS
+     CI job compiles and tests it.
+   - Tests: engine `control` unit tests; perp-mcp against a fake VM
+     (scopes listed and enforced, audit lines, coordinate mapping and
+     off-screen refusals, keys, drags, wheel, apps, files, Stop, a stopped
+     VM) and an MCP round trip over an in-memory pipe (initialize,
+     tools/list, an image result, a refused tool). Not run against a real
+     Windows: CHECKLIST row "An AI agent through perp-mcp".
 
 ## Where CI stands at handoff
 
@@ -762,8 +798,10 @@ owner's M4 test report doc either): ask the owner.
 
 0. Carry on with [ADR 0005](decisions/0005-protecting-the-mac.md)
    (accepted; steps 1 and 2 done, fifth session items 6 and 7) from step 3,
-   the QEMU profile (then smbd, then the engine), and [ADR 0006](decisions/0006-agent-control-over-mcp.md)
-   (accepted) from step 1, `perp-mcp`. See their "Order of work".
+   the QEMU profile (then smbd, the engine and perp-mcp), and
+   [ADR 0006](decisions/0006-agent-control-over-mcp.md) (accepted; step 1
+   done, item 8) from step 2: `type_text`, `press_keys` through the guest
+   agent, `list_windows`, "screen settled". See their "Order of work".
    Ask the owner for the round 2 bisect output and the balloon footprint
    measurement (fifth session, item 2) when they next test.
 1. The firmware hang under HVF (see "Start here"): get the owner's round 2

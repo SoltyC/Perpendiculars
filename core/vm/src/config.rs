@@ -52,6 +52,90 @@ pub struct VmConfig {
     /// How the VM trades speed for battery and sleep.
     #[serde(default, skip_serializing_if = "PowerProfile::is_default")]
     pub power: PowerProfile,
+    /// What AI agents may do with the VM through `perp-mcp`: nothing until
+    /// the owner allows it (docs/decisions/0006-agent-control-over-mcp.md).
+    #[serde(default, skip_serializing_if = "AgentControl::is_off")]
+    pub agent_control: AgentControl,
+}
+
+/// What an AI agent may do with a VM, by scope. No scopes: agents are off.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentControl {
+    #[serde(default)]
+    pub scopes: Vec<AgentScope>,
+}
+
+impl AgentControl {
+    pub fn is_off(&self) -> bool {
+        self.scopes.is_empty()
+    }
+
+    pub fn allows(&self, scope: AgentScope) -> bool {
+        self.scopes.contains(&scope)
+    }
+
+    /// "observe,operate" → those scopes, in the order of [`AgentScope::ALL`];
+    /// "off" or "" → none.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut scopes = Vec::new();
+        for word in text.split(',').map(str::trim).filter(|w| !w.is_empty()) {
+            if word == "off" || word == "none" {
+                continue;
+            }
+            let scope = AgentScope::parse(word).ok_or_else(|| {
+                format!(
+                    "unknown scope \"{word}\": use {}",
+                    AgentScope::ALL.map(AgentScope::as_str).join(", ")
+                )
+            })?;
+            if !scopes.contains(&scope) {
+                scopes.push(scope);
+            }
+        }
+        scopes.sort_by_key(|s| AgentScope::ALL.iter().position(|a| a == s));
+        Ok(Self { scopes })
+    }
+
+    /// "observe, operate", or "off".
+    pub fn describe(&self) -> String {
+        if self.is_off() {
+            return "off".into();
+        }
+        self.scopes
+            .iter()
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// A part of what an agent may do (ADR 0006).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentScope {
+    /// See the VM: its status and screen.
+    Observe,
+    /// Use Windows: keyboard, pointer, apps, opening shared files.
+    Operate,
+    /// Start, shut down and suspend the VM.
+    Lifecycle,
+}
+
+impl AgentScope {
+    pub const ALL: [AgentScope; 3] = [Self::Observe, Self::Operate, Self::Lifecycle];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Observe => "observe",
+            Self::Operate => "operate",
+            Self::Lifecycle => "lifecycle",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.as_str() == text)
+    }
 }
 
 /// How a VM trades speed against the Mac's battery and sleep.
@@ -462,6 +546,7 @@ impl VmConfig {
             },
             sharing: SharingConfig::default(),
             power: PowerProfile::default(),
+            agent_control: AgentControl::default(),
         };
         config.validate(host)?;
         Ok(config)
@@ -590,6 +675,35 @@ fn is_plain_file_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agents_are_off_until_allowed() {
+        let cfg = VmConfig::new_windows("W", &host(4, 4, 16), &VmOptions::default()).unwrap();
+        assert!(cfg.agent_control.is_off());
+        assert!(!cfg.to_json().contains("agent_control"));
+
+        let scopes = AgentControl::parse("lifecycle, observe,observe").unwrap();
+        assert_eq!(scopes.scopes, [AgentScope::Observe, AgentScope::Lifecycle]);
+        assert!(scopes.allows(AgentScope::Observe));
+        assert!(!scopes.allows(AgentScope::Operate));
+        assert_eq!(scopes.describe(), "observe, lifecycle");
+        assert!(AgentControl::parse("off").unwrap().is_off());
+        assert!(
+            AgentControl::parse("admin")
+                .unwrap_err()
+                .contains("observe, operate")
+        );
+
+        let mut on = cfg.clone();
+        on.agent_control = scopes;
+        let json = on.to_json();
+        assert!(
+            json.contains(r#""scopes": ["#) || json.contains(r#""scopes":["#),
+            "{json}"
+        );
+        let back: VmConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.agent_control, on.agent_control);
+    }
 
     fn host(perf: u32, eff: u32, mem_gib: u64) -> HostInfo {
         HostInfo {

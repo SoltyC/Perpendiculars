@@ -151,6 +151,9 @@ final class Library: ObservableObject {
     func finishSetup(_ vm: VMSummary) { perform(vm.name, ["finish-setup", vm.name]) }
     /// Installs the app's guest tools in Windows; they restart by themselves.
     func updateGuestTools(_ vm: VMSummary) { perform(vm.name, ["update-tools", vm.name]) }
+    /// Ends the AI agent's session; agents are refused until allowed again.
+    func stopAgent(_ vm: VMSummary) { perform(vm.name, ["agent", vm.name, "--stop"]) }
+    func allowAgentsAgain(_ vm: VMSummary) { perform(vm.name, ["agent", vm.name, "--allow-again"]) }
 
     func takeSnapshot(_ vm: VMSummary, named name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)

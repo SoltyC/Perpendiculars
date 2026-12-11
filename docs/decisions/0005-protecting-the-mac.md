@@ -216,8 +216,12 @@ planned.
    included) and the shared folders, each `--read` or `--read-write` as
    the VM says; no network beyond the connection it is handed. Both ways
    of starting it (the engine's listener, QEMU's `cmd:` launcher) go
-   through it. `samba-dcerpcd` (share listing, reached only through
-   `smbd`) still runs unsandboxed.
+   through it. **`samba-dcerpcd` done** too (`profiles/dcerpcd.sb`):
+   Samba's private folder, running only the `rpcd_*` programs of its own
+   installation (which inherit the profile), none of the shared folders,
+   and TCP listening on the Mac's localhost only (Samba's RPC endpoints,
+   bound to 127.0.0.1 by the configuration). Turning those TCP endpoints
+   off altogether is a follow-up.
 4. Shared-folder defaults and vetoes in the New VM sheet and `smb.rs`.
 5. Fuzz targets; then hardened runtime with library validation once the
    libraries are our own builds (HANDOFF "Bundling follow-up").

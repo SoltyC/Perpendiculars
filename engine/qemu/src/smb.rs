@@ -369,6 +369,26 @@ impl SmbServer {
         argv
     }
 
+    /// `samba-dcerpcd` and the services to load, in its own sandbox when
+    /// there is one: Samba's private folder, none of the shared ones.
+    pub fn dcerpcd_argv(&self, rpc: &RpcTools) -> Vec<std::ffi::OsString> {
+        let mut argv: Vec<std::ffi::OsString> = Vec::new();
+        if let Some(sandbox) = &self.sandbox {
+            argv.push(sandbox.into());
+            argv.extend(["--profile", "dcerpcd", "--param"].map(Into::into));
+            let mut dir = std::ffi::OsString::from("SMB_DIR=");
+            dir.push(&self.dir);
+            argv.push(dir);
+            argv.push("--".into());
+        }
+        argv.push(rpc.dcerpcd.clone().into());
+        argv.push("-s".into());
+        argv.push(self.conf.clone().into());
+        argv.push("--foreground".into());
+        argv.extend(rpc.services.iter().map(Into::into));
+        argv
+    }
+
     /// `smbd` for one connection, which it reads on stdin and answers on
     /// stdout, in a session of its own.
     pub fn smbd_command(&self) -> io::Result<Command> {
@@ -419,11 +439,9 @@ impl SmbServer {
             return Ok(None);
         };
         let log = fs::File::create(self.dir.join("dcerpcd.stderr"))?;
-        let mut cmd = Command::new(&rpc.dcerpcd);
-        cmd.arg("-s")
-            .arg(&self.conf)
-            .arg("--foreground")
-            .args(&rpc.services)
+        let argv = self.dcerpcd_argv(rpc);
+        let mut cmd = Command::new(&argv[0]);
+        cmd.args(&argv[1..])
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log);
@@ -750,6 +768,26 @@ mod tests {
                 "/usr/sbin/smbd",
                 "-s",
                 "/tmp/x/smb.conf"
+            ]
+        );
+        let rpc = RpcTools {
+            dcerpcd: "/s/bin/samba-dcerpcd".into(),
+            services: vec!["/s/bin/rpcd_classic".into()],
+        };
+        assert_eq!(
+            server.dcerpcd_argv(&rpc),
+            [
+                "/App/perp-sandbox",
+                "--profile",
+                "dcerpcd",
+                "--param",
+                "SMB_DIR=/tmp/a,b",
+                "--",
+                "/s/bin/samba-dcerpcd",
+                "-s",
+                "/tmp/x/smb.conf",
+                "--foreground",
+                "/s/bin/rpcd_classic"
             ]
         );
         assert_eq!(SmbServer::unc("Home"), r"\\10.0.2.4\Home");

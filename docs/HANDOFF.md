@@ -786,8 +786,15 @@ owner's M4 test report doc either): ask the owner.
      (the engine sets it), `SmbServer::smbd_argv`, used by the listener
      and the `cmd:` launcher alike. Probe test
      `smbd_reaches_its_folders_and_nothing_else`; the SMB test runs
-     `smbd` sandboxed in the bundled-tools job. `samba-dcerpcd` is not
-     sandboxed yet. `program_root` also takes `sbin`.
+     `smbd` sandboxed in the bundled-tools job. `program_root` also takes
+     `sbin`.
+   - `samba-dcerpcd` in `profiles/dcerpcd.sb` (`SmbServer::dcerpcd_argv`):
+     the private Samba folder, its own installation's `rpcd_*` programs
+     (they inherit the profile), localhost-only TCP listening; no shared
+     folders. Probe test `dcerpcd_reaches_samba_and_nothing_else` (the
+     probe now exits quietly when run as `PROBE -c ...`, so `exec:` can
+     run it); the SMB test lists shares through it in the bundled-tools
+     job.
    - Checked here: the patch built into QEMU 11.1.3 on Linux, and the
      guestfwd test passes with it; boot, display and suspend tests pass
      with a stand-in launcher that records the options. The profile
@@ -870,8 +877,8 @@ owner's M4 test report doc either): ask the owner.
 
 0. Carry on with [ADR 0005](decisions/0005-protecting-the-mac.md)
    (accepted; steps 1 and 2 done, and step 3's QEMU profile: fifth session
-   items 6, 7 and 9, with `smbd`'s) with `samba-dcerpcd`'s profile, then
-   the engine's and perp-mcp's, and
+   items 6, 7 and 9, with `smbd`'s and `samba-dcerpcd`'s) with the
+   engine's and perp-mcp's profiles, then step 4, and
    [ADR 0006](decisions/0006-agent-control-over-mcp.md) (accepted; steps
    1 and 2 done, items 8 and 10) from step 3: UI Automation. See their
    "Order of work".

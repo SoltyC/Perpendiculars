@@ -10,6 +10,10 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 
 fn main() {
+    // Run by another probe's `exec:` (as `PROBE -c true`): just succeed.
+    if std::env::args().nth(1).as_deref() == Some("-c") {
+        return;
+    }
     for action in std::env::args().skip(1) {
         let (kind, target) = action.split_once(':').unwrap_or((&action, ""));
         let result: std::io::Result<()> = match kind {

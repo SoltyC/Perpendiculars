@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 
 /// The profiles, by name.
 pub const PROFILES: &[(&str, &str)] = &[
+    ("dcerpcd", include_str!("../profiles/dcerpcd.sb")),
     ("qemu", include_str!("../profiles/qemu.sb")),
     ("smbd", include_str!("../profiles/smbd.sb")),
     ("swtpm", include_str!("../profiles/swtpm.sb")),
@@ -449,6 +450,10 @@ mod tests {
         assert_eq!(
             params_used(profile("swtpm").unwrap()),
             ["PROGRAM", "PROGRAM_ROOT", "TPM_DIR", "TPM_LINK"]
+        );
+        assert_eq!(
+            params_used(profile("dcerpcd").unwrap()),
+            ["PROGRAM", "PROGRAM_ROOT", "SMB_DIR"]
         );
         assert_eq!(
             params_used(profile("smbd").unwrap()),

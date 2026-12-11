@@ -1,0 +1,50 @@
+;; Copyright 2026 The Perpendiculars Authors
+;; SPDX-License-Identifier: Apache-2.0
+;;
+;; samba-dcerpcd and the RPC services it starts (rpcd_classic and the
+;; rest), which answer the calls smbd passes on from Windows: listing the
+;; shares, name lookups, the registry calls Explorer makes. Windows'
+;; requests reach them, so they get Samba's private folder and nothing of
+;; the shared folders: the share list comes from the configuration.
+;;
+;; Parameters: PROGRAM and PROGRAM_ROOT (from perp-sandbox), SMB_DIR (the
+;; private folder).
+
+(version 1)
+(deny default)
+(import "system.sb")
+
+;; The program, the RPC services beside it (in its installation, which
+;; is also where perp-sandbox takes PROGRAM_ROOT from), their libraries.
+(allow process-exec (literal (param "PROGRAM")))
+(allow process-exec (subpath (param "PROGRAM_ROOT")))
+(allow file-read* (subpath (param "PROGRAM_ROOT")))
+(allow file-read* (subpath "/opt/homebrew") (subpath "/usr/local"))
+(allow file-read-metadata)
+(allow file-read* (literal "/dev/urandom") (literal "/dev/random"))
+(allow file-read* file-write* (literal "/dev/null"))
+(allow sysctl-read)
+(allow process-fork)
+(allow signal (target same-sandbox))
+
+;; Samba's private folder and the sockets in it: the pipes smbd connects
+;; to, and Samba's messaging between its processes.
+(allow file-read* file-write* (subpath (param "SMB_DIR")))
+(allow network-bind network-inbound network-outbound (subpath (param "SMB_DIR")))
+
+;; Its RPC endpoints over TCP, which Samba opens on the interfaces in the
+;; configuration (127.0.0.1 only): on the Mac's localhost, never out.
+(allow network-bind network-inbound (local ip "localhost:*"))
+
+;; Who the Mac user is: Open Directory.
+(allow mach-lookup
+  (global-name "com.apple.system.opendirectoryd.libinfo")
+  (global-name "com.apple.system.opendirectoryd.membership")
+  (global-name "com.apple.system.DirectoryService.libinfo_v1"))
+(allow file-read*
+  (literal "/private/etc/passwd")
+  (literal "/private/etc/group")
+  (literal "/private/etc/services")
+  (literal "/private/etc/localtime")
+  (subpath "/private/var/db/timezone")
+  (subpath "/usr/share/zoneinfo"))

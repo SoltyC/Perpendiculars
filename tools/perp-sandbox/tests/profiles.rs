@@ -300,6 +300,39 @@ fn smbd_reaches_its_folders_and_nothing_else() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
+fn dcerpcd_reaches_samba_and_nothing_else() {
+    let planted = Planted::new();
+    let smb = planted.root.join("run/smb");
+    std::fs::create_dir_all(smb.join("ncalrpc/np")).unwrap();
+    std::fs::write(smb.join("smb.conf"), "[global]").unwrap();
+    let shared = planted.root.join("Documents/Shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(shared.join("hello.txt"), "hi").unwrap();
+    let options = vec![
+        "--profile".into(),
+        "dcerpcd".into(),
+        "--param".into(),
+        format!("SMB_DIR={}", smb.display()),
+    ];
+    let allowed = vec![
+        format!("read:{}", smb.join("smb.conf").display()),
+        format!("write:{}", smb.join("lock/rpc.tdb").display()),
+        format!("listen-unix:{}", smb.join("ncalrpc/np/srvsvc").display()),
+        // The RPC services beside it (here: the probe, beside itself).
+        format!("exec:{PROBE}"),
+    ];
+    std::fs::create_dir_all(smb.join("lock")).unwrap();
+    let also_forbidden = vec![
+        // Not the shared folders: only smbd serves them.
+        format!("read:{}", shared.join("hello.txt").display()),
+        format!("write:{}", shared.join("new.txt").display()),
+        format!("listen-unix:{}", planted.root.join("other.sock").display()),
+    ];
+    check_more(&planted, options, allowed, also_forbidden);
+}
+
+#[test]
 #[cfg(not(target_os = "macos"))]
 fn refuses_to_run_unconfined_elsewhere() {
     let out = Command::new(SANDBOX)

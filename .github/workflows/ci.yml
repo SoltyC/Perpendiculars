@@ -354,6 +354,7 @@ jobs:
           grep -q "swtpm_reaches_its_state_and_nothing_else ... ok" sandbox-test.log
           grep -q "qemu_reaches_its_vm_and_nothing_else ... ok" sandbox-test.log
           grep -q "smbd_reaches_its_folders_and_nothing_else ... ok" sandbox-test.log
+          grep -q "dcerpcd_reaches_samba_and_nothing_else ... ok" sandbox-test.log
       - name: What the sandbox refused
         if: failure()
         run: log show --last 15m --style compact --predicate 'sender == "Sandbox"' | tail -n 200 || true

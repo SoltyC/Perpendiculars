@@ -228,9 +228,11 @@ events → state changes, guest crash, agent connected, errors
 ```
 
 The engine runs in its own process per VM so a crashing or compromised VM
-cannot take the app (or other VMs) down. The engine process is sandboxed and
-holds only the entitlements it needs: hypervisor, file access to its VM
-bundle and user-chosen shares, and network.
+cannot take the app (or other VMs) down. The engine and the programs it
+starts (QEMU, `smbd`, `swtpm`) are to be sandboxed, each holding only what
+it needs: hypervisor, file access to its VM bundle and user-chosen shares,
+and network. Not done yet: the plan is
+[ADR 0005](decisions/0005-protecting-the-mac.md).
 
 ## 5. Virtual machine platform
 
@@ -407,6 +409,12 @@ Two host details every engine must handle:
 
 - The engine process is the security boundary: sandboxed, least entitlements,
   no access to the user's files beyond the VM bundle and folders they shared.
+  Planned in [ADR 0005](decisions/0005-protecting-the-mac.md) (Seatbelt
+  profiles per process, no reach to the Mac's localhost, narrower shared
+  folders by default); today everything runs with the user's full rights.
+- AI agents control a VM through `perp-mcp`, off by default per VM, with
+  scopes, an audit log and a visible Stop
+  ([ADR 0006](decisions/0006-agent-control-over-mcp.md)).
 - Native engine devices are written in Rust, fuzzed (virtio queues, MMIO,
   agent protocol) and reviewed.
 - Shared folders are opt-in, scoped, and can be read-only. Clipboard and

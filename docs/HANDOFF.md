@@ -710,7 +710,13 @@ owner's M4 test report doc either): ask the owner.
 
 ## Next steps, in order
 
-0. Ask the owner for the round 2 bisect output and the balloon footprint
+0. Plans written in the fifth session, both "Proposed" for the owner to
+   accept: [ADR 0005](decisions/0005-protecting-the-mac.md) (protecting the
+   Mac: sandboxes, network, shared folders; its first step, a QEMU patch
+   so Windows can't reach the Mac's 127.0.0.1 through 10.0.2.2, is small
+   and closes a real hole) and [ADR 0006](decisions/0006-agent-control-over-mcp.md)
+   (an MCP server for AI agents). Each ends with an order of work.
+   Ask the owner for the round 2 bisect output and the balloon footprint
    measurement (fifth session, item 2) when they next test.
 1. The firmware hang under HVF (see "Start here"): get the owner's round 2
    bisect output (run on 11 December, not yet recorded here) (if it ends in a gap, build the commits in that gap the same

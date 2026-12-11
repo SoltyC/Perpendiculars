@@ -208,6 +208,10 @@ Work:
   the app sends its own tools to a VM with older ones, which installs and
   restarts them; `perpctl update-tools`, an Update button, and Settings >
   General to turn the automatic update off).
+- Protecting the Mac ([ADR 0005](decisions/0005-protecting-the-mac.md)):
+  Seatbelt sandboxes for QEMU, `smbd`, `swtpm` and the engine, with probe
+  tests in CI; Windows kept off the Mac's localhost; narrower shared
+  folder defaults; fuzzed parsers. Before 1.0.
 - Error reporting: readable error messages, opt-in crash reports. (The
   "collect diagnostics" button is done: `perpctl diagnose`, **Save
   Diagnostics** in the Logs sheet.)
@@ -237,6 +241,11 @@ Work:
   Windows with its default app: `perpctl open NAME FILE`, Open Mac File…
   in the Apps… sheet. Next: a Finder "Open with" entry.)
 - Drag and drop files between Finder and Windows.
+- AI agents control Windows through MCP (`perp-mcp`,
+  [ADR 0006](decisions/0006-agent-control-over-mcp.md)): screenshots and
+  input first, then layout-independent typing and UI Automation for
+  precise control, commands and file exchange; off by default per VM,
+  scoped, audited, with a visible Stop.
 - USB device passthrough (built in the QEMU engine: `perpctl usb`, the app's
   USB… sheet; the native engine needs its own, with IOKit).
 - Microphone and camera. Microphone done in the QEMU engine (our Core Audio

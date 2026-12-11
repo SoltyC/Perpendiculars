@@ -1,4 +1,4 @@
-# Handoff — 11 December 2026 (fifth session)
+# Handoff — 12 December 2026 (sixth session, on the M4)
 
 Perpendiculars is a free, Apache-2.0 alternative to Parallels: Windows 11
 ARM64 on Apple silicon (M1–M6), seamless from macOS, needing only the user's
@@ -848,7 +848,77 @@ owner's M4 test report doc either): ask the owner.
       side without an MCP client. `perp_client::pick_window` is shared
       with perp-mcp.
 
+## Done in the sixth session (12 December, on the owner's M4)
+
+A Claude Code session on the M4 itself, with the 7313d27 preview (stock
+EDK2 202408 swapped in for the code firmware, as Secure Boot still
+hangs) and the owner's existing "Windows 11" VM (26H2 26300.10251),
+driven through `perp-mcp` and `perpctl`. Results are in
+`spikes/stage0/CHECKLIST.md`. Commits 42a7ce1 and 56b9866.
+
+- **What worked first time:** QEMU in its sandbox (`qemu.log` "QEMU runs
+  in its sandbox"; no Sandbox denials logged), boot under hvf, network,
+  shared folders (copies both ways, read-only refuses, `\\10.0.2.4`
+  lists them, drives Z:/Y: once the agent ran), the clipboard both ways,
+  `apps`/`open`, the `--fast-disk` switch on an NVMe VM, suspend (9 s)
+  and resume (4 s, Notepad's unsaved text intact, clock synced),
+  snapshots, clone, `agent --stop`/`--log`, guest tools updates.
+- **The VM's guest tools had never run:** the 10 December tools died on
+  `VCRUNTIME140.dll` at first logon (a075b6a's fix came later), so the
+  service was never installed. Installed by hand from a share.
+- **Fixed, clean shutdown (42a7ce1):** the service's `InitiateShutdown`
+  failed with error 1191 whenever anyone was signed in (from session 0
+  the signed-in user is "other users"), and nothing fell back, so
+  `perpctl stop` gave up after 120 s. The service now hands the request
+  to `perp-agent`, which starts it from the user's session (unforced);
+  the engine presses the power button if Windows hasn't said
+  `ShutdownStarted` 15 s after being asked. Verified: stop in 4-5 s,
+  restart 27 s, and with old tools the button at 15 s.
+- **Fixed, typing through the guest tools (42a7ce1, 56b9866):** apps read
+  `KEYEVENTF_UNICODE` characters (`VK_PACKET`) late, so a burst came out
+  as copies of later characters and a following Ctrl+S lost its Ctrl.
+  Waiting for the window to answer `WM_NULL` between characters was not
+  enough. Characters on the foreground window's layout (`VkKeyScanEx`)
+  are now typed as their keys (Shift/AltGr, Caps Lock flips letters);
+  only the rest go as `VK_PACKET` with 80 ms after each. Verified: 115
+  characters with 世界, emoji and symbols byte-exact, then Ctrl+S.
+- **Fixed, typing by position (42a7ce1):** perp-mcp sent all key events
+  at once; QEMU's USB keyboard queue holds a few, so long text lost its
+  end. Now a character at a time, 12 ms per event. Verified: 103
+  characters exact.
+- **Fixed, elevated windows (42a7ce1):** `SendInput` doesn't report UIPI
+  blocking, so `type_text` "typed" into Task Manager. The agent compares
+  the foreground process's integrity level with its own and answers
+  `perp_proto::INPUT_ELEVATED`; perp-mcp then types and presses keys by
+  position, which reach it. Verified in Task Manager's search box.
+- **Fixed, `focus_window` (42a7ce1):** its Alt tap reached the newly
+  focused app as a menu key (Notepad showed key tips; the next letters
+  would run menu items). Alt now wraps the unassigned VK 0xE8.
+- **Fixed, `list_windows` (42a7ce1):** skips `WS_EX_NOACTIVATE` windows
+  (WinUI's "Pop-upHost" popups, a dozen per Notepad).
+- **Memory (fifth session item 2), measured as far as possible:** QEMU's
+  `footprint` says 3.2 GB dirty for the 4 GiB VM, but its
+  `phys_footprint` is 7.3 GB (the "1.8×" of the M4 report: looks like
+  Hypervisor.framework's mapping counted on top, not a leak; it did not
+  grow over the session). Windows filling and then freeing 2.5 GB moved
+  the footprint 3442 → 3449 MB over 90 s: freed (reported) pages did not
+  come back, which fits `MADV_DONTNEED` being only a hint. Inflating the
+  balloon on demand needs `sudo memory_pressure -S -l warn` (the owner);
+  the real warning came and went by itself during the session.
+- **Noticed, not changed:** `perpctl status` says "newer guest tools" for
+  any digest difference, including older; the snapshot keeps old disk
+  blocks, so free space fell 11 → 8.4 GiB as Windows ran; `saved-state.bin`
+  is the whole memory (3.8 GB) even with the balloon holding 1 GiB.
+- **Left for the owner:** hearing sound, recording, a USB device, the
+  app (Screen window, agent banner and Stop, Retina), privacy prompts,
+  clock after the Mac sleeps, `set --disk` growing C:, battery profile,
+  low-disk pause, and the firmware bisect round 2.
+
 ## Where CI stands at handoff
+
+- 42a7ce1 (sixth session, shutdown and agent fixes): run 48889422476
+  all green. 56b9866 (typing by layout keys): run 48891195095, the
+  Windows, Linux and firmware jobs green when this was written.
 
 - 7313d27 (the fifth session's sandbox work, ADR 0006 step 2, perpctl
   type/keys/windows/focus): run 48874842699 all green. The bundled-tools
@@ -906,8 +976,10 @@ owner's M4 test report doc either): ask the owner.
    [ADR 0006](decisions/0006-agent-control-over-mcp.md) (accepted; steps
    1 and 2 done, items 8 and 10) from step 3: UI Automation. See their
    "Order of work".
-   Ask the owner for the round 2 bisect output and the balloon footprint
-   measurement (fifth session, item 2) when they next test.
+   Ask the owner for the round 2 bisect output when they next test, and
+   for `sudo memory_pressure -S -l warn` with `footprint` before and
+   after, to see whether the balloon (not free page reporting) gives
+   memory back (sixth session, "Memory").
 1. The firmware hang under HVF (see "Start here"): get the owner's round 2
    bisect output (run on 11 December, not yet recorded here) (if it ends in a gap, build the commits in that gap the same
    way), then fix or patch our build, then check `msinfo32` shows Secure Boot **On** and
@@ -955,14 +1027,13 @@ sound passed on the M4.
 
 - **Secure Boot:** Windows booting with our firmware with Secure Boot on
   (blocked by the firmware hang).
-- **Guest tools on real Windows:**
-  - service install and the agent at logon;
-  - clipboard with real apps;
-  - clean shutdown;
-  - time sync after sleep;
-  - C: extension;
-  - SMB drive mapping (Windows 11 signing/NTLM against Samba, labels in
-    Explorer).
+- **Guest tools on real Windows** (the service, agent, clean shutdown and
+  restart, clipboard text, SMB drives, apps/open, input and updates
+  passed in the sixth session):
+  - the first-logon install with tools from a075b6a or later;
+  - clipboard with formatted text and images;
+  - time sync after the Mac sleeps;
+  - C: extension.
 - **macOS pasteboard:** works in CI only as an opt-in round-trip test.
 - **App UI behaviour:** it has been compiled and unit-tested, but nobody has
   clicked through it, including the new Screen window (keyboard, mouse,

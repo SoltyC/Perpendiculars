@@ -5,8 +5,9 @@
 //!
 //! Started at logon for each user (a `Run` registry entry). It connects to
 //! the service's pipe, shares the user's clipboard with the Mac and maps the
-//! Mac's shared folders as drives (see [`crate::shares`]) and sets the
-//! screen's resolution to the Mac window's size (see [`crate::display`]). All
+//! Mac's shared folders as drives (see [`crate::shares`]), sets the
+//! screen's resolution to the Mac window's size (see [`crate::display`]),
+//! and lists and opens the user's apps and files (see [`crate::apps`]). All
 //! clipboard work happens on one thread that owns a hidden message-only
 //! window: Windows needs an owner window to put data on the clipboard, and
 //! sends that window messages that must be answered.
@@ -256,6 +257,7 @@ fn agent_hello() -> Hello {
             feature::CLIPBOARD.into(),
             feature::SHARED_FOLDERS.into(),
             feature::DISPLAY.into(),
+            feature::APPS.into(),
         ],
     }
 }
@@ -422,6 +424,47 @@ fn pump(
                 // the clipboard's thread.
                 resolution.request(width, height, scale_percent);
             }
+            Event::FromMac(Message::ListApps { request }, _) => {
+                // PowerShell takes a second or two: not on the clipboard's
+                // thread.
+                let writer = writer.clone();
+                std::thread::spawn(move || {
+                    let answer = match crate::apps::start_apps() {
+                        Ok(apps) => Message::Apps {
+                            request,
+                            apps,
+                            error: String::new(),
+                        },
+                        Err(error) => {
+                            log::info(&format!("could not list the apps: {error}"));
+                            Message::Apps {
+                                request,
+                                apps: Vec::new(),
+                                error,
+                            }
+                        }
+                    };
+                    send(&writer, &answer, &[]);
+                });
+            }
+            Event::FromMac(Message::Open { request, target }, _) => {
+                let writer = writer.clone();
+                std::thread::spawn(move || {
+                    let result = crate::apps::shell_target(&target).and_then(|t| shell_open(&t));
+                    if let Err(e) = &result {
+                        log::info(&format!("could not open {target:?}: {e}"));
+                    }
+                    send(
+                        &writer,
+                        &Message::Opened {
+                            request,
+                            ok: result.is_ok(),
+                            detail: result.err().unwrap_or_default(),
+                        },
+                        &[],
+                    );
+                });
+            }
             Event::FromMac(message, payload) => {
                 let out = sync.handle(clip, &message, &payload);
                 deliver(writer, out);
@@ -431,6 +474,50 @@ fn pump(
     if *connected {
         let out = sync.poll(clip);
         deliver(writer, out);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Apps
+// ---------------------------------------------------------------------------
+
+/// Opens `target` (a path, or `shell:AppsFolder\<id>`) the way a double
+/// click in Explorer would, on this user's desktop.
+fn shell_open(target: &str) -> Result<(), String> {
+    use windows_sys::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    };
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    // The shell may hand the work to COM objects: this thread needs COM.
+    let com = unsafe {
+        CoInitializeEx(
+            null(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+        )
+    } >= 0;
+    let verb = wide("open");
+    let file = wide(target);
+    let code = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    if com {
+        unsafe { CoUninitialize() };
+    }
+    // Above 32 is success; below, one of the old WinExec error codes.
+    match code {
+        c if c > 32 => Ok(()),
+        2 | 3 => Err("Windows cannot find it".into()),
+        5 => Err("access denied".into()),
+        31 => Err("no app in Windows opens this kind of file".into()),
+        c => Err(format!("Windows could not open it (error {c})")),
     }
 }
 

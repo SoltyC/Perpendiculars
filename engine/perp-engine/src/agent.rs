@@ -15,17 +15,20 @@
 //! engine tells the guest tools after each handshake where the file server
 //! is and how to log on, and they map the drives.
 
+use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use perp_clipboard::{ClipSync, LocalClipboard, is_clipboard_message};
 use perp_proto::{
-    Channel, Hello, Incoming, MappedFolder, Message, PROTOCOL_VERSION, Role, SharedFolder, encode,
-    feature, negotiate,
+    Channel, Hello, Incoming, MappedFolder, Message, OpenTarget, PROTOCOL_VERSION, Role,
+    SharedFolder, WindowsApp, encode, feature, negotiate,
 };
+
+use crate::apps::{PathError, ShareLocation, windows_path};
 
 /// How often the Mac's clipboard is checked for changes.
 const CLIPBOARD_POLL: Duration = Duration::from_millis(250);
@@ -82,6 +85,40 @@ impl std::fmt::Display for UpdateError {
     }
 }
 
+/// Why Windows' apps could not be listed or opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppsError {
+    /// The guest tools are not running in Windows.
+    NotConnected,
+    /// No agent offers apps: no one is signed in, or the tools are older
+    /// than apps.
+    Unsupported,
+    /// The guest tools said no one is signed in.
+    NoUser,
+    /// A Mac file Windows cannot reach.
+    Path(PathError),
+    /// Windows tried and said why it failed.
+    Failed(String),
+    /// No answer in time.
+    NoAnswer,
+}
+
+impl std::fmt::Display for AppsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotConnected => write!(f, "the guest tools are not running in Windows"),
+            Self::Unsupported => write!(
+                f,
+                "the guest tools offer no apps: no one is signed in to Windows, or the tools need updating (perpctl update-tools)"
+            ),
+            Self::NoUser => write!(f, "{}", perp_proto::NO_USER),
+            Self::Path(e) => write!(f, "{e}"),
+            Self::Failed(why) => write!(f, "{why}"),
+            Self::NoAnswer => write!(f, "Windows did not answer"),
+        }
+    }
+}
+
 /// Where the Mac's shared folders are served and how to log on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharedFolders {
@@ -89,6 +126,9 @@ pub struct SharedFolders {
     pub user: String,
     pub password: String,
     pub folders: Vec<SharedFolder>,
+    /// The Mac folder behind each share (not sent: for Windows paths of
+    /// Mac files).
+    pub locations: Vec<ShareLocation>,
 }
 
 impl SharedFolders {
@@ -126,6 +166,11 @@ struct Inner {
     display: bool,
     stop: AtomicBool,
     log: fn(String),
+    /// Requests waiting for the guest's answer, by number: `None` until it
+    /// comes.
+    pending: Mutex<HashMap<u64, Option<Message>>>,
+    answered: Condvar,
+    next_request: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -145,6 +190,7 @@ fn host_features(clipboard: bool, shared_folders: bool, display: bool) -> Vec<St
         feature::TIME_SYNC,
         feature::SHUTDOWN,
         feature::TOOLS_UPDATE,
+        feature::APPS,
     ];
     if clipboard {
         f.push(feature::CLIPBOARD);
@@ -205,6 +251,9 @@ impl AgentLink {
             display: options.display,
             stop: AtomicBool::new(false),
             log,
+            pending: Mutex::default(),
+            answered: Condvar::new(),
+            next_request: AtomicU64::new(1),
         });
         let reader = inner.clone();
         std::thread::spawn(move || reader.connect_loop(&socket));
@@ -276,6 +325,58 @@ impl AgentLink {
         }
     }
 
+    /// The apps in the signed-in user's Start menu, waiting up to `wait`.
+    pub fn list_apps(&self, wait: Duration) -> Result<Vec<WindowsApp>, AppsError> {
+        match self.ask_apps(|request| Message::ListApps { request }, wait)? {
+            Message::Apps { apps, error, .. } if error.is_empty() => Ok(apps),
+            Message::Apps { error, .. } => Err(apps_failure(error)),
+            _ => Err(AppsError::NoAnswer),
+        }
+    }
+
+    /// Opens `target` for the signed-in user, waiting up to `wait` for
+    /// Windows to say it did.
+    pub fn open(&self, target: OpenTarget, wait: Duration) -> Result<(), AppsError> {
+        match self.ask_apps(|request| Message::Open { request, target }, wait)? {
+            Message::Opened { ok: true, .. } => Ok(()),
+            Message::Opened { detail, .. } => Err(apps_failure(detail)),
+            _ => Err(AppsError::NoAnswer),
+        }
+    }
+
+    /// The Windows path of a Mac file in a shared folder: on its drive once
+    /// the guest tools mapped it, on the file server before.
+    pub fn windows_path(&self, file: &Path) -> Result<String, AppsError> {
+        let not_shared = || AppsError::Path(PathError::NotShared(file.to_path_buf()));
+        let shares = self.inner.shares.as_ref().ok_or_else(not_shared)?;
+        let file = std::fs::canonicalize(file)
+            .map_err(|e| AppsError::Failed(format!("cannot open {}: {e}", file.display())))?;
+        let mapped = lock(&self.inner.state).shared_folders.clone();
+        windows_path(&file, &shares.locations, &mapped, &shares.server).map_err(AppsError::Path)
+    }
+
+    fn ask_apps(
+        &self,
+        message: impl FnOnce(u64) -> Message,
+        wait: Duration,
+    ) -> Result<Message, AppsError> {
+        if !self.state().connected {
+            return Err(AppsError::NotConnected);
+        }
+        if !self.has(feature::APPS) {
+            return Err(AppsError::Unsupported);
+        }
+        let request = self.inner.next_request.fetch_add(1, Ordering::SeqCst);
+        lock(&self.inner.pending).insert(request, None);
+        let answer = self
+            .inner
+            .send(&message(request), &[])
+            .map_err(|_| AppsError::NotConnected)
+            .and_then(|()| self.inner.wait_for(request, wait));
+        lock(&self.inner.pending).remove(&request);
+        answer
+    }
+
     /// Says Hello first. After a resume the guest tools think they are
     /// still connected and wait; a Hello they did not ask for makes them
     /// say Hello back.
@@ -298,7 +399,44 @@ impl AgentLink {
     }
 }
 
+/// Why the guest tools said no.
+fn apps_failure(why: String) -> AppsError {
+    if why == perp_proto::NO_USER {
+        AppsError::NoUser
+    } else {
+        AppsError::Failed(why)
+    }
+}
+
 impl Inner {
+    /// Waits for the answer to `request`.
+    fn wait_for(&self, request: u64, wait: Duration) -> Result<Message, AppsError> {
+        let deadline = Instant::now() + wait;
+        let mut pending = lock(&self.pending);
+        loop {
+            if let Some(answer) = pending.get_mut(&request).and_then(Option::take) {
+                return Ok(answer);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(AppsError::NoAnswer);
+            }
+            pending = self
+                .answered
+                .wait_timeout(pending, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    /// Hands an answer to the request waiting for it (none: too late).
+    fn answer(&self, request: u64, message: Message) {
+        if let Some(slot) = lock(&self.pending).get_mut(&request) {
+            *slot = Some(message);
+            self.answered.notify_all();
+        }
+    }
+
     fn hello(&self) -> Hello {
         host_hello(self.clip.is_some(), self.shares.is_some(), self.display)
     }
@@ -444,6 +582,9 @@ impl Inner {
                     log(format!("guest tools: the update failed: {detail}"));
                 }
                 lock(&self.state).tools_answer = Some((ok, detail));
+            }
+            Message::Apps { request, .. } | Message::Opened { request, .. } => {
+                self.answer(request, message);
             }
             Message::SharedFoldersMapped { results } => {
                 for r in &results {
@@ -668,6 +809,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let sock = tmp.path().join("agent.sock");
         let listener = UnixListener::bind(&sock).unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(home.join("Documents")).unwrap();
+        std::fs::write(home.join("Documents/Q3 plan.docx"), "x").unwrap();
         let offer = SharedFolders {
             server: "10.0.2.4".into(),
             user: "ada".into(),
@@ -676,6 +820,10 @@ mod tests {
                 share: "Home".into(),
                 label: "Mac Home".into(),
                 read_only: false,
+            }],
+            locations: vec![ShareLocation {
+                share: "Home".into(),
+                folder: std::fs::canonicalize(&home).unwrap(),
             }],
         };
         let link = AgentLink::start_with(
@@ -698,6 +846,12 @@ mod tests {
 
         // Without a user agent (no shared-folders feature) nothing is sent.
         guest.handshake(hello(&[feature::GUEST_INFO])).unwrap();
+        let file = home.join("Documents/./Q3 plan.docx");
+        assert_eq!(
+            link.windows_path(&file).unwrap(),
+            r"\\10.0.2.4\Home\Documents\Q3 plan.docx",
+            "before the drive is mapped: on the server"
+        );
         guest.send(&Message::Ping { seq: 1 }, &[]).unwrap();
         assert_eq!(
             guest.recv().unwrap().message,
@@ -734,12 +888,156 @@ mod tests {
         wait_for(&link, "mapped drives", |s| {
             s.shared_folders.first().and_then(|m| m.drive.as_deref()) == Some("Z:")
         });
+        assert_eq!(
+            link.windows_path(&file).unwrap(),
+            r"Z:\Documents\Q3 plan.docx"
+        );
+        assert!(matches!(
+            link.windows_path(tmp.path()),
+            Err(AppsError::Path(PathError::NotShared(_)))
+        ));
+        assert!(matches!(
+            link.windows_path(&home.join("missing.txt")),
+            Err(AppsError::Failed(_))
+        ));
 
         // The agent logs off: the drives are gone from the status.
         guest
             .send(&Message::Hello(hello(&[feature::GUEST_INFO])), &[])
             .unwrap();
         wait_for(&link, "drives cleared", |s| s.shared_folders.is_empty());
+        link.stop();
+    }
+
+    #[test]
+    fn lists_and_opens_apps_through_the_guest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = tmp.path().join("agent.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let link = Arc::new(AgentLink::start(sock, quiet));
+        let (stream, _) = listener.accept().unwrap();
+        let mut guest = Channel::new(stream);
+        let hello = |features: &[&str]| Hello {
+            protocol_version: PROTOCOL_VERSION,
+            role: Role::Guest,
+            software: "tools".into(),
+            features: features.iter().map(|f| f.to_string()).collect(),
+        };
+        let wait = Duration::from_secs(5);
+
+        // Nobody signed in yet: no agent, no apps feature.
+        guest.handshake(hello(&[feature::GUEST_INFO])).unwrap();
+        wait_for(&link, "connection", |s| s.connected);
+        assert_eq!(link.list_apps(wait), Err(AppsError::Unsupported));
+
+        guest
+            .send(
+                &Message::Hello(hello(&[feature::GUEST_INFO, feature::APPS])),
+                &[],
+            )
+            .unwrap();
+        assert!(matches!(
+            guest.recv().unwrap().message,
+            Incoming::Known(Message::Hello(_))
+        ));
+        wait_for(&link, "apps", |s| {
+            s.features.iter().any(|f| f == feature::APPS)
+        });
+
+        // The guest answers each request by its number.
+        let edge = WindowsApp {
+            name: "Microsoft Edge".into(),
+            id: "MSEdge".into(),
+        };
+        let lister = {
+            let link = link.clone();
+            std::thread::spawn(move || link.list_apps(wait))
+        };
+        let Incoming::Known(Message::ListApps { request }) = guest.recv().unwrap().message else {
+            panic!("expected ListApps")
+        };
+        // A stale answer to someone else is ignored.
+        guest
+            .send(
+                &Message::Apps {
+                    request: request + 100,
+                    apps: vec![],
+                    error: "stale".into(),
+                },
+                &[],
+            )
+            .unwrap();
+        guest
+            .send(
+                &Message::Apps {
+                    request,
+                    apps: vec![edge.clone()],
+                    error: String::new(),
+                },
+                &[],
+            )
+            .unwrap();
+        assert_eq!(lister.join().unwrap(), Ok(vec![edge]));
+
+        let opener = |target: OpenTarget| {
+            let link = link.clone();
+            std::thread::spawn(move || link.open(target, wait))
+        };
+        let answer = |guest: &mut Channel<UnixStream>, ok: bool, detail: &str| {
+            let Incoming::Known(Message::Open { request, target }) = guest.recv().unwrap().message
+            else {
+                panic!("expected Open")
+            };
+            guest
+                .send(
+                    &Message::Opened {
+                        request,
+                        ok,
+                        detail: detail.into(),
+                    },
+                    &[],
+                )
+                .unwrap();
+            target
+        };
+        let t = opener(OpenTarget::App {
+            id: "MSEdge".into(),
+        });
+        assert_eq!(
+            answer(&mut guest, true, ""),
+            OpenTarget::App {
+                id: "MSEdge".into()
+            }
+        );
+        assert_eq!(t.join().unwrap(), Ok(()));
+
+        let t = opener(OpenTarget::Path {
+            path: r"Z:\a.xyz".into(),
+        });
+        answer(
+            &mut guest,
+            false,
+            "no app in Windows opens this kind of file",
+        );
+        assert_eq!(
+            t.join().unwrap(),
+            Err(AppsError::Failed(
+                "no app in Windows opens this kind of file".into()
+            ))
+        );
+
+        let t = opener(OpenTarget::App { id: "x".into() });
+        answer(&mut guest, false, perp_proto::NO_USER);
+        assert_eq!(t.join().unwrap(), Err(AppsError::NoUser));
+
+        // No answer: the caller is not left waiting, and nothing lingers.
+        let started = Instant::now();
+        assert_eq!(
+            link.list_apps(Duration::from_millis(200)),
+            Err(AppsError::NoAnswer)
+        );
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(lock(&link.inner.pending).is_empty());
         link.stop();
     }
 

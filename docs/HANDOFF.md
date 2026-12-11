@@ -91,7 +91,7 @@ run on real Apple hardware yet. Everything so far is verified on Linux
   (`--json` for both), set, finish-setup, resize, screenshot, logs,
   diagnose and delete. It also has `snapshot take|list|restore|rename|delete`,
   `clone`, `rename`, `share list|add|remove`, `usb list|attach|detach`,
-  `info [--json]` and `doctor [--json]`.
+  `apps`, `open`, `update-tools`, `info [--json]` and `doctor [--json]`.
 - **Firmware with Secure Boot:** QEMU's own aarch64 firmware (Homebrew's)
   has no Secure Boot. We build EDK2 ourselves (CI job "UEFI firmware",
   cached on the script's hash) and enroll Microsoft's OEM PK, both KEKs and
@@ -591,7 +591,7 @@ Not done: the firmware bisect round 2 result. The owner ran it on the M4
 (11 December) but the output wasn't in the repository or any doc this
 session could reach; ask for it.
 
-## Done in the fifth session (a check of the fourth's work)
+## Done in the fifth session (a check of the fourth's work, then apps)
 
 The fourth session's 17 commits, checked from a fresh container: fmt and
 clippy clean on all three targets, every workspace test passing (with
@@ -637,6 +637,41 @@ owner's M4 test report doc either): ask the owner.
    (it fails cleanly, changing nothing). The stuck-install check's 20
    still minutes may be short for Setup's percentage screen on a slower
    Mac; it only warns.
+4. **Windows apps from the Mac** (the owner: "continue building without
+   M4 tests"; Stage 4's first piece). New protocol feature `apps`, added by
+   the agent (so only with someone signed in): `ListApps` → `Apps` and
+   `Open` → `Opened`, matched by a request number.
+   - Guest (`guest/windows/service/src/apps.rs`): the agent runs
+     `Get-StartApps` (desktop programs and Store apps, each with its
+     application ID) through PowerShell's `-EncodedCommand`, in UTF-8, and
+     opens `shell:AppsFolder\<id>` or a Windows path with `ShellExecuteW`
+     (COM initialized on that thread). Paths must be `X:\...` or
+     `\\server\share\...` with no characters Windows forbids. With no agent,
+     the service answers at once (`perp_proto::NO_USER`).
+   - Engine: `AgentLink::list_apps`/`open` wait on a per-request slot
+     (a late answer is dropped); `windows_path` turns a Mac file in a
+     shared folder into its Windows path (`engine/perp-engine/src/apps.rs`:
+     the deepest share wins, the mapped drive or else `\\10.0.2.4\share`,
+     case ignored, names Windows can't have refused). Engine API
+     `list_apps` and `open {app | paths}`; the engine lock is dropped while
+     Windows answers.
+   - `perpctl apps NAME [--json]`, `perpctl open NAME FILE...` and
+     `perpctl open NAME --app NAME` (by ID, exact name, or the one name it
+     starts). App: **Apps…** on a running VM's page (`WindowsAppsSheet`:
+     search, double-click to start, Open Mac File…).
+   - Tests: parsing Get-StartApps output, path checks, the relay and the
+     no-user answer (guest); the request slots, path mapping and an
+     end-to-end run through the real service session and relay with a
+     stand-in agent (`tests/guest_tools.rs`); app picking and arguments
+     (perpctl); JSON and arguments (Swift). Not run on Windows: CHECKLIST
+     row "Windows apps from the Mac". Tools installed before this need
+     `perpctl update-tools` once.
+   - Next: Dock and Launchpad entries (small `.app` shims per Windows app
+     that run `perpctl open --app`), app icons (the agent could send each
+     app's icon as PNG), and Finder's "Open with".
+5. Also fixed: the guest test `installs_new_tools_and_restarts` raced
+   (the restart is counted just after the answer goes out); it now waits
+   for it.
 
 ## Where CI stands at handoff
 

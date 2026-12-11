@@ -269,3 +269,152 @@ fn updates_the_guest_tools() {
     );
     link.stop();
 }
+
+/// The Mac lists Windows' apps and opens one, and a Mac file, through the
+/// real service and relay; a stand-in for the user's agent answers.
+#[test]
+fn opens_apps_and_mac_files_in_windows() {
+    use perp_engine::agent::SharedFolders;
+    use perp_engine::apps::ShareLocation;
+    use perp_proto::{MappedFolder, OpenTarget, SharedFolder, WindowsApp};
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("ada");
+    std::fs::create_dir_all(home.join("Documents")).unwrap();
+    std::fs::write(home.join("Documents/notes.txt"), "hi").unwrap();
+    let socket = dir.path().join("agent.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let link = Arc::new(AgentLink::start_with(
+        socket,
+        quiet,
+        AgentOptions {
+            shared_folders: Some(SharedFolders {
+                server: "10.0.2.4".into(),
+                user: "perp".into(),
+                password: "pw".into(),
+                folders: vec![SharedFolder {
+                    share: "Home".into(),
+                    label: "Mac Home".into(),
+                    read_only: false,
+                }],
+                locations: vec![ShareLocation {
+                    share: "Home".into(),
+                    folder: std::fs::canonicalize(&home).unwrap(),
+                }],
+            }),
+            ..AgentOptions::default()
+        },
+    ));
+    let relay = Arc::new(Relay::new());
+    let timing = Timing {
+        hello_retry: Duration::from_millis(100),
+        info_refresh: Duration::from_secs(60),
+    };
+    {
+        let relay = relay.clone();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let reader = stream.try_clone().unwrap();
+            let guest = Arc::new(FakeWindows::default());
+            let _ = session::run(reader, stream, guest, &timing, Some(relay));
+        });
+    }
+    wait_for("the handshake", || link.state().connected);
+    assert_eq!(
+        link.list_apps(Duration::from_secs(5)),
+        Err(perp_engine::agent::AppsError::Unsupported),
+        "no one signed in"
+    );
+
+    // Someone signs in: their agent connects and answers like Windows.
+    let (service_end, agent_end) = std::os::unix::net::UnixStream::pair().unwrap();
+    {
+        let relay = relay.clone();
+        let writer = service_end.try_clone().unwrap();
+        std::thread::spawn(move || relay.serve_agent(service_end, Box::new(writer)));
+    }
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    {
+        let opened = opened.clone();
+        std::thread::spawn(move || {
+            let mut agent = Channel::new(agent_end);
+            agent
+                .send(
+                    &Message::Hello(Hello {
+                        protocol_version: PROTOCOL_VERSION,
+                        role: Role::Guest,
+                        software: "Perpendiculars Agent test".into(),
+                        features: vec![feature::APPS.into(), feature::SHARED_FOLDERS.into()],
+                    }),
+                    &[],
+                )
+                .unwrap();
+            while let Ok(frame) = agent.recv() {
+                let answer = match frame.message {
+                    Incoming::Known(Message::SharedFolders { .. }) => {
+                        Message::SharedFoldersMapped {
+                            results: vec![MappedFolder {
+                                share: "Home".into(),
+                                drive: Some("Y:".into()),
+                                error: None,
+                            }],
+                        }
+                    }
+                    Incoming::Known(Message::ListApps { request }) => Message::Apps {
+                        request,
+                        apps: vec![WindowsApp {
+                            name: "Notepad".into(),
+                            id: "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App".into(),
+                        }],
+                        error: String::new(),
+                    },
+                    Incoming::Known(Message::Open { request, target }) => {
+                        opened.lock().unwrap().push(target);
+                        Message::Opened {
+                            request,
+                            ok: true,
+                            detail: String::new(),
+                        }
+                    }
+                    _ => continue,
+                };
+                agent.send(&answer, &[]).unwrap();
+            }
+        });
+    }
+    wait_for("the apps feature", || link.has(feature::APPS));
+    wait_for("the drive", || {
+        link.state()
+            .shared_folders
+            .first()
+            .is_some_and(|m| m.drive.is_some())
+    });
+
+    let apps = link.list_apps(Duration::from_secs(5)).unwrap();
+    assert_eq!(apps[0].name, "Notepad");
+    link.open(
+        OpenTarget::App {
+            id: apps[0].id.clone(),
+        },
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let path = link
+        .windows_path(&home.join("Documents/notes.txt"))
+        .unwrap();
+    assert_eq!(path, r"Y:\Documents\notes.txt");
+    link.open(OpenTarget::Path { path }, Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(
+        *opened.lock().unwrap(),
+        vec![
+            OpenTarget::App {
+                id: "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App".into()
+            },
+            OpenTarget::Path {
+                path: r"Y:\Documents\notes.txt".into()
+            },
+        ]
+    );
+    link.stop();
+}

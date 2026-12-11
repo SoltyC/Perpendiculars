@@ -60,6 +60,25 @@ final class PerpKitTests: XCTestCase {
     ]
     """
 
+    func testWindowsApps() throws {
+        let json = #"{"apps": [{"name": "Microsoft Edge", "id": "MSEdge"}, {"name": "Notepad", "id": "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"}]}"#
+        let apps = try PerpJSON.decoder().decode(WindowsApps.self, from: Data(json.utf8)).apps
+        XCTAssertEqual(apps.map(\.name), ["Microsoft Edge", "Notepad"])
+        XCTAssertEqual(apps[0], WindowsApp(name: "Microsoft Edge", id: "MSEdge"))
+
+        let opened = try PerpJSON.decoder().decode(
+            OpenedInWindows.self, from: Data(#"{"windows_paths": ["Z:\\Documents\\a.docx"]}"#.utf8))
+        XCTAssertEqual(opened.windowsPaths, [#"Z:\Documents\a.docx"#])
+        XCTAssertNil(try PerpJSON.decoder().decode(OpenedInWindows.self, from: Data("{}".utf8)).windowsPaths)
+
+        XCTAssertEqual(
+            Perpctl.openAppArguments("Windows 11", id: "MSEdge"),
+            ["open", "Windows 11", "--app", "MSEdge", "--json"])
+        XCTAssertEqual(
+            Perpctl.openFilesArguments("Windows 11", files: [URL(fileURLWithPath: "/Users/ada/-n.txt")]),
+            ["open", "Windows 11", "--json", "--", "/Users/ada/-n.txt"])
+    }
+
     func testDecodesTheSavedDiagnosticsPath() throws {
         let json = #"{"path": "/Users/me/Desktop/Perpendiculars diagnostics - Win - 202612100705.txt"}"#
         let saved = try PerpJSON.decoder().decode(SavedFile.self, from: Data(json.utf8))

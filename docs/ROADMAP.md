@@ -229,9 +229,13 @@ Work:
   tracking in the agent, per-window NSWindows in the host, focus and z-order
   sync, Dock icons, Cmd-Tab).
 - Windows Start menu in the Dock and Launchpad; launch Windows apps from
-  Spotlight.
+  Spotlight. (Started: the guest tools list the Start menu's apps, Store
+  apps included, and start them; `perpctl apps`/`open --app` and the
+  app's Apps… sheet. Next: Dock and Launchpad entries, icons.)
 - "Open with" Windows apps from Finder, and Mac apps from Windows Explorer;
-  file type associations.
+  file type associations. (Started: Mac files in a shared folder open in
+  Windows with its default app: `perpctl open NAME FILE`, Open Mac File…
+  in the Apps… sheet. Next: a Finder "Open with" entry.)
 - Drag and drop files between Finder and Windows.
 - USB device passthrough (built in the QEMU engine: `perpctl usb`, the app's
   USB… sheet; the native engine needs its own, with IOKit).

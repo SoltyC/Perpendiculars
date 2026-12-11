@@ -89,6 +89,11 @@ public struct VMSummary: Codable, Identifiable, Hashable, Sendable {
     /// Starting or stopping: wait.
     public var isChanging: Bool { state == "starting" || state == "stopping" }
     public var hasGuestTools: Bool { guest?.connected == true }
+    /// Someone is signed in to Windows and its guest tools can list and
+    /// open apps and files.
+    public var hasWindowsApps: Bool {
+        isRunning && hasGuestTools && guest?.features.contains("apps") == true
+    }
     public var displayChoice: DisplayChoice { DisplayChoice(rawValue: display ?? "") ?? .window }
     /// The app opens a window with the screen when the VM starts.
     public var opensWindow: Bool { displayChoice == .window }
@@ -477,6 +482,27 @@ public struct SavedFile: Codable, Hashable, Sendable {
 }
 
 /// `perpctl usb list --json`: the Mac's USB devices and those the VM has.
+/// An app in Windows' Start menu (`perpctl apps --json`).
+public struct WindowsApp: Codable, Identifiable, Hashable, Sendable {
+    public let name: String
+    /// Windows' application ID: `perpctl open --app` takes it.
+    public let id: String
+
+    public init(name: String, id: String) {
+        self.name = name
+        self.id = id
+    }
+}
+
+struct WindowsApps: Codable {
+    let apps: [WindowsApp]
+}
+
+/// Where Mac files opened in Windows are there (`perpctl open --json`).
+public struct OpenedInWindows: Codable, Hashable, Sendable {
+    public let windowsPaths: [String]?
+}
+
 public struct UsbDevices: Codable, Hashable, Sendable {
     public let devices: [UsbDevice]
     public let attached: [UsbAttachment]

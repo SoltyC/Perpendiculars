@@ -331,6 +331,33 @@ fn handle<W: Write>(
         }
         return Ok(());
     }
+    if let Message::ListApps { request } | Message::Open { request, .. } = message {
+        // Apps belong to the signed-in user: the agent lists and opens
+        // them. Without one, say so at once rather than leave the Mac
+        // waiting.
+        let passed = shared.has(feature::APPS)
+            && shared
+                .relay
+                .as_ref()
+                .is_some_and(|relay| relay.to_agent(&message, payload));
+        if !passed {
+            let why = perp_proto::NO_USER.to_string();
+            let answer = match message {
+                Message::ListApps { .. } => Message::Apps {
+                    request,
+                    apps: Vec::new(),
+                    error: why,
+                },
+                _ => Message::Opened {
+                    request,
+                    ok: false,
+                    detail: why,
+                },
+            };
+            shared.send(&answer)?;
+        }
+        return Ok(());
+    }
     if matches!(message, Message::SharedFolders { .. }) {
         // Drives belong to the user's logon, so the agent maps them.
         if shared.has(feature::SHARED_FOLDERS)
@@ -681,6 +708,11 @@ mod tests {
                 ("perp-service.exe".to_string(), b"service".to_vec()),
             ]]
         );
+        // The restart comes right after the answer is sent.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while guest.restarts.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(guest.restarts.load(Ordering::SeqCst), 1);
         drop(host);
         session.join().unwrap().unwrap();
@@ -885,6 +917,7 @@ mod tests {
                         "clipboard".into(),
                         "shared-folders".into(),
                         "display".into(),
+                        "apps".into(),
                         "something-else".into(),
                     ],
                 }),
@@ -997,6 +1030,30 @@ mod tests {
             }
         }
 
+        // Apps: the request goes to the agent, the list back.
+        let list = Message::ListApps { request: 3 };
+        host.send(&list, &[]).unwrap();
+        let got = loop {
+            if let Ok(frame) = agent.recv() {
+                break frame.message;
+            }
+        };
+        assert_eq!(got, Incoming::Known(list.clone()));
+        let apps = Message::Apps {
+            request: 3,
+            apps: vec![perp_proto::WindowsApp {
+                name: "Microsoft Edge".into(),
+                id: "MSEdge".into(),
+            }],
+            error: String::new(),
+        };
+        agent.send(&apps, &[]).unwrap();
+        loop {
+            if recv(&mut host) == apps {
+                break;
+            }
+        }
+
         // The agent leaves: the clipboard is no longer offered.
         drop(agent);
         agent_thread.join().unwrap();
@@ -1004,6 +1061,28 @@ mod tests {
             if let Message::Hello(h) = recv(&mut host)
                 && !has_clipboard(&h)
             {
+                break;
+            }
+        }
+        // With no one signed in, asking for apps is answered at once.
+        host.send(&list, &[]).unwrap();
+        loop {
+            if let Message::Apps { request, error, .. } = recv(&mut host) {
+                assert_eq!(request, 3);
+                assert_eq!(error, "no one is signed in to Windows");
+                break;
+            }
+        }
+        let open = Message::Open {
+            request: 4,
+            target: perp_proto::OpenTarget::App {
+                id: "MSEdge".into(),
+            },
+        };
+        host.send(&open, &[]).unwrap();
+        loop {
+            if let Message::Opened { request, ok, .. } = recv(&mut host) {
+                assert_eq!((request, ok), (4, false));
                 break;
             }
         }

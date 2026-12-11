@@ -468,6 +468,8 @@ dependencies = [
  "perp-clipboard",
  "perp-proto",
  "png",
+ "serde",
+ "serde_json",
  "tempfile",
  "windows-service",
  "windows-sys",

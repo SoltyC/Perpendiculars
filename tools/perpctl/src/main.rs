@@ -117,6 +117,25 @@ enum Cmd {
         #[arg(long)]
         from: Option<PathBuf>,
     },
+    /// List the apps in Windows' Start menu (for whoever is signed in).
+    Apps {
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Open Mac files or folders in Windows, with the app Windows uses for
+    /// them (they must be in a shared folder), or start a Windows app.
+    Open {
+        name: String,
+        /// Files or folders on the Mac.
+        #[arg(required_unless_present = "app", conflicts_with = "app")]
+        paths: Vec<PathBuf>,
+        /// A Windows app, by its name in `perpctl apps` (or its ID).
+        #[arg(long)]
+        app: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Save a picture of a running VM's screen (PNG).
     Screenshot {
         name: String,
@@ -464,6 +483,13 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::FinishSetup { name } => finish_setup(&name),
         Cmd::Screenshot { name, output } => screenshot(&name, output),
         Cmd::UpdateTools { name, from } => update_tools(&name, from.as_deref()),
+        Cmd::Apps { name, json } => apps(&name, json),
+        Cmd::Open {
+            name,
+            paths,
+            app,
+            json,
+        } => open(&name, paths, app.as_deref(), json),
         Cmd::Resize { name, size, scale } => resize(&name, &size, scale),
         Cmd::Snapshot { command } => snapshot(command),
         Cmd::Clone { name, new_name } => clone_vm(&name, &new_name),
@@ -1132,6 +1158,94 @@ fn update_tools(name: &str, from: Option<&Path>) -> Result<()> {
     })?;
     let _: perp_engine_api::GuestToolsUpdated = serde_json::from_value(reply)?;
     println!("Installed. The guest tools restart and reconnect in a few seconds.");
+    Ok(())
+}
+
+fn list_apps(client: &mut EngineClient) -> Result<Vec<perp_engine_api::WindowsApp>> {
+    let reply = client.call(&Request::ListApps)?;
+    let list: perp_engine_api::WindowsApps = serde_json::from_value(reply)?;
+    Ok(list.apps)
+}
+
+fn apps(name: &str, json: bool) -> Result<()> {
+    let bundle = find(name)?;
+    let apps = list_apps(&mut connect(&bundle)?)?;
+    if json {
+        return print_json(&perp_engine_api::WindowsApps { apps });
+    }
+    if apps.is_empty() {
+        println!("Windows' Start menu lists no apps.");
+    }
+    for app in &apps {
+        println!("{}", app.name);
+    }
+    Ok(())
+}
+
+/// The app `wanted` names: its ID, its name, or the one name starting
+/// with it (case ignored).
+fn pick_app<'a>(
+    apps: &'a [perp_engine_api::WindowsApp],
+    wanted: &str,
+) -> Result<&'a perp_engine_api::WindowsApp> {
+    if let Some(app) = apps.iter().find(|a| a.id == wanted) {
+        return Ok(app);
+    }
+    let lower = wanted.to_lowercase();
+    if let Some(app) = apps.iter().find(|a| a.name.to_lowercase() == lower) {
+        return Ok(app);
+    }
+    let starting: Vec<_> = apps
+        .iter()
+        .filter(|a| a.name.to_lowercase().starts_with(&lower))
+        .collect();
+    match starting.as_slice() {
+        [one] => Ok(one),
+        [] => bail!("Windows has no app called \"{wanted}\" (perpctl apps lists them)"),
+        many => bail!(
+            "\"{wanted}\" could be {}",
+            many.iter()
+                .map(|a| format!("\"{}\"", a.name))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+fn open(name: &str, paths: Vec<PathBuf>, app: Option<&str>, json: bool) -> Result<()> {
+    let bundle = find(name)?;
+    let mut client = connect(&bundle)?;
+    let request = match app {
+        Some(wanted) => {
+            let apps = list_apps(&mut client)?;
+            let app = pick_app(&apps, wanted)?;
+            if !json {
+                println!("Opening {} in \"{name}\"…", app.name);
+            }
+            Request::Open {
+                app: Some(app.id.clone()),
+                paths: Vec::new(),
+            }
+        }
+        None => {
+            // The engine wants full paths.
+            let here = std::env::current_dir()?;
+            Request::Open {
+                app: None,
+                paths: paths
+                    .iter()
+                    .map(|p| here.join(p).to_string_lossy().into_owned())
+                    .collect(),
+            }
+        }
+    };
+    let opened: perp_engine_api::Opened = serde_json::from_value(client.call(&request)?)?;
+    if json {
+        return print_json(&opened);
+    }
+    for path in &opened.windows_paths {
+        println!("Opened {path}");
+    }
     Ok(())
 }
 
@@ -2485,6 +2599,46 @@ fn guest_tools_at(path: PathBuf, explicit: bool) -> Result<Option<GuestTools>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picks_apps_by_name() {
+        let app = |name: &str, id: &str| perp_engine_api::WindowsApp {
+            name: name.into(),
+            id: id.into(),
+        };
+        let apps = [
+            app("Microsoft Edge", "MSEdge"),
+            app(
+                "Microsoft Store",
+                "Microsoft.WindowsStore_8wekyb3d8bbwe!App",
+            ),
+            app("Notepad", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"),
+            app("Notepad++", "{6D809377}\\Notepad++\\notepad++.exe"),
+        ];
+        let pick = |w: &str| pick_app(&apps, w).map(|a| a.name.as_str());
+        assert_eq!(pick("notepad").unwrap(), "Notepad", "the exact name wins");
+        assert_eq!(pick("Notepad+").unwrap(), "Notepad++");
+        assert_eq!(pick("microsoft e").unwrap(), "Microsoft Edge");
+        assert_eq!(pick("MSEdge").unwrap(), "Microsoft Edge", "by ID");
+        let e = pick("Microsoft").unwrap_err().to_string();
+        assert!(e.contains("\"Microsoft Edge\", \"Microsoft Store\""), "{e}");
+        assert!(
+            pick("Word")
+                .unwrap_err()
+                .to_string()
+                .contains("no app called")
+        );
+    }
+
+    #[test]
+    fn open_takes_files_or_an_app() {
+        use clap::Parser;
+        let parse = |args: &[&str]| Cli::try_parse_from([&["perpctl", "open"], args].concat());
+        assert!(parse(&["Windows 11", "a.docx", "b.xlsx"]).is_ok());
+        assert!(parse(&["Windows 11", "--app", "Notepad"]).is_ok());
+        assert!(parse(&["Windows 11"]).is_err(), "nothing to open");
+        assert!(parse(&["Windows 11", "a.docx", "--app", "Notepad"]).is_err());
+    }
 
     #[test]
     fn finds_guest_tools_inside_the_app() {

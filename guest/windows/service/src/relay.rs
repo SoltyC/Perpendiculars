@@ -29,6 +29,7 @@ pub const AGENT_FEATURES: &[&str] = &[
     feature::CLIPBOARD,
     feature::SHARED_FOLDERS,
     feature::DISPLAY,
+    feature::APPS,
 ];
 
 /// The service's connection to the engine, as the relay sees it.
@@ -66,6 +67,8 @@ fn agent_may_send(message: &Message) -> bool {
             | Message::DisplayChanged { .. }
             | Message::CursorShape { .. }
             | Message::SharedFoldersMapped { .. }
+            | Message::Apps { .. }
+            | Message::Opened { .. }
     )
 }
 

@@ -137,6 +137,34 @@ public final class Perpctl: @unchecked Sendable {
         return URL(fileURLWithPath: saved.path)
     }
 
+    /// The apps in Windows' Start menu, for whoever is signed in.
+    public func apps(_ name: String) async throws -> [WindowsApp] {
+        let json = try await run(["apps", name, "--json"])
+        return try PerpJSON.decoder().decode(WindowsApps.self, from: Data(json.utf8)).apps
+    }
+
+    /// Starts a Windows app, by its ID.
+    public func openApp(_ name: String, id: String) async throws {
+        _ = try await run(Perpctl.openAppArguments(name, id: id))
+    }
+
+    /// Opens Mac files (in a shared folder) in Windows; returns their
+    /// Windows paths.
+    @discardableResult
+    public func open(_ name: String, files: [URL]) async throws -> [String] {
+        let json = try await run(Perpctl.openFilesArguments(name, files: files))
+        return try PerpJSON.decoder().decode(OpenedInWindows.self, from: Data(json.utf8)).windowsPaths ?? []
+    }
+
+    static func openAppArguments(_ name: String, id: String) -> [String] {
+        ["open", name, "--app", id, "--json"]
+    }
+
+    /// `--` first: a file named like an option is still a file.
+    static func openFilesArguments(_ name: String, files: [URL]) -> [String] {
+        ["open", name, "--json", "--"] + files.map(\.path)
+    }
+
     /// Saves the VM's screen as a PNG at `url`.
     public func screenshot(_ name: String, to url: URL) async throws {
         _ = try await run(["screenshot", name, "-o", url.path])

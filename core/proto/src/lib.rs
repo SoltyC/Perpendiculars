@@ -53,6 +53,11 @@ pub mod feature {
     /// The Mac sends new guest tools; the service installs them and
     /// restarts ([`super::Message::ToolsFile`]).
     pub const TOOLS_UPDATE: &str = "tools-update";
+    /// The Mac lists the apps in Windows' Start menu and opens apps and
+    /// files in the signed-in user's session ([`super::Message::ListApps`],
+    /// [`super::Message::Open`]). The agent adds it: no one signed in, no
+    /// apps.
+    pub const APPS: &str = "apps";
 
     /// Everything this version of the protocol knows.
     pub const ALL: &[&str] = &[
@@ -64,6 +69,7 @@ pub mod feature {
         CURSOR,
         SHARED_FOLDERS,
         TOOLS_UPDATE,
+        APPS,
     ];
 }
 
@@ -103,6 +109,31 @@ pub enum ClipFormat {
     Rtf,
     /// PNG image.
     Png,
+}
+
+/// What the guest tools answer [`Message::ListApps`] and [`Message::Open`]
+/// with when no one is signed in to Windows.
+pub const NO_USER: &str = "no one is signed in to Windows";
+
+/// An app in Windows' Start menu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowsApp {
+    /// What the Start menu calls it, e.g. "Microsoft Edge".
+    pub name: String,
+    /// Windows' application ID (an AppUserModelID, or a path for older
+    /// desktop programs): `shell:AppsFolder\<id>` starts it.
+    pub id: String,
+}
+
+/// What [`Message::Open`] opens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OpenTarget {
+    /// An app, by its [`WindowsApp::id`].
+    App { id: String },
+    /// A file or folder, by its Windows path (`Z:\Documents\a.docx` or
+    /// `\\10.0.2.4\Home\a.docx`), with the app Windows uses for it.
+    Path { path: String },
 }
 
 /// A Mac folder offered to Windows.
@@ -233,6 +264,32 @@ pub enum Message {
     /// the tools restart right after sending it.
     ToolsInstalled {
         ok: bool,
+        detail: String,
+    },
+
+    /// Host → guest: list the apps in the signed-in user's Start menu.
+    /// `request` comes back in the answer.
+    ListApps {
+        request: u64,
+    },
+    /// Guest → host: the answer to [`Message::ListApps`]; `error` says why
+    /// the list is empty when it could not be read.
+    Apps {
+        request: u64,
+        apps: Vec<WindowsApp>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        error: String,
+    },
+    /// Host → guest: open an app or a file for the signed-in user.
+    Open {
+        request: u64,
+        target: OpenTarget,
+    },
+    /// Guest → host: the answer to [`Message::Open`].
+    Opened {
+        request: u64,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         detail: String,
     },
 
@@ -381,6 +438,10 @@ fn is_known_type(name: &str) -> bool {
         "tools_file",
         "tools_install",
         "tools_installed",
+        "list_apps",
+        "apps",
+        "open",
+        "opened",
     ];
     KNOWN.contains(&name)
 }
@@ -544,6 +605,37 @@ mod tests {
             },
             Message::ToolsInstall {
                 version: "0.2.0".into(),
+            },
+            Message::ListApps { request: 7 },
+            Message::Apps {
+                request: 7,
+                apps: vec![WindowsApp {
+                    name: "Microsoft Edge".into(),
+                    id: "MSEdge".into(),
+                }],
+                error: String::new(),
+            },
+            Message::Apps {
+                request: 8,
+                apps: vec![],
+                error: "Get-StartApps failed".into(),
+            },
+            Message::Open {
+                request: 9,
+                target: OpenTarget::App {
+                    id: "MSEdge".into(),
+                },
+            },
+            Message::Open {
+                request: 10,
+                target: OpenTarget::Path {
+                    path: r"Z:\Documents\Q3 plan.docx".into(),
+                },
+            },
+            Message::Opened {
+                request: 10,
+                ok: false,
+                detail: "no app for .xyz".into(),
             },
             Message::ToolsInstalled {
                 ok: false,

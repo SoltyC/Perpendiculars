@@ -18,6 +18,7 @@ struct VMDetail: View {
     @State private var showingSettings = false
     @State private var showingLogs = false
     @State private var showingUsb = false
+    @State private var showingApps = false
     @State private var confirmingDiscard = false
 
     /// What a name typed into the prompt is for.
@@ -67,6 +68,9 @@ struct VMDetail: View {
         }
         .sheet(isPresented: $showingUsb) {
             UsbSheet(vm: vm)
+        }
+        .sheet(isPresented: $showingApps) {
+            WindowsAppsSheet(vm: vm)
         }
         .alert(promptTitle, isPresented: $showingPrompt) {
             TextField("Name", text: $promptText)
@@ -281,6 +285,11 @@ struct VMDetail: View {
                     Button { library.suspend(vm) } label: { Label("Suspend", systemImage: "moon.fill") }
                         .help("Save Windows to disk and stop; Resume carries on where it left off")
                 }
+                Button { showingApps = true } label: { Label("Apps…", systemImage: "square.grid.2x2") }
+                    .disabled(!vm.hasWindowsApps)
+                    .help(vm.hasWindowsApps
+                        ? "Start a Windows app, or open a Mac file in Windows"
+                        : "Needs the guest tools and someone signed in to Windows")
                 usbButton
                 Spacer()
                 Button("Force Stop") { library.forceStop(vm) }

@@ -110,6 +110,45 @@ pub enum Request {
     UpdateGuestTools {
         dir: String,
     },
+    /// The apps in the Start menu of whoever is signed in to Windows.
+    /// Waits for Windows' answer. Returns [`WindowsApps`]. Errors:
+    /// "no_tools" (not running), "unsupported" (no one signed in, or tools
+    /// older than apps), "no_user", "failed", "no_answer".
+    ListApps,
+    /// Opens, for whoever is signed in to Windows, an app (`app`: a
+    /// [`WindowsApp::id`]) or Mac files and folders (`paths`: absolute Mac
+    /// paths inside shared folders) with the app Windows uses for them.
+    /// Exactly one of the two. Returns [`Opened`]. Errors: as
+    /// [`Request::ListApps`], plus "not_shared" (a path outside the shared
+    /// folders, or a name Windows cannot use) and "invalid".
+    Open {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        paths: Vec<String>,
+    },
+}
+
+/// An app in Windows' Start menu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowsApp {
+    pub name: String,
+    /// Windows' application ID, for [`Request::Open`].
+    pub id: String,
+}
+
+/// Result of [`Request::ListApps`], sorted by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowsApps {
+    pub apps: Vec<WindowsApp>,
+}
+
+/// Result of [`Request::Open`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Opened {
+    /// For `paths`, where each one is in Windows, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows_paths: Vec<String>,
 }
 
 /// Result of [`Request::UpdateGuestTools`].
@@ -584,6 +623,45 @@ mod tests {
             serde_json::json!("screen_still")
         );
         assert!(InstallStuck::TooLong.describe().contains("90 minutes"));
+    }
+
+    #[test]
+    fn apps_wire_format() {
+        let list = RequestEnvelope {
+            id: 1,
+            request: Request::ListApps,
+        };
+        assert_eq!(
+            serde_json::to_string(&list).unwrap(),
+            r#"{"id":1,"method":"list_apps"}"#
+        );
+        let open: RequestEnvelope = serde_json::from_str(
+            r#"{"id":2,"method":"open","params":{"paths":["/Users/ada/a.docx"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            open.request,
+            Request::Open {
+                app: None,
+                paths: vec!["/Users/ada/a.docx".into()]
+            }
+        );
+        let open: RequestEnvelope =
+            serde_json::from_str(r#"{"id":3,"method":"open","params":{"app":"MSEdge"}}"#).unwrap();
+        assert_eq!(
+            open.request,
+            Request::Open {
+                app: Some("MSEdge".into()),
+                paths: vec![]
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(Opened {
+                windows_paths: vec![r"Z:\a.docx".into()]
+            })
+            .unwrap(),
+            serde_json::json!({"windows_paths": [r"Z:\a.docx"]})
+        );
     }
 
     #[test]

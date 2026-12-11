@@ -120,6 +120,16 @@ Samba (in the app, or `brew install samba`) and the guest tools:
 ./target/release/perpctl share add "Windows 11" ~
 ```
 
+With someone signed in to Windows, the Mac can start Windows apps and open
+Mac files from a shared folder in Windows, with the app Windows uses for
+them (**Apps…** in the app):
+
+```bash
+./target/release/perpctl apps "Windows 11"
+./target/release/perpctl open "Windows 11" --app Notepad
+./target/release/perpctl open "Windows 11" ~/Documents/report.docx
+```
+
 A running VM can borrow the Mac's USB devices (**USB…** in the app). macOS
 keeps those it has a driver for, such as disks, keyboards and mice:
 

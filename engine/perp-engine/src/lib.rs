@@ -24,6 +24,7 @@ use perp_vm::VmBundle;
 use serde_json::Value;
 
 pub mod agent;
+pub mod apps;
 mod console;
 mod display;
 mod install;
@@ -272,6 +273,14 @@ fn prepare_shared_folders(
                         share: s.name.clone(),
                         label: format!("Mac {}", s.name),
                         read_only: s.read_only,
+                    })
+                    .collect(),
+                locations: shares
+                    .iter()
+                    .map(|s| apps::ShareLocation {
+                        share: s.name.clone(),
+                        // As Mac paths will be resolved, to compare.
+                        folder: std::fs::canonicalize(&s.path).unwrap_or_else(|_| s.path.clone()),
                     })
                     .collect(),
             };
@@ -1214,6 +1223,87 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
             drop(sh);
             update_guest_tools(&agent, &files)
         }
+        Request::ListApps => {
+            let agent = Arc::clone(&sh.agent);
+            // PowerShell in Windows takes a moment: not under the lock.
+            drop(sh);
+            let apps = agent.list_apps(APPS_WAIT).map_err(apps_error)?;
+            to_value(perp_engine_api::WindowsApps {
+                apps: apps
+                    .into_iter()
+                    .map(|a| perp_engine_api::WindowsApp {
+                        name: a.name,
+                        id: a.id,
+                    })
+                    .collect(),
+            })
+        }
+        Request::Open { app, paths } => {
+            let agent = Arc::clone(&sh.agent);
+            drop(sh);
+            open_in_windows(&agent, app, paths)
+        }
+    }
+}
+
+/// How long Windows may take to list or open apps (PowerShell's first
+/// start after a sign-in can take seconds).
+const APPS_WAIT: Duration = Duration::from_secs(30);
+
+fn apps_error(e: agent::AppsError) -> ApiError {
+    use agent::AppsError;
+    let code = match &e {
+        AppsError::NotConnected => "no_tools",
+        AppsError::Unsupported => "unsupported",
+        AppsError::NoUser => "no_user",
+        AppsError::Path(_) => "not_shared",
+        AppsError::Failed(_) => "failed",
+        AppsError::NoAnswer => "no_answer",
+    };
+    ApiError::new(code, e.to_string())
+}
+
+fn open_in_windows(
+    agent: &AgentLink,
+    app: Option<String>,
+    paths: Vec<String>,
+) -> Result<Value, ApiError> {
+    use perp_proto::OpenTarget;
+    match (app, paths.is_empty()) {
+        (Some(id), true) => {
+            log(format!("opening {id} in Windows"));
+            agent
+                .open(OpenTarget::App { id }, APPS_WAIT)
+                .map_err(apps_error)?;
+            to_value(perp_engine_api::Opened {
+                windows_paths: Vec::new(),
+            })
+        }
+        (None, false) => {
+            // Every path first: nothing opens if one cannot.
+            let mut windows_paths = Vec::new();
+            for p in &paths {
+                let p = Path::new(p);
+                if !p.is_absolute() {
+                    return Err(ApiError::new(
+                        "invalid",
+                        format!("{} is not an absolute path", p.display()),
+                    ));
+                }
+                windows_paths.push(agent.windows_path(p).map_err(apps_error)?);
+            }
+            for path in &windows_paths {
+                log(format!("opening {path} in Windows"));
+                agent
+                    .open(OpenTarget::Path { path: path.clone() }, APPS_WAIT)
+                    .map_err(apps_error)?;
+            }
+            to_value(perp_engine_api::Opened { windows_paths })
+        }
+        _ => Err(ApiError::new(
+            "invalid",
+            "open takes either an app or paths",
+        )),
     }
 }
 

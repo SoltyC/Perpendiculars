@@ -296,11 +296,15 @@ mod tests {
     fn settles_once_the_screen_stops_changing() {
         use std::sync::atomic::AtomicU64;
         let ms = Duration::from_millis;
-        // Changes for the first 100 ms, then not.
+        // Changes for the first 100 ms, then not. Settled means still for
+        // the quiet time after the last change it saw (on a slow machine
+        // that can be well before 100 ms).
         let start = std::time::Instant::now();
         let n = AtomicU64::new(0);
+        let last_change = std::sync::Mutex::new(Duration::ZERO);
         let changing = || {
             if start.elapsed() < ms(100) {
+                *last_change.lock().unwrap() = start.elapsed();
                 n.fetch_add(1, Ordering::Relaxed) + 1
             } else {
                 n.load(Ordering::Relaxed)
@@ -308,7 +312,11 @@ mod tests {
         };
         let (settled, waited) = settle(changing, ms(80), ms(2000), ms(5));
         assert!(settled);
-        assert!(waited >= ms(170), "{waited:?}");
+        let last = *last_change.lock().unwrap();
+        assert!(
+            waited >= last + ms(80),
+            "{waited:?} after a change at {last:?}"
+        );
         // Never still: gives up at the timeout.
         let m = AtomicU64::new(0);
         let (settled, waited) =

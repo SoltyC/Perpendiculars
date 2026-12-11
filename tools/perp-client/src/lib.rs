@@ -179,6 +179,30 @@ fn wait_until_stopped(bundle: &VmBundle, wait: Duration) -> std::result::Result<
     Ok(())
 }
 
+/// A window by its number (from `ListWindows`), or the frontmost whose
+/// title, then program name, holds `wanted` (case ignored).
+pub fn pick_window<'a>(
+    windows: &'a [perp_engine_api::WindowsWindow],
+    wanted: &str,
+) -> Result<&'a perp_engine_api::WindowsWindow> {
+    let wanted = wanted.trim();
+    if let Ok(handle) = wanted.parse::<u64>()
+        && let Some(w) = windows.iter().find(|w| w.handle == handle)
+    {
+        return Ok(w);
+    }
+    let lower = wanted.to_lowercase();
+    windows
+        .iter()
+        .find(|w| w.title.to_lowercase().contains(&lower))
+        .or_else(|| {
+            windows
+                .iter()
+                .find(|w| w.process.to_lowercase().contains(&lower))
+        })
+        .ok_or_else(|| anyhow::anyhow!("no window is called \"{wanted}\""))
+}
+
 /// The app `wanted` names: its ID, its name (case ignored), or the one
 /// name it starts.
 pub fn pick_app<'a>(

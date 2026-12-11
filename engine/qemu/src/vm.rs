@@ -73,6 +73,9 @@ pub struct QemuVm {
     swtpm: Option<Child>,
     qmp: Qmp,
     qemu_log: PathBuf,
+    /// QEMU's own temporary folder (`TMPDIR`), where it writes screen
+    /// dumps: its sandbox lets it write nowhere else.
+    dumps: PathBuf,
 }
 
 impl QemuVm {
@@ -93,6 +96,8 @@ impl QemuVm {
             Ok(dir) => RuntimePaths::under(dir),
             Err(_) => runtime.clone(),
         };
+        std::fs::create_dir_all(qemu_tmp(runtime))
+            .map_err(io_ctx(format!("creating {}", qemu_tmp(runtime).display())))?;
         for sock in [
             &runtime.qmp_socket,
             &runtime.tpm_socket,
@@ -214,6 +219,7 @@ impl QemuVm {
             swtpm,
             qmp,
             qemu_log,
+            dumps: qemu_tmp(runtime),
         })
     }
 
@@ -287,40 +293,44 @@ impl QemuVm {
     /// or "ppm" if a QEMU without PNG support wrote something we can't
     /// convert).
     pub fn screenshot(&mut self, path: &Path) -> Result<&'static str, VmError> {
-        let filename = path.to_string_lossy();
-        match self.qmp.execute(
-            "screendump",
-            Some(json!({ "filename": filename, "format": "png" })),
-        ) {
-            Ok(_) => Ok("png"),
-            Err(QmpError::Command { desc, .. })
+        let (bytes, format) = match self.dump(Some("png")) {
+            Ok(png) => (png, "png"),
+            Err(VmError::Qmp(QmpError::Command { desc, .. }))
                 if desc.contains("png") || desc.contains("format") =>
             {
                 // Ours is built without libpng: it writes PPM, which we
                 // turn into PNG.
-                self.qmp
-                    .execute("screendump", Some(json!({ "filename": filename })))?;
-                let ppm = std::fs::read(path).map_err(io_ctx("reading the screenshot"))?;
+                let ppm = self.dump(None)?;
                 match crate::image::ppm_to_png(&ppm) {
-                    Ok(png) => {
-                        std::fs::write(path, png).map_err(io_ctx("writing the screenshot"))?;
-                        Ok("png")
-                    }
-                    Err(_) => Ok("ppm"),
+                    Ok(png) => (png, "png"),
+                    Err(_) => (ppm, "ppm"),
                 }
             }
-            Err(e) => Err(e.into()),
-        }
+            Err(e) => return Err(e),
+        };
+        std::fs::write(path, bytes).map_err(io_ctx("writing the screenshot"))?;
+        Ok(format)
     }
 
-    /// The screen's pixels as PPM, written through `path` (removed after),
-    /// for comparing one moment with another.
-    pub fn screen_pixels(&mut self, path: &Path) -> Result<Vec<u8>, VmError> {
-        let filename = path.to_string_lossy();
-        self.qmp
-            .execute("screendump", Some(json!({ "filename": filename })))?;
-        let data = std::fs::read(path).map_err(io_ctx("reading the screenshot"));
-        let _ = std::fs::remove_file(path);
+    /// The screen's pixels as PPM, for comparing one moment with another.
+    pub fn screen_pixels(&mut self) -> Result<Vec<u8>, VmError> {
+        self.dump(None)
+    }
+
+    /// QEMU's `screendump` (PPM, or `format`), written in its own folder,
+    /// read and removed.
+    fn dump(&mut self, format: Option<&str>) -> Result<Vec<u8>, VmError> {
+        let path = self.dumps.join("screendump");
+        let _ = std::fs::remove_file(&path);
+        let mut args = json!({ "filename": path.to_string_lossy() });
+        if let Some(f) = format {
+            args["format"] = json!(f);
+        }
+        let result = self.qmp.execute("screendump", Some(args));
+        let data = result
+            .map_err(VmError::from)
+            .and_then(|_| std::fs::read(&path).map_err(io_ctx("reading the screenshot")));
+        let _ = std::fs::remove_file(&path);
         data
     }
 
@@ -617,17 +627,10 @@ fn qemu_command(
         let _ = writeln!(log, "QEMU runs outside its sandbox: {why}");
         return Command::new(&tools.qemu);
     }
-    // QEMU's temporary files (on macOS, the screen's shared memory) go in a
-    // folder of its own, as the sandbox lets it write nowhere else.
-    let tmp = spec.runtime.dir.join("qemu-tmp");
-    if let Err(e) = std::fs::create_dir_all(&tmp) {
-        let _ = writeln!(
-            log,
-            "QEMU runs outside its sandbox: creating {}: {e}",
-            tmp.display()
-        );
-        return Command::new(&tools.qemu);
-    }
+    // QEMU's temporary files (on macOS, the screen's shared memory) go in
+    // its own folder (made at launch), as the sandbox lets it write
+    // nowhere else.
+    let tmp = qemu_tmp(spec.runtime);
     let cfg = spec.config;
     let mut c = Command::new(sandbox);
     c.env("TMPDIR", &tmp);
@@ -657,6 +660,12 @@ fn qemu_command(
     c.arg("--").arg(&tools.qemu);
     let _ = writeln!(log, "QEMU runs in its sandbox ({})", sandbox.display());
     c
+}
+
+/// QEMU's own temporary folder in the runtime folder: its `TMPDIR`, and
+/// where it writes screen dumps.
+fn qemu_tmp(runtime: &RuntimePaths) -> PathBuf {
+    runtime.dir.join("qemu-tmp")
 }
 
 fn start_swtpm(

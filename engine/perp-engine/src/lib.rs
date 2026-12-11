@@ -784,7 +784,7 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
             let mut sh = lock(&shared);
             if sh.install.is_some() {
                 let screen = (sh.state == VmState::Running && !sh.suspend.busy())
-                    .then(|| sh.vm.screen_pixels(&runtime.dir.join("install-check.ppm")))
+                    .then(|| sh.vm.screen_pixels())
                     .and_then(Result::ok)
                     .map(|pixels| install::fingerprint(&pixels));
                 if let Some(t) = sh.install.as_mut()

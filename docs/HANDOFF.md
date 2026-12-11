@@ -805,7 +805,13 @@ owner's M4 test report doc either): ask the owner.
      could not start: on macOS it keeps the screen's shared memory
      (ramfb, virtio-gpu) in an unlinked file in `TMPDIR`. It now gets
      `RUN_DIR/qemu-tmp` as `TMPDIR`, and the profile lets it write
-     there and not in the system's temporary folder (probe test).
+     there and not in the system's temporary folder (probe test). The
+     next run (48706355712) booted it sandboxed (firmware, suspend, SMB
+     all green) and caught one more: the engine asked QEMU to write
+     screen dumps (`screendump`) wherever it liked, which the sandbox
+     refuses. QEMU now always writes them in `qemu-tmp`; the engine reads
+     them there and writes screenshots where it is asked
+     (`QemuVm::dump`), and the display test checks both.
 10. **ADR 0006 step 2: typing, keys, windows, a settled screen.** See the
     ADR's order of work. The pieces:
     - perp-proto: the `input` feature (`TypeText`, `PressKeys` with
@@ -837,6 +843,10 @@ owner's M4 test report doc either): ask the owner.
       request by number, the API wire format, the settle logic, and
       perp-mcp against the fake VM. Not run in a real Windows: CHECKLIST
       row "An agent types and finds windows".
+    - perpctl: `type NAME TEXT` (`-` reads stdin), `keys NAME ctrl+s`,
+      `windows NAME [--json]`, `focus NAME WINDOW`, for trying the guest
+      side without an MCP client. `perp_client::pick_window` is shared
+      with perp-mcp.
 
 ## Where CI stands at handoff
 

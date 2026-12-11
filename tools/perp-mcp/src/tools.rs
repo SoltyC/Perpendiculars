@@ -586,7 +586,12 @@ impl<V: Vm> Server<V> {
             "focus_window" => {
                 let wanted = string(args, "window")?;
                 let windows = self.windows()?;
-                let window = pick_window(&windows, &wanted)?;
+                let window = perp_client::pick_window(&windows, &wanted).map_err(|e| {
+                    ToolError(format!(
+                        "{}; list_windows lists them.",
+                        capitalise(&e.to_string())
+                    ))
+                })?;
                 self.vm.call(Request::FocusWindow {
                     handle: window.handle,
                 })?;
@@ -808,32 +813,11 @@ impl<V: Vm> Server<V> {
     }
 }
 
-/// A window by its number, or the frontmost whose title or program name
-/// holds `wanted` (case ignored).
-pub fn pick_window<'a>(
-    windows: &'a [WindowsWindow],
-    wanted: &str,
-) -> Result<&'a WindowsWindow, ToolError> {
-    let wanted = wanted.trim();
-    if let Ok(handle) = wanted.parse::<u64>()
-        && let Some(w) = windows.iter().find(|w| w.handle == handle)
-    {
-        return Ok(w);
-    }
-    let lower = wanted.to_lowercase();
-    windows
-        .iter()
-        .find(|w| w.title.to_lowercase().contains(&lower))
-        .or_else(|| {
-            windows
-                .iter()
-                .find(|w| w.process.to_lowercase().contains(&lower))
-        })
-        .ok_or_else(|| {
-            ToolError(format!(
-                "No window is called {wanted:?}; list_windows lists them."
-            ))
-        })
+fn capitalise(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
 }
 
 fn pointer(x: u32, y: u32, buttons: u8) -> InputEvent {

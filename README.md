@@ -128,6 +128,8 @@ them (**Apps…** in the app):
 ./target/release/perpctl apps "Windows 11"
 ./target/release/perpctl open "Windows 11" --app Notepad
 ./target/release/perpctl open "Windows 11" ~/Documents/report.docx
+./target/release/perpctl windows "Windows 11"
+./target/release/perpctl type "Windows 11" "Hello from the Mac"
 ```
 
 A running VM can borrow the Mac's USB devices (**USB…** in the app). macOS

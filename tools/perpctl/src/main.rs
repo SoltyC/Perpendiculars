@@ -134,6 +134,21 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Type text into the focused window in Windows, through the guest
+    /// tools (someone must be signed in). TEXT "-" reads it from stdin.
+    Type { name: String, text: String },
+    /// Press keys together in Windows through the guest tools, by
+    /// Windows' names: "ctrl+s", "win+r", "alt+f4", "enter".
+    Keys { name: String, keys: String },
+    /// List the windows on Windows' desktop, front to back.
+    Windows {
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Bring a window to the front: its number from `perpctl windows`, or
+    /// part of its title or program name.
+    Focus { name: String, window: String },
     /// Save a picture of a running VM's screen (PNG).
     Screenshot {
         name: String,
@@ -515,6 +530,10 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Screenshot { name, output } => screenshot(&name, output),
         Cmd::UpdateTools { name, from } => update_tools(&name, from.as_deref()),
         Cmd::Apps { name, json } => apps(&name, json),
+        Cmd::Type { name, text } => type_text(&name, &text),
+        Cmd::Keys { name, keys } => press_keys(&name, &keys),
+        Cmd::Windows { name, json } => windows(&name, json),
+        Cmd::Focus { name, window } => focus(&name, &window),
         Cmd::Open {
             name,
             paths,
@@ -1142,6 +1161,82 @@ fn list_apps(client: &mut EngineClient) -> Result<Vec<perp_engine_api::WindowsAp
     let reply = client.call(&Request::ListApps)?;
     let list: perp_engine_api::WindowsApps = serde_json::from_value(reply)?;
     Ok(list.apps)
+}
+
+fn type_text(name: &str, text: &str) -> Result<()> {
+    let text = if text == "-" {
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)?;
+        s
+    } else {
+        text.to_string()
+    };
+    if text.is_empty() {
+        bail!("nothing to type");
+    }
+    let bundle = find(name)?;
+    connect(&bundle)?.call(&Request::TypeText { text })?;
+    Ok(())
+}
+
+fn press_keys(name: &str, keys: &str) -> Result<()> {
+    let keys: Vec<String> = keys
+        .split('+')
+        .map(|k| k.trim().to_ascii_lowercase())
+        .collect();
+    if let Some(bad) = keys.iter().find(|k| !perp_proto::is_key_name(k)) {
+        bail!(
+            "\"{bad}\" is not a key name: use letters, digits, f1-f24 or {}",
+            perp_proto::KEY_NAMES.join(", ")
+        );
+    }
+    let bundle = find(name)?;
+    connect(&bundle)?.call(&Request::PressKeys { keys })?;
+    Ok(())
+}
+
+fn list_windows(client: &mut EngineClient) -> Result<Vec<perp_engine_api::WindowsWindow>> {
+    let reply = client.call(&Request::ListWindows)?;
+    let list: perp_engine_api::WindowsWindows = serde_json::from_value(reply)?;
+    Ok(list.windows)
+}
+
+fn windows(name: &str, json: bool) -> Result<()> {
+    let bundle = find(name)?;
+    let windows = list_windows(&mut connect(&bundle)?)?;
+    if json {
+        return print_json(&perp_engine_api::WindowsWindows { windows });
+    }
+    if windows.is_empty() {
+        println!("No windows are open in Windows.");
+    }
+    for w in &windows {
+        let state = if w.focused {
+            "  (in front)"
+        } else if w.minimized {
+            "  (minimized)"
+        } else {
+            ""
+        };
+        println!(
+            "{:>10}  {}  [{}]  {}×{} at {},{}{state}",
+            w.handle, w.title, w.process, w.width, w.height, w.x, w.y
+        );
+    }
+    Ok(())
+}
+
+fn focus(name: &str, wanted: &str) -> Result<()> {
+    let bundle = find(name)?;
+    let mut client = connect(&bundle)?;
+    let windows = list_windows(&mut client)?;
+    let window = perp_client::pick_window(&windows, wanted)
+        .map_err(|e| anyhow!("{e} (perpctl windows lists them)"))?;
+    client.call(&Request::FocusWindow {
+        handle: window.handle,
+    })?;
+    println!("\"{}\" is in front.", window.title);
+    Ok(())
 }
 
 fn apps(name: &str, json: bool) -> Result<()> {

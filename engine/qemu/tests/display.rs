@@ -174,10 +174,21 @@ fn shows_the_screen_and_takes_keys() {
     }
 
     // The pixels the engine compares during an install (QMP screendump).
-    let through = tmp.path().join("check.ppm");
-    let pixels = vm.screen_pixels(&through).expect("screen pixels");
+    // QEMU writes it in its own folder (all its sandbox lets it write),
+    // and it is removed after.
+    let pixels = vm.screen_pixels().expect("screen pixels");
     assert!(pixels.starts_with(b"P6"), "not a PPM");
-    assert!(!through.exists(), "the file is removed");
+    let dumps = std::fs::canonicalize(tmp.path().join("run/qemu-tmp")).ok();
+    assert!(
+        dumps.is_none_or(|d| !d.join("screendump").exists()),
+        "the dump is removed"
+    );
+    // A screenshot anywhere the engine is asked for (perp-mcp's own
+    // folder, say), though QEMU cannot write there itself.
+    let shot = tmp.path().join("elsewhere/screen.png");
+    std::fs::create_dir_all(shot.parent().unwrap()).unwrap();
+    assert_eq!(vm.screenshot(&shot).expect("screenshot"), "png");
+    assert!(std::fs::read(&shot).unwrap().starts_with(b"\x89PNG"));
 
     stop.store(true, Ordering::Release);
     vm.force_stop();

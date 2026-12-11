@@ -629,7 +629,9 @@ mod tests {
             );
             (out, text)
         };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // samba-dcerpcd starts its RPC workers on the first request, which
+        // took over 5 s on a busy CI runner.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         let (out, text) = loop {
             let (out, text) = list();
             let listed = text.contains("Home") && text.contains("Old Stuff");

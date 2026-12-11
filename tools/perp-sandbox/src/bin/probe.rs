@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Tries each thing it is told to and says whether it worked, one line
-//! each: `read:PATH`, `write:PATH`, `list:DIR`, `connect:HOST:PORT`,
+//! each, the action and the result apart by a tab (paths have spaces):
+//! `read:PATH`, `write:PATH`, `list:DIR`, `connect:HOST:PORT`,
 //! `listen-unix:PATH`, `connect-unix:PATH`, `exec:PATH`, `core-dumps-off:`. The sandbox tests run it with and without a profile.
 //! Not shipped.
 
@@ -47,8 +48,8 @@ fn main() {
             _ => Err(std::io::Error::other("unknown action")),
         };
         match result {
-            Ok(()) => println!("{action} ok"),
-            Err(e) => println!("{action} denied ({e})"),
+            Ok(()) => println!("{action}\tok"),
+            Err(e) => println!("{action}\tdenied ({e})"),
         }
     }
 }

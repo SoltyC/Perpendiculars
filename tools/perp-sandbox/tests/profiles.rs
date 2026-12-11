@@ -42,7 +42,7 @@ fn probe(sandbox: Option<&[String]>, actions: &[String]) -> Vec<(String, bool)> 
     let results: Vec<(String, bool)> = stdout
         .lines()
         .map(|l| {
-            let (action, rest) = l.split_once(' ').unwrap();
+            let (action, rest) = l.split_once('\t').unwrap();
             (action.to_string(), rest == "ok")
         })
         .collect();

@@ -29,6 +29,10 @@ pub struct InstallTracker {
     pub restarts: u32,
     /// The screen's fingerprint and since when it has looked like that.
     screen: Option<(u64, Instant)>,
+    /// Time the VM ran since the install started, counted between looks
+    /// (a look without a screen means it was paused or suspended).
+    running: Duration,
+    last_look: Instant,
     stuck: Option<InstallStuck>,
 }
 
@@ -39,6 +43,8 @@ impl InstallTracker {
             installer_started: false,
             restarts: 0,
             screen: None,
+            running: Duration::ZERO,
+            last_look: now,
             stuck: None,
         }
     }
@@ -69,6 +75,10 @@ impl InstallTracker {
     /// the screen could not be read; time not running does not count).
     /// Returns the new verdict when it changes, for the log.
     pub fn look(&mut self, screen: Option<u64>, now: Instant) -> Option<Option<InstallStuck>> {
+        if screen.is_some() {
+            self.running += now.saturating_duration_since(self.last_look);
+        }
+        self.last_look = now;
         let still = match (screen, self.screen) {
             (None, _) => {
                 self.screen = None;
@@ -88,7 +98,7 @@ impl InstallTracker {
             None
         } else if still {
             Some(InstallStuck::ScreenStill)
-        } else if now.duration_since(self.started) >= TOO_LONG {
+        } else if self.running >= TOO_LONG {
             Some(InstallStuck::TooLong)
         } else {
             None
@@ -197,6 +207,32 @@ mod tests {
         assert_eq!(t.progress().stuck, Some(InstallStuck::ScreenStill));
         assert_eq!(
             t.look(Some(5), t0 + MIN * 113),
+            Some(Some(InstallStuck::TooLong))
+        );
+    }
+
+    #[test]
+    fn time_paused_is_not_too_long() {
+        let t0 = Instant::now();
+        let mut t = InstallTracker::new(t0);
+        t.installer_started = true;
+        let mut m = 0;
+        // 50 minutes running, two hours paused (low disk), 39 running.
+        for _ in 0..50 {
+            m += 1;
+            t.look(Some(m.into()), t0 + MIN * m);
+        }
+        for _ in 0..120 {
+            m += 1;
+            assert_eq!(t.look(None, t0 + MIN * m), None);
+        }
+        for _ in 0..39 {
+            m += 1;
+            assert_eq!(t.look(Some(m.into()), t0 + MIN * m), None, "minute {m}");
+        }
+        m += 1;
+        assert_eq!(
+            t.look(Some(m.into()), t0 + MIN * m),
             Some(Some(InstallStuck::TooLong))
         );
     }

@@ -10,8 +10,15 @@
 //! Balloon, installed at setup) to hand back a quarter of the VM's memory
 //! at a time, down to a floor Windows still runs well in; once the Mac has
 //! been calm for a minute it gives it back, a step at a time. Separately,
-//! QEMU's balloon has free page reporting on, so pages Windows frees go
-//! back to macOS by themselves where the driver supports it.
+//! QEMU's balloon has free page reporting on, so Windows tells QEMU about
+//! pages it freed by itself where the driver supports it.
+//!
+//! Not yet known: whether macOS takes the pages back. QEMU 11.1 frees
+//! them with `madvise(MADV_DONTNEED)`, which on macOS only marks them
+//! inactive and leaves QEMU's footprint as it was (Go's runtime uses
+//! `MADV_FREE_REUSABLE` on macOS for that reason). Measure it on a Mac
+//! (CHECKLIST row "Memory given back under pressure") before patching
+//! QEMU: see docs/HANDOFF.md.
 //!
 //! `PERP_BALLOON=0` turns this off; `PERP_MEMORY_PRESSURE=normal|warning|
 //! critical` stands in for the Mac's reading (tests).

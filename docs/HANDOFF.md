@@ -1,4 +1,4 @@
-# Handoff — 10 December 2026 (fourth session)
+# Handoff — 11 December 2026 (fifth session)
 
 Perpendiculars is a free, Apache-2.0 alternative to Parallels: Windows 11
 ARM64 on Apple silicon (M1–M6), seamless from macOS, needing only the user's
@@ -6,9 +6,11 @@ own Windows licence. The owner tests on an **M4 MacBook Air**. Nothing has
 run on real Apple hardware yet. Everything so far is verified on Linux
 (QEMU/TCG), in CI (macOS VM runner and Windows runner), or by compiling only.
 
-- Branch: `claude/stoic-hypatia-wz3jk2` (continues from
-  `claude/amazing-carson-umbij2` ← `claude/focused-archimedes-scg4h8` ←
-  `claude/great-mccarthy-jum13s`). Use the branch your session names, but
+- Branch: `claude/amazing-carson-umbij2`, fast-forwarded onto the fourth
+  session's `claude/stoic-hypatia-wz3jk2` and continued (the chain:
+  `claude/great-mccarthy-jum13s` ← `claude/focused-archimedes-scg4h8` ←
+  `claude/amazing-carson-umbij2` ← `claude/stoic-hypatia-wz3jk2` ← the
+  fifth session on `claude/amazing-carson-umbij2`). Use the branch your session names, but
   **first run `git fetch origin` and compare every `claude/*` branch**
   (`git rev-list --count A..B` both ways): the third and fourth sessions
   both started on a stale branch with an old handoff. Start from the
@@ -589,7 +591,59 @@ Not done: the firmware bisect round 2 result. The owner ran it on the M4
 (11 December) but the output wasn't in the repository or any doc this
 session could reach; ask for it.
 
+## Done in the fifth session (a check of the fourth's work)
+
+The fourth session's 17 commits, checked from a fresh container: fmt and
+clippy clean on all three targets, every workspace test passing (with
+`PERP_TEST_FIRMWARE_DIR` set to an **absolute** path: the tests run from
+their crate's folder, so a relative one fails the display test), CI green
+on 218b131 (all six jobs, the macOS app build included). Read closely:
+the guest tools' self-update (`update.rs`, the service restart, the
+agent's relaunch), snapshot restore's journal (every crash point ends
+with the old VM or the restored one), power profiles, the install
+tracker, the engine side of the update (the lock is dropped while files
+go). The round 2 bisect output is still not recorded anywhere (not in the
+owner's M4 test report doc either): ask the owner.
+
+1. **"Too long" counted paused time** (install.rs). The stuck-install
+   check said `too_long` after 90 minutes since the install started, paused
+   or suspended time included (a low-disk pause during setup would trip
+   it); only the still-screen check left paused time out. Now it counts
+   the time the VM ran, between the minute checks. `elapsed_secs` (the
+   minutes shown) is still the wall clock. Test
+   `time_paused_is_not_too_long` fails without the fix.
+2. **Does macOS get the balloon's memory back? Unknown, and likely not.**
+   QEMU 11.1.3 frees ballooned and reported pages in
+   `ram_block_discard_range` (`system/physmem.c`) with
+   `madvise(MADV_DONTNEED)` on every platform. On macOS that only
+   deactivates the pages: they stay in QEMU's footprint until macOS swaps
+   them, which is what the balloon was meant to prevent. (Go's runtime
+   uses `MADV_FREE_REUSABLE` on macOS for exactly this, and
+   `MADV_FREE_REUSE` before using the memory again.) Not patched: with
+   `MADV_FREE_REUSABLE` macOS may drop a page later, and whether a write
+   from the guest through Hypervisor.framework's stage-2 mapping stops
+   that is not known; if it doesn't, Windows' memory is silently
+   corrupted. So, first measure on the M4 (the CHECKLIST row "Memory given
+   back under pressure" now asks for QEMU's `footprint` before and after).
+   If the footprint doesn't fall, a QEMU patch
+   (`0002-darwin-discard-reusable.patch`: `MADV_FREE_REUSABLE` in
+   `ram_block_discard_range` under `__APPLE__`, `MADV_FREE_REUSE` in
+   `balloon_deflate_page`) needs a guest memory test (e.g. Windows' Memory
+   Diagnostic or a large hashed buffer re-checked after inflate/deflate
+   cycles) before it ships. Until then `memory_returned` says what Windows
+   gave up, not what the Mac got.
+3. Noted, not changed: snapshot restore keeps the current disk as a hard
+   link, so a VM library on an exFAT drive (no hard links) can't restore
+   (it fails cleanly, changing nothing). The stuck-install check's 20
+   still minutes may be short for Setup's percentage screen on a slower
+   Mac; it only warns.
+
 ## Where CI stands at handoff
+
+- 218b131 (the fourth session's last): run 48674031663 all green,
+  including the macOS app build, so the quit handler's, install progress'
+  and update button's Swift compiles. Firmware bisect run 48652040198
+  finished: all 19 builds green.
 
 - 42743e4 (install progress, on top of the quit handler a030084): run
   48670572679 green for Linux, Windows, firmware and the bundled tools,
@@ -621,6 +675,8 @@ session could reach; ask for it.
 
 ## Next steps, in order
 
+0. Ask the owner for the round 2 bisect output and the balloon footprint
+   measurement (fifth session, item 2) when they next test.
 1. The firmware hang under HVF (see "Start here"): get the owner's round 2
    bisect output (run on 11 December, not yet recorded here) (if it ends in a gap, build the commits in that gap the same
    way), then fix or patch our build, then check `msinfo32` shows Secure Boot **On** and

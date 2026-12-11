@@ -917,8 +917,8 @@ driven through `perp-mcp` and `perpctl`. Results are in
 ## Where CI stands at handoff
 
 - 42a7ce1 (sixth session, shutdown and agent fixes): run 48889422476
-  all green. 56b9866 (typing by layout keys): run 48891195095, the
-  Windows, Linux and firmware jobs green when this was written.
+  all green. 56b9866 (typing by layout keys): run 48891195095 all green,
+  including both macOS jobs and the preview bundle.
 
 - 7313d27 (the fifth session's sandbox work, ADR 0006 step 2, perpctl
   type/keys/windows/focus): run 48874842699 all green. The bundled-tools

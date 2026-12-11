@@ -90,9 +90,9 @@ impl std::fmt::Display for UpdateError {
 pub enum AppsError {
     /// The guest tools are not running in Windows.
     NotConnected,
-    /// No agent offers apps: no one is signed in, or the tools are older
-    /// than apps.
-    Unsupported,
+    /// No agent offers this feature (`apps` or `input`): no one is signed
+    /// in, or the tools are older than it.
+    Unsupported(&'static str),
     /// The guest tools said no one is signed in.
     NoUser,
     /// A Mac file Windows cannot reach.
@@ -107,9 +107,14 @@ impl std::fmt::Display for AppsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotConnected => write!(f, "the guest tools are not running in Windows"),
-            Self::Unsupported => write!(
+            Self::Unsupported(what) => write!(
                 f,
-                "the guest tools offer no apps: no one is signed in to Windows, or the tools need updating (perpctl update-tools)"
+                "the guest tools offer no {}: no one is signed in to Windows, or the tools need updating (perpctl update-tools)",
+                if *what == feature::INPUT {
+                    "typing or windows"
+                } else {
+                    "apps"
+                }
             ),
             Self::NoUser => write!(f, "{}", perp_proto::NO_USER),
             Self::Path(e) => write!(f, "{e}"),
@@ -191,6 +196,7 @@ fn host_features(clipboard: bool, shared_folders: bool, display: bool) -> Vec<St
         feature::SHUTDOWN,
         feature::TOOLS_UPDATE,
         feature::APPS,
+        feature::INPUT,
     ];
     if clipboard {
         f.push(feature::CLIPBOARD);
@@ -327,7 +333,7 @@ impl AgentLink {
 
     /// The apps in the signed-in user's Start menu, waiting up to `wait`.
     pub fn list_apps(&self, wait: Duration) -> Result<Vec<WindowsApp>, AppsError> {
-        match self.ask_apps(|request| Message::ListApps { request }, wait)? {
+        match self.ask(feature::APPS, |request| Message::ListApps { request }, wait)? {
             Message::Apps { apps, error, .. } if error.is_empty() => Ok(apps),
             Message::Apps { error, .. } => Err(apps_failure(error)),
             _ => Err(AppsError::NoAnswer),
@@ -337,7 +343,11 @@ impl AgentLink {
     /// Opens `target` for the signed-in user, waiting up to `wait` for
     /// Windows to say it did.
     pub fn open(&self, target: OpenTarget, wait: Duration) -> Result<(), AppsError> {
-        match self.ask_apps(|request| Message::Open { request, target }, wait)? {
+        match self.ask(
+            feature::APPS,
+            |request| Message::Open { request, target },
+            wait,
+        )? {
             Message::Opened { ok: true, .. } => Ok(()),
             Message::Opened { detail, .. } => Err(apps_failure(detail)),
             _ => Err(AppsError::NoAnswer),
@@ -355,16 +365,63 @@ impl AgentLink {
         windows_path(&file, &shares.locations, &mapped, &shares.server).map_err(AppsError::Path)
     }
 
-    fn ask_apps(
+    /// Types `text` as characters in the signed-in user's session.
+    pub fn type_text(&self, text: String, wait: Duration) -> Result<(), AppsError> {
+        let answer = self.ask(
+            feature::INPUT,
+            |request| Message::TypeText { request, text },
+            wait,
+        )?;
+        input_done(answer)
+    }
+
+    /// Presses Windows' virtual keys, by name, together.
+    pub fn press_keys(&self, keys: Vec<String>, wait: Duration) -> Result<(), AppsError> {
+        let answer = self.ask(
+            feature::INPUT,
+            |request| Message::PressKeys { request, keys },
+            wait,
+        )?;
+        input_done(answer)
+    }
+
+    /// The windows on the signed-in user's desktop, front to back.
+    pub fn list_windows(
         &self,
+        wait: Duration,
+    ) -> Result<Vec<perp_proto::WindowsWindow>, AppsError> {
+        match self.ask(
+            feature::INPUT,
+            |request| Message::ListWindows { request },
+            wait,
+        )? {
+            Message::Windows { windows, error, .. } if error.is_empty() => Ok(windows),
+            Message::Windows { error, .. } => Err(apps_failure(error)),
+            _ => Err(AppsError::NoAnswer),
+        }
+    }
+
+    /// Brings a window to the front.
+    pub fn focus_window(&self, handle: u64, wait: Duration) -> Result<(), AppsError> {
+        let answer = self.ask(
+            feature::INPUT,
+            |request| Message::FocusWindow { request, handle },
+            wait,
+        )?;
+        input_done(answer)
+    }
+
+    fn ask(
+        &self,
+        feature: &'static str,
         message: impl FnOnce(u64) -> Message,
         wait: Duration,
     ) -> Result<Message, AppsError> {
         if !self.state().connected {
             return Err(AppsError::NotConnected);
         }
-        if !self.has(feature::APPS) {
-            return Err(AppsError::Unsupported);
+        if !self.has(feature) {
+            return Err(AppsError::Unsupported(feature));
         }
         let request = self.inner.next_request.fetch_add(1, Ordering::SeqCst);
         lock(&self.inner.pending).insert(request, None);
@@ -396,6 +453,14 @@ impl AgentLink {
         if let Some(w) = lock(&self.inner.writer).as_ref() {
             let _ = w.shutdown(std::net::Shutdown::Both);
         }
+    }
+}
+
+fn input_done(answer: Message) -> Result<(), AppsError> {
+    match answer {
+        Message::InputDone { ok: true, .. } => Ok(()),
+        Message::InputDone { detail, .. } => Err(apps_failure(detail)),
+        _ => Err(AppsError::NoAnswer),
     }
 }
 
@@ -583,7 +648,10 @@ impl Inner {
                 }
                 lock(&self.state).tools_answer = Some((ok, detail));
             }
-            Message::Apps { request, .. } | Message::Opened { request, .. } => {
+            Message::Apps { request, .. }
+            | Message::Opened { request, .. }
+            | Message::Windows { request, .. }
+            | Message::InputDone { request, .. } => {
                 self.answer(request, message);
             }
             Message::SharedFoldersMapped { results } => {
@@ -928,11 +996,18 @@ mod tests {
         // Nobody signed in yet: no agent, no apps feature.
         guest.handshake(hello(&[feature::GUEST_INFO])).unwrap();
         wait_for(&link, "connection", |s| s.connected);
-        assert_eq!(link.list_apps(wait), Err(AppsError::Unsupported));
+        assert_eq!(
+            link.list_apps(wait),
+            Err(AppsError::Unsupported(feature::APPS))
+        );
+        assert_eq!(
+            link.type_text("hi".into(), wait),
+            Err(AppsError::Unsupported(feature::INPUT))
+        );
 
         guest
             .send(
-                &Message::Hello(hello(&[feature::GUEST_INFO, feature::APPS])),
+                &Message::Hello(hello(&[feature::GUEST_INFO, feature::APPS, feature::INPUT])),
                 &[],
             )
             .unwrap();
@@ -1029,6 +1104,83 @@ mod tests {
         let t = opener(OpenTarget::App { id: "x".into() });
         answer(&mut guest, false, perp_proto::NO_USER);
         assert_eq!(t.join().unwrap(), Err(AppsError::NoUser));
+
+        // Typing, keys and windows, each answered by its number.
+        let typist = {
+            let link = link.clone();
+            std::thread::spawn(move || link.type_text("Grüße\n".into(), wait))
+        };
+        let Incoming::Known(Message::TypeText { request, text }) = guest.recv().unwrap().message
+        else {
+            panic!("expected TypeText")
+        };
+        assert_eq!(text, "Grüße\n");
+        let done = |request, ok, detail: &str| Message::InputDone {
+            request,
+            ok,
+            detail: detail.into(),
+        };
+        guest.send(&done(request, true, ""), &[]).unwrap();
+        assert_eq!(typist.join().unwrap(), Ok(()));
+
+        let keys = {
+            let link = link.clone();
+            std::thread::spawn(move || link.press_keys(vec!["ctrl".into(), "s".into()], wait))
+        };
+        let Incoming::Known(Message::PressKeys { request, keys: got }) =
+            guest.recv().unwrap().message
+        else {
+            panic!("expected PressKeys")
+        };
+        assert_eq!(got, ["ctrl", "s"]);
+        let refused = "Windows did not take the input";
+        guest.send(&done(request, false, refused), &[]).unwrap();
+        assert_eq!(keys.join().unwrap(), Err(AppsError::Failed(refused.into())));
+
+        let notepad = perp_proto::WindowsWindow {
+            handle: 7,
+            title: "Untitled - Notepad".into(),
+            process: "notepad.exe".into(),
+            pid: 9,
+            x: 10,
+            y: 20,
+            width: 640,
+            height: 480,
+            focused: true,
+            minimized: false,
+        };
+        let lister = {
+            let link = link.clone();
+            std::thread::spawn(move || link.list_windows(wait))
+        };
+        let Incoming::Known(Message::ListWindows { request }) = guest.recv().unwrap().message
+        else {
+            panic!("expected ListWindows")
+        };
+        guest
+            .send(
+                &Message::Windows {
+                    request,
+                    windows: vec![notepad.clone()],
+                    error: String::new(),
+                },
+                &[],
+            )
+            .unwrap();
+        assert_eq!(lister.join().unwrap(), Ok(vec![notepad]));
+
+        let focus = {
+            let link = link.clone();
+            std::thread::spawn(move || link.focus_window(7, wait))
+        };
+        let Incoming::Known(Message::FocusWindow { request, handle }) =
+            guest.recv().unwrap().message
+        else {
+            panic!("expected FocusWindow")
+        };
+        assert_eq!(handle, 7);
+        guest.send(&done(request, true, ""), &[]).unwrap();
+        assert_eq!(focus.join().unwrap(), Ok(()));
 
         // No answer: the caller is not left waiting, and nothing lingers.
         let started = Instant::now();

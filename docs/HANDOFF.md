@@ -793,6 +793,43 @@ owner's M4 test report doc either): ask the owner.
      with a stand-in launcher that records the options. The profile
      itself only runs in the macOS jobs; HVF, sound, the microphone and
      USB only on a real Mac: CHECKLIST row "QEMU in its sandbox".
+   - The first macOS run (48701779204) showed the profile compiles and
+     `qemus_sandbox_keeps_it_off_the_macs_localhost` passes, but QEMU
+     could not start: on macOS it keeps the screen's shared memory
+     (ramfb, virtio-gpu) in an unlinked file in `TMPDIR`. It now gets
+     `RUN_DIR/qemu-tmp` as `TMPDIR`, and the profile lets it write
+     there and not in the system's temporary folder (probe test).
+10. **ADR 0006 step 2: typing, keys, windows, a settled screen.** See the
+    ADR's order of work. The pieces:
+    - perp-proto: the `input` feature (`TypeText`, `PressKeys` with
+      `KEY_NAMES`/`is_key_name`, `ListWindows`/`Windows`,
+      `FocusWindow`, `InputDone`, `WindowsWindow`).
+    - The service relays them to the agent while it offers `input`, else
+      answers `NO_USER` (`session.rs`, `relay.rs`). The agent
+      (`agent.rs`, `input.rs`) carries them out on a worker thread:
+      `SendInput` in batches of 64 (Unicode units for text, virtual keys
+      for names, chords down in order and up in reverse), `EnumWindows`
+      (visible, titled, not cloaked or tool windows; DWM bounds; process
+      name), focus by restoring, tapping Alt and `SetForegroundWindow`.
+      The agent is per-monitor DPI aware (v2) so places are the screen's
+      pixels.
+    - Engine: `AgentLink::ask(feature, …)` (with `AppsError::Unsupported`
+      naming the feature), `type_text`, `press_keys`, `list_windows`,
+      `focus_window`; the engine now offers `input` in its hello (a test
+      caught it missing). API requests `TypeText`, `PressKeys`,
+      `ListWindows`, `FocusWindow`, `WaitScreenSettled`
+      (`Display::wait_settled` over the screen's change counter). Text is
+      at most 20000 characters; key chords 1–6 known names.
+    - perp-mcp: `type_text` (falls back to US-keyboard keys by position
+      when no one is signed in), `list_windows` (places in the last
+      screenshot's pixels), `focus_window` (number, or part of a title or
+      program name), `wait_for_screen`; `press_keys` through the guest by
+      Windows' layout when it can; `screenshot: true` on every action.
+    - Tests: perp-proto round trips and key names, the service's relay,
+      `input.rs`'s key and text sequences, the engine link answering each
+      request by number, the API wire format, the settle logic, and
+      perp-mcp against the fake VM. Not run in a real Windows: CHECKLIST
+      row "An agent types and finds windows".
 
 ## Where CI stands at handoff
 
@@ -835,9 +872,9 @@ owner's M4 test report doc either): ask the owner.
    (accepted; steps 1 and 2 done, and step 3's QEMU profile: fifth session
    items 6, 7 and 9, with `smbd`'s) with `samba-dcerpcd`'s profile, then
    the engine's and perp-mcp's, and
-   [ADR 0006](decisions/0006-agent-control-over-mcp.md) (accepted; step 1
-   done, item 8) from step 2: `type_text`, `press_keys` through the guest
-   agent, `list_windows`, "screen settled". See their "Order of work".
+   [ADR 0006](decisions/0006-agent-control-over-mcp.md) (accepted; steps
+   1 and 2 done, items 8 and 10) from step 3: UI Automation. See their
+   "Order of work".
    Ask the owner for the round 2 bisect output and the balloon footprint
    measurement (fifth session, item 2) when they next test.
 1. The firmware hang under HVF (see "Start here"): get the owner's round 2

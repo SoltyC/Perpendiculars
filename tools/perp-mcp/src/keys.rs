@@ -85,6 +85,69 @@ pub fn chord(text: &str) -> Result<Vec<u16>, String> {
     Ok(keys)
 }
 
+/// The guest tools' name for a key ([`perp_proto::is_key_name`]), when
+/// they know it: they press keys by Windows' layout, not by position.
+pub fn guest_name(name: &str) -> Option<String> {
+    let name = name.trim().to_ascii_lowercase();
+    let name = match name.as_str() {
+        "return" => "enter",
+        "escape" => "esc",
+        "del" => "delete",
+        "page_up" => "pageup",
+        "page_down" => "pagedown",
+        "control" => "ctrl",
+        "option" => "alt",
+        "windows" | "meta" | "super" | "cmd" | "command" => "win",
+        "caps_lock" => "capslock",
+        other => other,
+    };
+    perp_proto::is_key_name(name).then(|| name.to_string())
+}
+
+/// A character as keys on a US keyboard: the key and whether Shift is
+/// held. For typing when the guest tools cannot (no one is signed in).
+pub fn us_char(c: char) -> Option<(u16, bool)> {
+    const SHIFTED: &[(char, char)] = &[
+        ('!', '1'),
+        ('@', '2'),
+        ('#', '3'),
+        ('$', '4'),
+        ('%', '5'),
+        ('^', '6'),
+        ('&', '7'),
+        ('*', '8'),
+        ('(', '9'),
+        (')', '0'),
+        ('_', '-'),
+        ('+', '='),
+        ('{', '['),
+        ('}', ']'),
+        ('|', '\\'),
+        (':', ';'),
+        ('"', '\''),
+        ('~', '`'),
+        ('<', ','),
+        ('>', '.'),
+        ('?', '/'),
+    ];
+    let plain = |c: char| match c {
+        '\n' => keycode("enter"),
+        '\t' => keycode("tab"),
+        ' ' => keycode("space"),
+        c if c.is_ascii_lowercase() || c.is_ascii_digit() || c.is_ascii_punctuation() => {
+            keycode(c.encode_utf8(&mut [0; 4]))
+        }
+        _ => None,
+    };
+    if c.is_ascii_uppercase() {
+        return plain(c.to_ascii_lowercase()).map(|k| (k, true));
+    }
+    if let Some(&(_, base)) = SHIFTED.iter().find(|(s, _)| *s == c) {
+        return plain(base).map(|k| (k, true));
+    }
+    plain(c).map(|k| (k, false))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,6 +205,33 @@ mod tests {
         assert_eq!(mac_to_xt(keycode("enter").unwrap()), Some(0x1c));
         assert_eq!(mac_to_xt(keycode("F1").unwrap()), Some(0x3b));
         assert_eq!(mac_to_xt(keycode("f12").unwrap()), Some(0x58));
+    }
+
+    #[test]
+    fn names_for_the_guest_tools() {
+        assert_eq!(guest_name("Return").as_deref(), Some("enter"));
+        assert_eq!(guest_name("cmd").as_deref(), Some("win"));
+        assert_eq!(guest_name("F13").as_deref(), Some("f13"));
+        assert_eq!(guest_name("S").as_deref(), Some("s"));
+        // Keys by position only: no name in Windows' layout.
+        assert_eq!(guest_name("["), None);
+        assert_eq!(guest_name("hyper"), None);
+    }
+
+    #[test]
+    fn characters_on_a_us_keyboard() {
+        let k = |n| keycode(n).unwrap();
+        assert_eq!(us_char('a'), Some((k("a"), false)));
+        assert_eq!(us_char('A'), Some((k("a"), true)));
+        assert_eq!(us_char('7'), Some((k("7"), false)));
+        assert_eq!(us_char('&'), Some((k("7"), true)));
+        assert_eq!(us_char('"'), Some((k("'"), true)));
+        assert_eq!(us_char('|'), Some((k("\\"), true)));
+        assert_eq!(us_char('\n'), Some((k("enter"), false)));
+        assert_eq!(us_char(' '), Some((k("space"), false)));
+        assert_eq!(us_char('é'), None);
+        // Every printable ASCII character has a key.
+        assert!((' '..='~').all(|c| us_char(c).is_some()));
     }
 
     #[test]

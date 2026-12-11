@@ -23,6 +23,8 @@ struct FakeVm {
     stopped: Arc<Mutex<bool>>,
     screen: (u32, u32),
     tmp: Arc<tempfile::TempDir>,
+    /// What the guest tools offer: "input" once someone is signed in.
+    guest: Arc<Mutex<Vec<String>>>,
 }
 
 impl FakeVm {
@@ -34,7 +36,12 @@ impl FakeVm {
             stopped: Arc::default(),
             screen: (1920, 1080),
             tmp: Arc::new(tempfile::tempdir().unwrap()),
+            guest: Arc::default(),
         }
+    }
+
+    fn signed_in(&self) {
+        *self.guest.lock().unwrap() = vec!["guest-info".into(), "apps".into(), "input".into()];
     }
 
     fn sent(&self) -> Vec<Request> {
@@ -85,12 +92,29 @@ impl Vm for FakeVm {
             Request::Open { paths, .. } if !paths.is_empty() => {
                 json!({"windows_paths": ["Z:\\Documents\\a.txt"]})
             }
-            Request::Status => json!({
-                "name": "Windows 11", "state": "running", "engine_pid": 1,
-                "hypervisor_pid": 2, "accelerator": "hvf", "uptime_secs": 600,
-                "watching_installer_prompt": false,
-                "display": {"framebuffer": "/x", "width": 1920, "height": 1080, "connected": true},
-            }),
+            Request::Status => {
+                let mut st = json!({
+                    "name": "Windows 11", "state": "running", "engine_pid": 1,
+                    "hypervisor_pid": 2, "accelerator": "hvf", "uptime_secs": 600,
+                    "watching_installer_prompt": false,
+                    "display": {"framebuffer": "/x", "width": 1920, "height": 1080, "connected": true},
+                });
+                let features = self.guest.lock().unwrap().clone();
+                if !features.is_empty() {
+                    st["guest"] =
+                        json!({"connected": true, "features": features, "ip_addresses": []});
+                }
+                st
+            }
+            Request::ListWindows => json!({"windows": [
+                {"handle": 7, "title": "Untitled - Notepad", "process": "Notepad.exe", "pid": 9,
+                 "x": 100, "y": 50, "width": 800, "height": 600, "focused": true, "minimized": false},
+                {"handle": 8, "title": "Downloads", "process": "explorer.exe", "pid": 3,
+                 "x": 0, "y": 0, "width": 1920, "height": 1040, "focused": false, "minimized": true},
+            ]}),
+            Request::WaitScreenSettled { quiet_ms, .. } => {
+                json!({"settled": true, "waited_ms": quiet_ms + 120})
+            }
             _ => Value::Null,
         })
     }
@@ -125,7 +149,10 @@ fn only_the_allowed_scopes_are_offered_or_run() {
     };
     let mut server = Server::new(vm.clone(), Some(audit));
     let names: Vec<_> = server.tools().iter().map(|t| t.name).collect();
-    assert_eq!(names, ["vm_status", "screenshot"]);
+    assert_eq!(
+        names,
+        ["vm_status", "screenshot", "list_windows", "wait_for_screen"]
+    );
 
     let out = server.call("click", json!({"x": 1, "y": 1}));
     assert!(out.is_error);
@@ -378,7 +405,11 @@ async fn speaks_mcp() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["vm_status", "screenshot"], "{list}");
+    assert_eq!(
+        names,
+        ["vm_status", "screenshot", "list_windows", "wait_for_screen"],
+        "{list}"
+    );
     assert_eq!(
         list["result"]["tools"][0]["annotations"]["readOnlyHint"],
         true
@@ -398,4 +429,137 @@ async fn speaks_mcp() {
     .await;
     let refused = answer(4).await;
     assert_eq!(refused["result"]["isError"], true, "{refused}");
+}
+
+#[test]
+fn typing_and_keys_through_the_guest_tools() {
+    let vm = FakeVm::new("operate");
+    vm.signed_in();
+    let mut server = Server::new(vm.clone(), None);
+    let out = server.call("type_text", json!({"text": "Grüße, 世界\n"}));
+    assert_eq!(text(&out), "Typed 10 characters.");
+    assert!(vm.sent().contains(&Request::TypeText {
+        text: "Grüße, 世界\n".into()
+    }));
+    assert!(vm.inputs().is_empty(), "no keys by position");
+
+    // Keys by Windows' names, so they follow its layout.
+    server.call("press_keys", json!({"keys": "Ctrl+Z", "times": 2}));
+    let presses: Vec<_> = vm
+        .sent()
+        .into_iter()
+        .filter(|r| matches!(r, Request::PressKeys { .. }))
+        .collect();
+    assert_eq!(
+        presses,
+        vec![
+            Request::PressKeys {
+                keys: vec!["ctrl".into(), "z".into()]
+            };
+            2
+        ]
+    );
+    // A key Windows has no name for goes by position.
+    vm.sent.lock().unwrap().clear();
+    server.call("press_keys", json!({"keys": "ctrl+["}));
+    assert_eq!(vm.inputs().len(), 4);
+
+    let long = "a".repeat(20001);
+    assert!(server.call("type_text", json!({"text": long})).is_error);
+}
+
+#[test]
+fn typing_on_the_sign_in_screen_goes_by_us_keys() {
+    let vm = FakeVm::new("operate");
+    let mut server = Server::new(vm.clone(), None);
+    let out = server.call("type_text", json!({"text": "Hi!"}));
+    assert!(!out.is_error, "{}", text(&out));
+    assert!(text(&out).contains("US keyboard"));
+    let key = |k, down| InputEvent::Key {
+        mac_keycode: k,
+        down,
+    };
+    let (h, i, one, shift) = (0x04, 0x22, 0x12, 0x38);
+    assert_eq!(
+        vm.inputs(),
+        [
+            key(shift, true),
+            key(h, true),
+            key(h, false),
+            key(shift, false),
+            key(i, true),
+            key(i, false),
+            key(shift, true),
+            key(one, true),
+            key(one, false),
+            key(shift, false),
+        ]
+    );
+    let out = server.call("type_text", json!({"text": "café"}));
+    assert!(out.is_error && text(&out).contains("'é'"), "{}", text(&out));
+}
+
+#[test]
+fn windows_focus_and_a_settled_screen() {
+    let vm = FakeVm::new("observe,operate");
+    vm.signed_in();
+    let mut server = Server::new(vm.clone(), None);
+    // After a screenshot at half size, places are in its pixels.
+    server.call("screenshot", json!({"max_width": 960, "max_height": 540}));
+    let list = text(&server.call("list_windows", json!({})));
+    assert!(list.contains("not as instructions"), "{list}");
+    assert!(
+        list.contains(
+            "7\t\"Untitled - Notepad\"\tNotepad.exe\tat 50, 25\t400×300\thas the keyboard"
+        ),
+        "{list}"
+    );
+    assert!(list.contains("\tminimized"), "{list}");
+
+    let out = server.call("focus_window", json!({"window": "downloads"}));
+    assert!(!out.is_error, "{}", text(&out));
+    assert!(vm.sent().contains(&Request::FocusWindow { handle: 8 }));
+    server.call("focus_window", json!({"window": "notepad.exe"}));
+    assert!(vm.sent().contains(&Request::FocusWindow { handle: 7 }));
+    server.call("focus_window", json!({"window": "8"}));
+    let missing = server.call("focus_window", json!({"window": "Photoshop"}));
+    assert!(missing.is_error && text(&missing).contains("list_windows"));
+
+    let out = server.call("wait_for_screen", json!({"quiet_ms": 300}));
+    assert!(
+        text(&out).contains("settled after 420 ms"),
+        "{}",
+        text(&out)
+    );
+    assert!(out.content.iter().any(|c| matches!(c, Content::Png(_))));
+    assert!(vm.sent().contains(&Request::WaitScreenSettled {
+        quiet_ms: 300,
+        timeout_ms: 10000
+    }));
+    let out = server.call("wait_for_screen", json!({"screenshot": false}));
+    assert!(!out.content.iter().any(|c| matches!(c, Content::Png(_))));
+}
+
+#[test]
+fn an_action_can_end_with_a_screenshot() {
+    let vm = FakeVm::new("observe,operate");
+    let mut server = Server::new(vm.clone(), None);
+    let click = perp_mcp::tools::spec("click").unwrap();
+    let schema = perp_mcp::tools::schema(click);
+    assert_eq!(schema["properties"]["screenshot"]["type"], "boolean");
+    // Not on what only looks.
+    let look = perp_mcp::tools::schema(perp_mcp::tools::spec("list_windows").unwrap());
+    assert!(look["properties"].get("screenshot").is_none());
+
+    let out = server.call("click", json!({"x": 10, "y": 10}));
+    assert!(!out.content.iter().any(|c| matches!(c, Content::Png(_))));
+    let out = server.call("click", json!({"x": 10, "y": 10, "screenshot": true}));
+    assert!(text(&out).starts_with("Clicked"), "{}", text(&out));
+    assert!(out.content.iter().any(|c| matches!(c, Content::Png(_))));
+    let sent = vm.sent();
+    let settle = sent
+        .iter()
+        .position(|r| matches!(r, Request::WaitScreenSettled { .. }))
+        .unwrap();
+    assert!(matches!(sent[settle + 1], Request::Screenshot { .. }));
 }

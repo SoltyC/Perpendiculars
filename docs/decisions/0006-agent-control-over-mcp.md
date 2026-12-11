@@ -187,7 +187,24 @@ next.
    yet: its own Seatbelt profile (with ADR 0005 step 3), resources, and
    progress notifications.
 2. The guest agent's `type_text`, `press_keys` and `list_windows`/focus;
-   "screen settled" in the engine; action-then-screenshot.
+   "screen settled" in the engine; action-then-screenshot. **Done**
+   (fifth session): the `input` feature in perp-proto (`TypeText`,
+   `PressKeys` by Windows' key names, `ListWindows`, `FocusWindow`,
+   `InputDone`), relayed by the service to the signed-in user's agent
+   (`guest/windows/service/src/input.rs`: `SendInput` with Unicode units,
+   virtual keys, `EnumWindows` with DWM bounds, focus with an Alt tap;
+   per-monitor DPI aware so places are in the screen's pixels). The
+   Engine API's `TypeText`, `PressKeys`, `ListWindows`, `FocusWindow`
+   (operate; `ListWindows` observe) and `WaitScreenSettled` (the screen's
+   change counter, still for `quiet_ms`). New tools: `type_text`,
+   `list_windows`, `focus_window`, `wait_for_screen`; `press_keys` goes
+   through the guest by Windows' layout when it can and by position
+   otherwise (the sign-in screen); `type_text` on the sign-in screen
+   types US-keyboard characters by position. Every action takes
+   `screenshot: true` to wait for the screen to settle and show it. Not
+   yet tested in a real Windows: check on the M4 that `SendInput`
+   reaches elevated windows (it cannot: UIPI) and that focus works when
+   the agent is not in front.
 3. UI Automation (`automation` feature): tree, find, act, wait. The
    biggest piece, and the one that makes control precise.
 4. `run`, the exchange folders, clipboard tools; elicitation for

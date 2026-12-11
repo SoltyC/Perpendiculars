@@ -7,7 +7,9 @@
 //! the service's pipe, shares the user's clipboard with the Mac and maps the
 //! Mac's shared folders as drives (see [`crate::shares`]), sets the
 //! screen's resolution to the Mac window's size (see [`crate::display`]),
-//! and lists and opens the user's apps and files (see [`crate::apps`]). All
+//! lists and opens the user's apps and files (see [`crate::apps`]), and
+//! types, presses keys and lists and brings forward windows (see
+//! [`crate::input`]). All
 //! clipboard work happens on one thread that owns a hidden message-only
 //! window: Windows needs an owner window to put data on the clipboard, and
 //! sends that window messages that must be answered.
@@ -258,6 +260,7 @@ fn agent_hello() -> Hello {
             feature::SHARED_FOLDERS.into(),
             feature::DISPLAY.into(),
             feature::APPS.into(),
+            feature::INPUT.into(),
         ],
     }
 }
@@ -464,6 +467,17 @@ fn pump(
                         &[],
                     );
                 });
+            }
+            Event::FromMac(
+                message @ (Message::TypeText { .. }
+                | Message::PressKeys { .. }
+                | Message::ListWindows { .. }
+                | Message::FocusWindow { .. }),
+                _,
+            ) => {
+                // In order, and not on the clipboard's thread: typing a long
+                // text takes a while.
+                let _ = input_queue(writer).send(message);
             }
             Event::FromMac(message, payload) => {
                 let out = sync.handle(clip, &message, &payload);
@@ -702,8 +716,62 @@ fn relaunch(exe: &std::path::Path) -> bool {
     }
 }
 
+/// The thread that types, presses keys and handles windows for the Mac,
+/// one request after another.
+fn input_queue(writer: &Writer) -> &'static Sender<Message> {
+    static QUEUE: std::sync::OnceLock<Sender<Message>> = std::sync::OnceLock::new();
+    QUEUE.get_or_init(|| {
+        let (tx, rx) = channel::<Message>();
+        let writer = writer.clone();
+        std::thread::spawn(move || {
+            for message in rx {
+                if let Some(answer) = carry_out(message) {
+                    send(&writer, &answer, &[]);
+                }
+            }
+        });
+        tx
+    })
+}
+
+fn carry_out(message: Message) -> Option<Message> {
+    use crate::input;
+    let done = |request, result: Result<(), String>| {
+        if let Err(e) = &result {
+            log::info(&format!("input: {e}"));
+        }
+        Message::InputDone {
+            request,
+            ok: result.is_ok(),
+            detail: result.err().unwrap_or_default(),
+        }
+    };
+    Some(match message {
+        Message::TypeText { request, text } => done(request, input::send(&input::text(&text))),
+        Message::PressKeys { request, keys } => done(
+            request,
+            input::chord(&keys).and_then(|events| input::send(&events)),
+        ),
+        Message::FocusWindow { request, handle } => done(request, input::focus(handle)),
+        Message::ListWindows { request } => Message::Windows {
+            request,
+            windows: input::list_windows(),
+            error: String::new(),
+        },
+        _ => return None,
+    })
+}
+
 /// Runs the agent; returns the process exit code.
 pub fn run() -> i32 {
+    // Window positions in the screen's own pixels, as the Mac's
+    // screenshots have them, whatever Windows' display scale.
+    // SAFETY: called once, before any window is made.
+    unsafe {
+        windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
     // One agent per logon session.
     let relaunched = std::env::args().any(|a| a == RELAUNCHED);
     if !single_instance(relaunched) {

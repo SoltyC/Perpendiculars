@@ -14,6 +14,7 @@ base64.workspace = true
 clap.workspace = true
 perp-client.workspace = true
 perp-engine-api.workspace = true
+perp-proto.workspace = true
 perp-vm.workspace = true
 png = "0.18"
 # The MCP SDK; protocol revisions are what it negotiates. Pinned to a minor

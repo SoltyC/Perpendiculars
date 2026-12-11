@@ -358,6 +358,35 @@ fn handle<W: Write>(
         }
         return Ok(());
     }
+    if let Message::TypeText { request, .. }
+    | Message::PressKeys { request, .. }
+    | Message::ListWindows { request }
+    | Message::FocusWindow { request, .. } = message
+    {
+        // Typing and windows belong to the signed-in user's desktop.
+        let passed = shared.has(feature::INPUT)
+            && shared
+                .relay
+                .as_ref()
+                .is_some_and(|relay| relay.to_agent(&message, payload));
+        if !passed {
+            let why = perp_proto::NO_USER.to_string();
+            let answer = match message {
+                Message::ListWindows { .. } => Message::Windows {
+                    request,
+                    windows: Vec::new(),
+                    error: why,
+                },
+                _ => Message::InputDone {
+                    request,
+                    ok: false,
+                    detail: why,
+                },
+            };
+            shared.send(&answer)?;
+        }
+        return Ok(());
+    }
     if matches!(message, Message::SharedFolders { .. }) {
         // Drives belong to the user's logon, so the agent maps them.
         if shared.has(feature::SHARED_FOLDERS)
@@ -918,6 +947,7 @@ mod tests {
                         "shared-folders".into(),
                         "display".into(),
                         "apps".into(),
+                        "input".into(),
                         "something-else".into(),
                     ],
                 }),
@@ -1054,6 +1084,41 @@ mod tests {
             }
         }
 
+        // Typing and windows: to the agent, and its answers back.
+        let typing = Message::TypeText {
+            request: 5,
+            text: "héllo\n".into(),
+        };
+        host.send(&typing, &[]).unwrap();
+        let got = loop {
+            if let Ok(frame) = agent.recv() {
+                break frame.message;
+            }
+        };
+        assert_eq!(got, Incoming::Known(typing));
+        let done = Message::InputDone {
+            request: 5,
+            ok: true,
+            detail: String::new(),
+        };
+        agent.send(&done, &[]).unwrap();
+        loop {
+            if recv(&mut host) == done {
+                break;
+            }
+        }
+        let windows = Message::Windows {
+            request: 6,
+            windows: vec![],
+            error: String::new(),
+        };
+        agent.send(&windows, &[]).unwrap();
+        loop {
+            if recv(&mut host) == windows {
+                break;
+            }
+        }
+
         // The agent leaves: the clipboard is no longer offered.
         drop(agent);
         agent_thread.join().unwrap();
@@ -1083,6 +1148,36 @@ mod tests {
         loop {
             if let Message::Opened { request, ok, .. } = recv(&mut host) {
                 assert_eq!((request, ok), (4, false));
+                break;
+            }
+        }
+        // Typing and windows too.
+        host.send(
+            &Message::PressKeys {
+                request: 7,
+                keys: vec!["ctrl".into(), "c".into()],
+            },
+            &[],
+        )
+        .unwrap();
+        loop {
+            if let Message::InputDone {
+                request,
+                ok,
+                detail,
+            } = recv(&mut host)
+            {
+                assert_eq!((request, ok), (7, false));
+                assert_eq!(detail, "no one is signed in to Windows");
+                break;
+            }
+        }
+        host.send(&Message::ListWindows { request: 8 }, &[])
+            .unwrap();
+        loop {
+            if let Message::Windows { request, error, .. } = recv(&mut host) {
+                assert_eq!(request, 8);
+                assert!(!error.is_empty());
                 break;
             }
         }

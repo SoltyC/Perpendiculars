@@ -322,7 +322,9 @@ fn opens_apps_and_mac_files_in_windows() {
     wait_for("the handshake", || link.state().connected);
     assert_eq!(
         link.list_apps(Duration::from_secs(5)),
-        Err(perp_engine::agent::AppsError::Unsupported),
+        Err(perp_engine::agent::AppsError::Unsupported(
+            perp_proto::feature::APPS
+        )),
         "no one signed in"
     );
 

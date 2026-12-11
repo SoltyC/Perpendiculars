@@ -17,6 +17,7 @@ pub mod apps;
 pub mod disk;
 pub mod display;
 pub mod formats;
+pub mod input;
 pub mod log;
 pub mod relay;
 pub mod session;

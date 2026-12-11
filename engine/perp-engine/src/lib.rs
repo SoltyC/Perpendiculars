@@ -1323,8 +1323,90 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
             drop(sh);
             open_in_windows(&agent, app, paths)
         }
+        Request::TypeText { text } => {
+            if text.chars().count() > MAX_TYPED {
+                return Err(ApiError::new(
+                    "invalid",
+                    format!("at most {MAX_TYPED} characters at a time"),
+                ));
+            }
+            let agent = Arc::clone(&sh.agent);
+            // Typing takes a while: let status in meanwhile.
+            drop(sh);
+            agent.type_text(text, INPUT_WAIT).map_err(apps_error)?;
+            Ok(Value::Null)
+        }
+        Request::PressKeys { keys } => {
+            if let Some(bad) = keys
+                .iter()
+                .find(|k| !perp_proto::is_key_name(&k.to_ascii_lowercase()))
+            {
+                return Err(ApiError::new("invalid", format!("no key called \"{bad}\"")));
+            }
+            if keys.is_empty() || keys.len() > 6 {
+                return Err(ApiError::new("invalid", "one to six keys"));
+            }
+            let agent = Arc::clone(&sh.agent);
+            drop(sh);
+            agent.press_keys(keys, INPUT_WAIT).map_err(apps_error)?;
+            Ok(Value::Null)
+        }
+        Request::ListWindows => {
+            let agent = Arc::clone(&sh.agent);
+            drop(sh);
+            let windows = agent.list_windows(INPUT_WAIT).map_err(apps_error)?;
+            to_value(perp_engine_api::WindowsWindows {
+                windows: windows
+                    .into_iter()
+                    .map(|w| perp_engine_api::WindowsWindow {
+                        handle: w.handle,
+                        title: w.title,
+                        process: w.process,
+                        pid: w.pid,
+                        x: w.x,
+                        y: w.y,
+                        width: w.width,
+                        height: w.height,
+                        focused: w.focused,
+                        minimized: w.minimized,
+                    })
+                    .collect(),
+            })
+        }
+        Request::FocusWindow { handle } => {
+            let agent = Arc::clone(&sh.agent);
+            drop(sh);
+            agent.focus_window(handle, INPUT_WAIT).map_err(apps_error)?;
+            Ok(Value::Null)
+        }
+        Request::WaitScreenSettled {
+            quiet_ms,
+            timeout_ms,
+        } => {
+            let Some(display) = sh.display.clone() else {
+                return Err(ApiError::new(
+                    "no_display",
+                    "this VM has no screen to watch",
+                ));
+            };
+            drop(sh);
+            let quiet = Duration::from_millis(u64::from(quiet_ms.clamp(50, 10_000)));
+            let timeout = Duration::from_millis(u64::from(timeout_ms.min(60_000)));
+            let (settled, waited) = display.wait_settled(quiet, timeout);
+            to_value(perp_engine_api::ScreenSettled {
+                settled,
+                waited_ms: waited.as_millis() as u64,
+            })
+        }
     }
 }
+
+/// The most characters [`Request::TypeText`] types at once.
+const MAX_TYPED: usize = 20_000;
+
+/// How long typing, keys and windows may take in Windows (a long text is
+/// typed a few hundred characters a second).
+const INPUT_WAIT: Duration = Duration::from_secs(120);
 
 /// How long Windows may take to list or open apps (PowerShell's first
 /// start after a sign-in can take seconds).
@@ -1334,7 +1416,7 @@ fn apps_error(e: agent::AppsError) -> ApiError {
     use agent::AppsError;
     let code = match &e {
         AppsError::NotConnected => "no_tools",
-        AppsError::Unsupported => "unsupported",
+        AppsError::Unsupported(_) => "unsupported",
         AppsError::NoUser => "no_user",
         AppsError::Path(_) => "not_shared",
         AppsError::Failed(_) => "failed",

@@ -673,6 +673,7 @@ dependencies = [
  "clap",
  "perp-client",
  "perp-engine-api",
+ "perp-proto",
  "perp-vm",
  "png",
  "rmcp",

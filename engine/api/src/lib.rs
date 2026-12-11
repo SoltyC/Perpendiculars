@@ -127,6 +127,35 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         paths: Vec<String>,
     },
+    /// Types `text` in Windows as characters, through the guest tools in
+    /// the signed-in user's session: right whatever the keyboard layout
+    /// (unlike [`Request::Input`], whose keys go by position). Line breaks
+    /// press Enter. Waits until Windows took it. Errors: as
+    /// [`Request::ListApps`], plus "invalid".
+    TypeText {
+        text: String,
+    },
+    /// Presses keys together through the guest tools, by Windows' names:
+    /// `["ctrl", "shift", "esc"]` (perp-proto's `KEY_NAMES`, letters,
+    /// digits, F1–F24). Errors: as [`Request::TypeText`].
+    PressKeys {
+        keys: Vec<String>,
+    },
+    /// The windows on the signed-in user's desktop, front to back. Returns
+    /// [`WindowsWindows`]. Errors: as [`Request::ListApps`].
+    ListWindows,
+    /// Brings a window ([`WindowsWindow::handle`]) to the front with the
+    /// keyboard. Errors: as [`Request::ListApps`].
+    FocusWindow {
+        handle: u64,
+    },
+    /// Waits until the screen has not changed for `quiet_ms`, or
+    /// `timeout_ms` has passed. Returns [`ScreenSettled`]. Errors:
+    /// "no_display".
+    WaitScreenSettled {
+        quiet_ms: u32,
+        timeout_ms: u32,
+    },
     /// Makes this connection an AI agent's (`perp-mcp`): from now on each
     /// request on it must be within the scopes the owner allowed in the
     /// VM's config, read afresh now, and the app shows that an agent is
@@ -154,6 +183,38 @@ pub struct AgentSession {
     pub secs: u64,
     /// What it may do: "observe", "operate", "lifecycle".
     pub scopes: Vec<String>,
+}
+
+/// Result of [`Request::ListWindows`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowsWindows {
+    pub windows: Vec<WindowsWindow>,
+}
+
+/// A window on Windows' desktop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowsWindow {
+    /// For [`Request::FocusWindow`].
+    pub handle: u64,
+    pub title: String,
+    /// The program's file name, e.g. "notepad.exe".
+    pub process: String,
+    pub pid: u32,
+    /// In the screen's pixels.
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub focused: bool,
+    pub minimized: bool,
+}
+
+/// Result of [`Request::WaitScreenSettled`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenSettled {
+    /// False when the time ran out with the screen still changing.
+    pub settled: bool,
+    pub waited_ms: u64,
 }
 
 /// An app in Windows' Start menu.
@@ -656,6 +717,31 @@ mod tests {
             serde_json::json!("screen_still")
         );
         assert!(InstallStuck::TooLong.describe().contains("90 minutes"));
+    }
+
+    #[test]
+    fn input_wire_format() {
+        let req: RequestEnvelope = serde_json::from_str(
+            r#"{"id":1,"method":"press_keys","params":{"keys":["ctrl","s"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            req.request,
+            Request::PressKeys {
+                keys: vec!["ctrl".into(), "s".into()]
+            }
+        );
+        let wait = RequestEnvelope {
+            id: 2,
+            request: Request::WaitScreenSettled {
+                quiet_ms: 300,
+                timeout_ms: 5000,
+            },
+        };
+        assert_eq!(
+            serde_json::to_string(&wait).unwrap(),
+            r#"{"id":2,"method":"wait_screen_settled","params":{"quiet_ms":300,"timeout_ms":5000}}"#
+        );
     }
 
     #[test]

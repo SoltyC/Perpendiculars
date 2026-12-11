@@ -30,6 +30,7 @@ pub const AGENT_FEATURES: &[&str] = &[
     feature::SHARED_FOLDERS,
     feature::DISPLAY,
     feature::APPS,
+    feature::INPUT,
 ];
 
 /// The service's connection to the engine, as the relay sees it.
@@ -69,6 +70,8 @@ fn agent_may_send(message: &Message) -> bool {
             | Message::SharedFoldersMapped { .. }
             | Message::Apps { .. }
             | Message::Opened { .. }
+            | Message::Windows { .. }
+            | Message::InputDone { .. }
     )
 }
 

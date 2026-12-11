@@ -58,6 +58,12 @@ pub mod feature {
     /// [`super::Message::Open`]). The agent adds it: no one signed in, no
     /// apps.
     pub const APPS: &str = "apps";
+    /// The Mac types text and presses keys as Windows sees them, and lists
+    /// and brings forward windows, in the signed-in user's session
+    /// ([`super::Message::TypeText`], [`super::Message::PressKeys`],
+    /// [`super::Message::ListWindows`], [`super::Message::FocusWindow`]).
+    /// The agent adds it.
+    pub const INPUT: &str = "input";
 
     /// Everything this version of the protocol knows.
     pub const ALL: &[&str] = &[
@@ -70,6 +76,7 @@ pub mod feature {
         SHARED_FOLDERS,
         TOOLS_UPDATE,
         APPS,
+        INPUT,
     ];
 }
 
@@ -134,6 +141,25 @@ pub enum OpenTarget {
     /// A file or folder, by its Windows path (`Z:\Documents\a.docx` or
     /// `\\10.0.2.4\Home\a.docx`), with the app Windows uses for it.
     Path { path: String },
+}
+
+/// A window on the signed-in user's desktop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowsWindow {
+    /// Windows' handle for it, for [`Message::FocusWindow`].
+    pub handle: u64,
+    pub title: String,
+    /// The program's file name, e.g. "notepad.exe".
+    pub process: String,
+    pub pid: u32,
+    /// Where it is, in the screen's pixels (the screenshots' too).
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    /// It has the keyboard.
+    pub focused: bool,
+    pub minimized: bool,
 }
 
 /// A Mac folder offered to Windows.
@@ -293,6 +319,45 @@ pub enum Message {
         detail: String,
     },
 
+    /// Host → guest: type this text in the window that has the keyboard,
+    /// as characters (whatever the keyboard layout). Line breaks press
+    /// Enter, tabs Tab.
+    TypeText {
+        request: u64,
+        text: String,
+    },
+    /// Host → guest: press these keys together and let go, like
+    /// `["ctrl", "shift", "esc"]` ([`KEY_NAMES`]).
+    PressKeys {
+        request: u64,
+        keys: Vec<String>,
+    },
+    /// Host → guest: list the windows on the user's desktop.
+    ListWindows {
+        request: u64,
+    },
+    /// Guest → host: the answer to [`Message::ListWindows`], front to back.
+    Windows {
+        request: u64,
+        windows: Vec<WindowsWindow>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        error: String,
+    },
+    /// Host → guest: bring this window to the front with the keyboard
+    /// (restoring it if minimized).
+    FocusWindow {
+        request: u64,
+        handle: u64,
+    },
+    /// Guest → host: the answer to [`Message::TypeText`],
+    /// [`Message::PressKeys`] and [`Message::FocusWindow`].
+    InputDone {
+        request: u64,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        detail: String,
+    },
+
     /// Guest → host: pointer shape, RGBA8 pixels as payload.
     CursorShape {
         width: u32,
@@ -300,6 +365,52 @@ pub enum Message {
         hot_x: u32,
         hot_y: u32,
     },
+}
+
+/// The key names [`Message::PressKeys`] takes: modifiers, then the keys
+/// Windows names by what they do (not where they are), then letters,
+/// digits and F1–F24, which are also accepted.
+pub const KEY_NAMES: &[&str] = &[
+    "ctrl",
+    "shift",
+    "alt",
+    "win",
+    "enter",
+    "esc",
+    "tab",
+    "space",
+    "backspace",
+    "delete",
+    "insert",
+    "home",
+    "end",
+    "pageup",
+    "pagedown",
+    "up",
+    "down",
+    "left",
+    "right",
+    "capslock",
+    "printscreen",
+    "menu",
+    "volumeup",
+    "volumedown",
+    "volumemute",
+];
+
+/// Whether [`Message::PressKeys`] takes `name`: one of [`KEY_NAMES`], a
+/// letter, a digit, or F1–F24.
+pub fn is_key_name(name: &str) -> bool {
+    if KEY_NAMES.contains(&name) {
+        return true;
+    }
+    let b = name.as_bytes();
+    if b.len() == 1 {
+        return b[0].is_ascii_lowercase() || b[0].is_ascii_digit();
+    }
+    name.strip_prefix('f')
+        .and_then(|n| n.parse::<u8>().ok())
+        .is_some_and(|n| (1..=24).contains(&n))
 }
 
 /// A decoded frame.
@@ -442,6 +553,12 @@ fn is_known_type(name: &str) -> bool {
         "apps",
         "open",
         "opened",
+        "type_text",
+        "press_keys",
+        "list_windows",
+        "windows",
+        "focus_window",
+        "input_done",
     ];
     KNOWN.contains(&name)
 }
@@ -607,6 +724,40 @@ mod tests {
                 version: "0.2.0".into(),
             },
             Message::ListApps { request: 7 },
+            Message::TypeText {
+                request: 8,
+                text: "Grüße, 世界 €\n".into(),
+            },
+            Message::PressKeys {
+                request: 9,
+                keys: vec!["ctrl".into(), "shift".into(), "esc".into()],
+            },
+            Message::ListWindows { request: 10 },
+            Message::Windows {
+                request: 10,
+                windows: vec![WindowsWindow {
+                    handle: 0x1234,
+                    title: "Untitled - Notepad".into(),
+                    process: "notepad.exe".into(),
+                    pid: 42,
+                    x: -8,
+                    y: 0,
+                    width: 800,
+                    height: 600,
+                    focused: true,
+                    minimized: false,
+                }],
+                error: String::new(),
+            },
+            Message::FocusWindow {
+                request: 11,
+                handle: 0x1234,
+            },
+            Message::InputDone {
+                request: 11,
+                ok: false,
+                detail: "no such window".into(),
+            },
             Message::Apps {
                 request: 7,
                 apps: vec![WindowsApp {
@@ -714,6 +865,16 @@ mod tests {
             // Every message type is listed as known.
             let v: serde_json::Value = serde_json::to_value(&m).unwrap();
             assert!(is_known_type(v["type"].as_str().unwrap()), "{v}");
+        }
+    }
+
+    #[test]
+    fn key_names() {
+        for k in ["ctrl", "esc", "a", "z", "0", "9", "f1", "f24", "pagedown"] {
+            assert!(is_key_name(k), "{k}");
+        }
+        for k in ["", "A", "f0", "f25", "ctrl+c", "hyper", "ä", "fx"] {
+            assert!(!is_key_name(k), "{k}");
         }
     }
 

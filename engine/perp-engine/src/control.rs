@@ -43,9 +43,16 @@ struct Holder {
 /// send it at all.
 pub fn scope_for(req: &Request) -> Option<AgentScope> {
     Some(match req {
-        Request::Hello | Request::Status | Request::Screenshot { .. } => AgentScope::Observe,
+        Request::Hello
+        | Request::Status
+        | Request::Screenshot { .. }
+        | Request::ListWindows
+        | Request::WaitScreenSettled { .. } => AgentScope::Observe,
         Request::Input { .. }
         | Request::SendKey { .. }
+        | Request::TypeText { .. }
+        | Request::PressKeys { .. }
+        | Request::FocusWindow { .. }
         | Request::ListApps
         | Request::Open { .. }
         | Request::SetDisplaySize { .. } => AgentScope::Operate,
@@ -69,7 +76,14 @@ pub fn scope_for(req: &Request) -> Option<AgentScope> {
 }
 
 fn is_input(req: &Request) -> bool {
-    matches!(req, Request::Input { .. } | Request::SendKey { .. })
+    matches!(
+        req,
+        Request::Input { .. }
+            | Request::SendKey { .. }
+            | Request::TypeText { .. }
+            | Request::PressKeys { .. }
+            | Request::FocusWindow { .. }
+    )
 }
 
 impl Control {

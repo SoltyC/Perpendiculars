@@ -40,6 +40,34 @@ struct WantedSize {
     awaiting_reply: bool,
 }
 
+/// Waits until `sequence` (which counts the screen's updates) stays the
+/// same for `quiet`, checking every `step`, for up to `timeout`.
+fn settle(
+    sequence: impl Fn() -> u64,
+    quiet: Duration,
+    timeout: Duration,
+    step: Duration,
+) -> (bool, Duration) {
+    let start = std::time::Instant::now();
+    let mut last = sequence();
+    let mut since = start;
+    loop {
+        let now = std::time::Instant::now();
+        if now.duration_since(since) >= quiet {
+            return (true, now - start);
+        }
+        if now.duration_since(start) >= timeout {
+            return (false, now - start);
+        }
+        std::thread::sleep(step);
+        let seq = sequence();
+        if seq != last {
+            last = seq;
+            since = std::time::Instant::now();
+        }
+    }
+}
+
 /// Screen sizes Windows is asked for: not smaller than this…
 pub const MIN_SIZE: (u32, u32) = (800, 600);
 /// …nor bigger than this (virtio-gpu's limit in QEMU's 2D mode is higher).
@@ -199,6 +227,17 @@ impl Display {
         self.stop.store(true, Ordering::Release);
     }
 
+    /// Waits until the screen has not changed for `quiet`, or `timeout`
+    /// passed: whether it settled, and how long that took.
+    pub fn wait_settled(&self, quiet: Duration, timeout: Duration) -> (bool, Duration) {
+        settle(
+            || self.reader.sequence(),
+            quiet,
+            timeout,
+            Duration::from_millis(20),
+        )
+    }
+
     pub fn status(&self) -> DisplayStatus {
         let (width, height) = self.reader.size();
         DisplayStatus {
@@ -252,6 +291,31 @@ impl Display {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settles_once_the_screen_stops_changing() {
+        use std::sync::atomic::AtomicU64;
+        let ms = Duration::from_millis;
+        // Changes for the first 100 ms, then not.
+        let start = std::time::Instant::now();
+        let n = AtomicU64::new(0);
+        let changing = || {
+            if start.elapsed() < ms(100) {
+                n.fetch_add(1, Ordering::Relaxed) + 1
+            } else {
+                n.load(Ordering::Relaxed)
+            }
+        };
+        let (settled, waited) = settle(changing, ms(80), ms(2000), ms(5));
+        assert!(settled);
+        assert!(waited >= ms(170), "{waited:?}");
+        // Never still: gives up at the timeout.
+        let m = AtomicU64::new(0);
+        let (settled, waited) =
+            settle(|| m.fetch_add(1, Ordering::Relaxed), ms(50), ms(150), ms(5));
+        assert!(!settled);
+        assert!(waited >= ms(150));
+    }
 
     #[test]
     fn sizes_windows_can_take() {

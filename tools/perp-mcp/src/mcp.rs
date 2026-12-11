@@ -84,7 +84,7 @@ impl<V: Vm + 'static> ServerHandler for McpServer<V> {
             .tools()
             .into_iter()
             .map(|t| {
-                let schema = match (t.schema)() {
+                let schema = match crate::tools::schema(t) {
                     Value::Object(map) => map,
                     _ => Default::default(),
                 };

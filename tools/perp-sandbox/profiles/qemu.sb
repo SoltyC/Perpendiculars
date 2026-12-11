@@ -48,6 +48,9 @@
 (allow network-outbound
   (literal (run-file "tpm.sock"))
   (literal (run-file "smb/conn.sock")))
+;; Its own temporary folder (TMPDIR): on macOS QEMU keeps the screen's
+;; shared memory (ramfb, virtio-gpu) in an unlinked file there.
+(allow file-read* file-write* (subpath (run-file "qemu-tmp")))
 ;; Suspending and resuming go through a link here to the saved state.
 (allow file-read* (literal (run-file "saved-state")))
 

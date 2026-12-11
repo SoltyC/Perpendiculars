@@ -170,6 +170,7 @@ fn qemu_reaches_its_vm_and_nothing_else() {
     std::fs::write(&iso, "iso").unwrap();
     let run = planted.root.join("run");
     std::fs::create_dir_all(run.join("smb")).unwrap();
+    std::fs::create_dir_all(run.join("qemu-tmp")).unwrap();
     // What QEMU connects to (the TPM, shared folders), what it must not
     // (the engine's control socket, a service in the home folder like an
     // SSH agent), all listening.
@@ -223,6 +224,8 @@ fn qemu_reaches_its_vm_and_nothing_else() {
         format!("listen-unix:{}", run.join("display.sock").display()),
         format!("connect-unix:{}", run.join("tpm.sock").display()),
         format!("connect-unix:{}", run.join("smb/conn.sock").display()),
+        // Its temporary files (the screen's shared memory).
+        format!("write:{}", run.join("qemu-tmp/memfd-test").display()),
     ];
     let also_forbidden = vec![
         // Its own settings (which say what it may share), the TPM's state.
@@ -234,6 +237,11 @@ fn qemu_reaches_its_vm_and_nothing_else() {
         // (Not the engine's own name: binding it would replace the
         // listener the connect above needs.)
         format!("listen-unix:{}", run.join("other.sock").display()),
+        // Not the system's temporary folder, shared with everything else.
+        format!(
+            "write:{}",
+            std::env::temp_dir().join("perp-qemu-probe").display()
+        ),
     ];
     std::fs::create_dir_all(vm.join("tpm")).unwrap();
     std::fs::write(vm.join("tpm/tpm2-00.permall"), "state").unwrap();

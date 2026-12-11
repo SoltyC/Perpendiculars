@@ -617,8 +617,20 @@ fn qemu_command(
         let _ = writeln!(log, "QEMU runs outside its sandbox: {why}");
         return Command::new(&tools.qemu);
     }
+    // QEMU's temporary files (on macOS, the screen's shared memory) go in a
+    // folder of its own, as the sandbox lets it write nowhere else.
+    let tmp = spec.runtime.dir.join("qemu-tmp");
+    if let Err(e) = std::fs::create_dir_all(&tmp) {
+        let _ = writeln!(
+            log,
+            "QEMU runs outside its sandbox: creating {}: {e}",
+            tmp.display()
+        );
+        return Command::new(&tools.qemu);
+    }
     let cfg = spec.config;
     let mut c = Command::new(sandbox);
+    c.env("TMPDIR", &tmp);
     c.args(["--profile", "qemu", "--param"])
         .arg(param("RUN_DIR", &spec.runtime.dir));
     if cfg.network.reach_mac {

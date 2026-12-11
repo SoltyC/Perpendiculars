@@ -25,6 +25,9 @@ struct FakeVm {
     tmp: Arc<tempfile::TempDir>,
     /// What the guest tools offer: "input" once someone is signed in.
     guest: Arc<Mutex<Vec<String>>>,
+    /// A window running as administrator has the keyboard: the guest
+    /// tools cannot type into it.
+    elevated: Arc<Mutex<bool>>,
 }
 
 impl FakeVm {
@@ -37,6 +40,7 @@ impl FakeVm {
             screen: (1920, 1080),
             tmp: Arc::new(tempfile::tempdir().unwrap()),
             guest: Arc::default(),
+            elevated: Arc::default(),
         }
     }
 
@@ -74,6 +78,14 @@ impl Vm for FakeVm {
             return Err(ToolError(STOPPED.into()));
         }
         self.sent.lock().unwrap().push(req.clone());
+        if *self.elevated.lock().unwrap()
+            && matches!(req, Request::TypeText { .. } | Request::PressKeys { .. })
+        {
+            return Err(ToolError(format!(
+                "{}: Windows does not let the guest tools reach it",
+                perp_proto::INPUT_ELEVATED
+            )));
+        }
         Ok(match req {
             Request::Screenshot { path } => {
                 let (w, h) = self.screen;
@@ -466,6 +478,45 @@ fn typing_and_keys_through_the_guest_tools() {
 
     let long = "a".repeat(20001);
     assert!(server.call("type_text", json!({"text": long})).is_error);
+}
+
+#[test]
+fn an_administrator_window_gets_keys_by_position() {
+    let vm = FakeVm::new("operate");
+    vm.signed_in();
+    *vm.elevated.lock().unwrap() = true;
+    let mut server = Server::new(vm.clone(), None);
+    let out = server.call("type_text", json!({"text": "ok"}));
+    assert!(!out.is_error, "{}", text(&out));
+    assert!(text(&out).contains("administrator"), "{}", text(&out));
+    assert_eq!(vm.inputs().len(), 4, "o and k, down and up");
+
+    vm.sent.lock().unwrap().clear();
+    let out = server.call("press_keys", json!({"keys": "alt+f4"}));
+    assert!(!out.is_error, "{}", text(&out));
+    assert_eq!(vm.inputs().len(), 4);
+
+    // What a US keyboard cannot type is refused, saying why.
+    let out = server.call("type_text", json!({"text": "café"}));
+    assert!(
+        out.is_error && text(&out).contains("administrator"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
+fn keys_by_position_go_a_character_at_a_time() {
+    // QEMU's keyboard holds a few keys: a burst loses the rest.
+    let vm = FakeVm::new("operate");
+    let mut server = Server::new(vm.clone(), None);
+    server.call("type_text", json!({"text": "abc\n"}));
+    let requests = vm
+        .sent()
+        .into_iter()
+        .filter(|r| matches!(r, Request::Input { .. }))
+        .count();
+    assert_eq!(requests, 4);
 }
 
 #[test]

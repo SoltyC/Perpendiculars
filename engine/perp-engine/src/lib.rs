@@ -50,6 +50,9 @@ const PROMPT_PRESSES: u32 = 12;
 const PROMPT_PRESS_INTERVAL: Duration = Duration::from_millis(500);
 /// After SIGTERM/SIGINT, how long Windows gets to shut down cleanly.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(90);
+/// How long the guest tools get to say Windows is shutting down before
+/// the engine presses the power button instead.
+const GUEST_SHUTDOWN_WAIT: Duration = Duration::from_secs(15);
 /// A wall-clock jump this large between two loop iterations means the Mac
 /// slept; the guest's clock is then corrected.
 const CLOCK_JUMP: Duration = Duration::from_secs(5);
@@ -96,6 +99,9 @@ struct Shared {
     install: Option<InstallTracker>,
     /// AI agents' sessions (ADR 0006).
     control: Arc<control::Control>,
+    /// When to press the power button if the guest tools have not started
+    /// the shutdown they were asked for.
+    power_button_at: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -553,6 +559,7 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
         // earlier run.
         install: (install_pending && !resuming).then(|| InstallTracker::new(Instant::now())),
         control: Arc::default(),
+        power_button_at: None,
     }));
 
     let listener = UnixListener::bind(&runtime.engine_socket)
@@ -903,6 +910,7 @@ fn run_locked(bundle: &VmBundle, runtime: &perp_vm::RuntimePaths) -> Result<Outc
             }
             shutdown_deadline = Some(Instant::now() + SHUTDOWN_GRACE);
         }
+        press_power_button_if_due(&mut lock(&shared));
         if shutdown_deadline.is_some_and(|d| Instant::now() >= d) {
             log("guest did not shut down in time: forcing it off");
             lock(&shared).vm.force_stop();
@@ -972,10 +980,13 @@ fn clean_shutdown(sh: &mut Shared, reboot: bool) -> Result<(), ApiError> {
         } else {
             ShutdownMode::PowerOff
         };
-        return sh
-            .agent
-            .send(&Message::Shutdown { mode })
-            .map_err(|e| ApiError::new("guest", e));
+        sh.agent
+            .request_shutdown(mode)
+            .map_err(|e| ApiError::new("guest", e))?;
+        if !reboot {
+            sh.power_button_at = Some(Instant::now() + GUEST_SHUTDOWN_WAIT);
+        }
+        return Ok(());
     }
     if reboot {
         return Err(ApiError::new(
@@ -991,6 +1002,22 @@ fn clean_shutdown(sh: &mut Shared, reboot: bool) -> Result<(), ApiError> {
     sh.vm
         .power_button()
         .map_err(|e| ApiError::new("engine", e.to_string()))
+}
+
+/// The guest tools were asked to shut Windows down and have not said it
+/// started (Windows refused, or the tools hung): the power button does it.
+fn press_power_button_if_due(sh: &mut Shared) {
+    if sh.power_button_at.is_none_or(|t| Instant::now() < t) {
+        return;
+    }
+    sh.power_button_at = None;
+    if sh.agent.state().shutdown_started || sh.state != VmState::Stopping {
+        return;
+    }
+    log("the guest tools did not start the shutdown: pressing the power button");
+    if let Err(e) = sh.vm.power_button() {
+        log(format!("could not press the power button: {e}"));
+    }
 }
 
 fn guest_status(agent: &AgentLink) -> Option<GuestStatus> {
@@ -1324,7 +1351,8 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
             open_in_windows(&agent, app, paths)
         }
         Request::TypeText { text } => {
-            if text.chars().count() > MAX_TYPED {
+            let chars = text.chars().count();
+            if chars > MAX_TYPED {
                 return Err(ApiError::new(
                     "invalid",
                     format!("at most {MAX_TYPED} characters at a time"),
@@ -1333,7 +1361,8 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
             let agent = Arc::clone(&sh.agent);
             // Typing takes a while: let status in meanwhile.
             drop(sh);
-            agent.type_text(text, INPUT_WAIT).map_err(apps_error)?;
+            let wait = INPUT_WAIT + TYPE_WAIT_PER_CHAR * chars as u32;
+            agent.type_text(text, wait).map_err(apps_error)?;
             Ok(Value::Null)
         }
         Request::PressKeys { keys } => {
@@ -1404,9 +1433,11 @@ fn handle(shared: &Mutex<Shared>, req: Request) -> Result<Value, ApiError> {
 /// The most characters [`Request::TypeText`] types at once.
 const MAX_TYPED: usize = 20_000;
 
-/// How long typing, keys and windows may take in Windows (a long text is
-/// typed a few hundred characters a second).
+/// How long keys and windows may take in Windows, and typing on top of
+/// [`TYPE_WAIT_PER_CHAR`] (the guest tools type a character at a time,
+/// once the window has taken the one before: about a hundred a second).
 const INPUT_WAIT: Duration = Duration::from_secs(120);
+const TYPE_WAIT_PER_CHAR: Duration = Duration::from_millis(30);
 
 /// How long Windows may take to list or open apps (PowerShell's first
 /// start after a sign-in can take seconds).

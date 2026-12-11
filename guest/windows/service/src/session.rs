@@ -56,13 +56,31 @@ impl GuestInfo {
     }
 }
 
+/// Why Windows did not start a shutdown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShutdownError {
+    /// Someone is signed in. To the service, in its own session, that is
+    /// another user, and Windows refuses without forcing them off.
+    SomeoneSignedIn,
+    Failed(String),
+}
+
+impl std::fmt::Display for ShutdownError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SomeoneSignedIn => f.write_str("someone is signed in to Windows"),
+            Self::Failed(e) => f.write_str(e),
+        }
+    }
+}
+
 /// The operating system side of the agent.
 pub trait Guest: Send + Sync + 'static {
     fn info(&self) -> GuestInfo;
     /// Sets the system clock to `unix_ms` (UTC milliseconds).
     fn set_time(&self, unix_ms: i64) -> Result<(), String>;
     /// Starts a clean shutdown or restart and returns at once.
-    fn shutdown(&self, mode: ShutdownMode) -> Result<(), String>;
+    fn shutdown(&self, mode: ShutdownMode) -> Result<(), ShutdownError>;
     /// Puts new guest tools (file name, contents) in place of the
     /// installed ones; they take over at [`Guest::restart_tools`].
     fn update_tools(&self, _files: &[(String, Vec<u8>)]) -> Result<(), String> {
@@ -443,6 +461,16 @@ fn handle<W: Write>(
             log::info(&format!("the Mac asked for {mode:?}"));
             match guest.shutdown(mode) {
                 Ok(()) => shared.send(&Message::ShutdownStarted)?,
+                // In the signed-in user's session the agent can: Windows
+                // then shuts down as from their Start menu.
+                Err(ShutdownError::SomeoneSignedIn)
+                    if shared
+                        .relay
+                        .as_ref()
+                        .is_some_and(|relay| relay.to_agent(&Message::Shutdown { mode }, &[])) =>
+                {
+                    log::info("someone is signed in: the agent shuts Windows down");
+                }
                 Err(e) => log::info(&format!("could not start the shutdown: {e}")),
             }
         }
@@ -552,7 +580,7 @@ mod tests {
             self.times.lock().unwrap().push(unix_ms);
             Ok(())
         }
-        fn shutdown(&self, mode: ShutdownMode) -> Result<(), String> {
+        fn shutdown(&self, mode: ShutdownMode) -> Result<(), ShutdownError> {
             self.shutdowns.lock().unwrap().push(mode);
             Ok(())
         }

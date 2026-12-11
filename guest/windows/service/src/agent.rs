@@ -468,6 +468,18 @@ fn pump(
                     );
                 });
             }
+            Event::FromMac(Message::Shutdown { mode }, _) => {
+                // The service could not (someone is signed in, which from its
+                // session is another user); from this session Windows shuts
+                // down as from the Start menu.
+                match crate::win::initiate_shutdown(mode) {
+                    Ok(()) => {
+                        log::info(&format!("shutting Windows down ({mode:?})"));
+                        send(writer, &Message::ShutdownStarted, &[]);
+                    }
+                    Err(e) => log::info(&format!("could not start the shutdown: {e}")),
+                }
+            }
             Event::FromMac(
                 message @ (Message::TypeText { .. }
                 | Message::PressKeys { .. }

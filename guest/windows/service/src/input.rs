@@ -8,7 +8,13 @@
 //! it comes out right whatever the keyboard layout, unlike the engine's
 //! keys, which go by position. Keys are Windows virtual keys, by name.
 //! Windows that run as administrator don't take input from the agent
-//! (Windows' rule), and say so through `SendInput`.
+//! (Windows' rule, UIPI), and `SendInput` does not say so: the agent checks
+//! the window with the keyboard first and answers
+//! [`perp_proto::INPUT_ELEVATED`].
+//!
+//! Apps read a burst of typed characters late, and wrongly (Notepad turns
+//! them into copies of the last one), so each character, or chord, goes on
+//! its own once the window has taken the one before.
 //!
 //! What turns text and names into key events is plain Rust, tested on any
 //! OS; only sending them, and the windows, need Windows.
@@ -143,21 +149,50 @@ pub fn text(text: &str) -> Vec<KeyEvent> {
     out
 }
 
+/// Splits key events into strokes: one character (both halves of a
+/// surrogate pair), or one chord, each ending with every key up again.
+pub fn strokes(events: &[KeyEvent]) -> Vec<&[KeyEvent]> {
+    let low_surrogate = |e: &KeyEvent| matches!(e.key, Key::Unit(0xDC00..=0xDFFF));
+    let mut out = Vec::new();
+    let (mut start, mut down) = (0, 0usize);
+    for (i, e) in events.iter().enumerate() {
+        if e.down {
+            down += 1;
+        } else {
+            down = down.saturating_sub(1);
+        }
+        let ends = down == 0 && !events.get(i + 1).is_some_and(low_surrogate);
+        if ends {
+            out.push(&events[start..=i]);
+            start = i + 1;
+        }
+    }
+    if start < events.len() {
+        out.push(&events[start..]);
+    }
+    out
+}
+
 #[cfg(windows)]
 pub use windows::{focus, list_windows, send};
 
 #[cfg(windows)]
 mod windows {
-    use super::{Key, KeyEvent};
-    use perp_proto::WindowsWindow;
+    use super::{Key, KeyEvent, strokes};
+    use perp_proto::{INPUT_ELEVATED, WindowsWindow};
+    use std::ptr::null_mut;
     use std::time::Duration;
-    use windows_sys::Win32::Foundation::{CloseHandle, FALSE, HWND, LPARAM, RECT, TRUE};
+    use windows_sys::Win32::Foundation::{CloseHandle, FALSE, HANDLE, HWND, LPARAM, RECT, TRUE};
     use windows_sys::Win32::Graphics::Dwm::{
         DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
     };
+    use windows_sys::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+        TOKEN_QUERY, TokenIntegrityLevel,
+    };
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-        QueryFullProcessImageNameW,
+        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
@@ -166,12 +201,19 @@ mod windows {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
         GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-        IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
+        IsWindowVisible, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow,
+        ShowWindow, WM_NULL, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
 
-    /// How many events go to `SendInput` at once: Windows can drop input
-    /// when an app is slow to take a long burst.
-    const BATCH: usize = 64;
+    /// A pause after each stroke, once the window has taken it.
+    const STROKE_GAP: Duration = Duration::from_millis(8);
+    /// The longest wait for a window to take a stroke: a hung one is not
+    /// waited for.
+    const TAKE_WAIT_MS: u32 = 200;
+    /// An unassigned virtual key, pressed inside Alt so that Alt alone
+    /// does not open the window's menu or show its key tips.
+    const VK_MASK: u16 = 0xE8;
+    const VK_MENU: u16 = 0x12;
 
     fn input(e: &KeyEvent) -> INPUT {
         let up = if e.down { 0 } else { KEYEVENTF_KEYUP };
@@ -196,30 +238,115 @@ mod windows {
         }
     }
 
-    /// Sends the events to whatever has the keyboard.
+    /// Sends the events to whatever has the keyboard, a stroke at a time.
     pub fn send(events: &[KeyEvent]) -> Result<(), String> {
-        for batch in events.chunks(BATCH) {
-            let inputs: Vec<INPUT> = batch.iter().map(input).collect();
-            // SAFETY: a valid array of INPUT structures and its length.
-            let sent = unsafe {
-                SendInput(
-                    inputs.len() as u32,
-                    inputs.as_ptr(),
-                    std::mem::size_of::<INPUT>() as i32,
-                )
-            };
-            if sent as usize != inputs.len() {
-                return Err(
-                    "Windows did not take the input: a window running as administrator, \
-                     or the sign-in or lock screen, has the keyboard"
-                        .into(),
-                );
-            }
-            if events.len() > BATCH {
-                std::thread::sleep(Duration::from_millis(10));
-            }
+        if foreground_is_elevated() {
+            return Err(INPUT_ELEVATED.into());
+        }
+        for stroke in strokes(events) {
+            send_now(stroke)?;
+            wait_taken();
         }
         Ok(())
+    }
+
+    fn send_now(events: &[KeyEvent]) -> Result<(), String> {
+        let inputs: Vec<INPUT> = events.iter().map(input).collect();
+        // SAFETY: a valid array of INPUT structures and its length.
+        let sent = unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            )
+        };
+        if sent as usize != inputs.len() {
+            return Err(
+                "Windows did not take the input: the sign-in or lock screen has the keyboard"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Waits until the window with the keyboard has read what was sent:
+    /// it answers a message only between reading others. Twice, as the
+    /// first answer can come just before it reads the input.
+    fn wait_taken() {
+        // SAFETY: plain window calls; the answer goes to a local.
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if !hwnd.is_null() {
+                let mut answer = 0usize;
+                for _ in 0..2 {
+                    SendMessageTimeoutW(
+                        hwnd,
+                        WM_NULL,
+                        0,
+                        0,
+                        SMTO_ABORTIFHUNG,
+                        TAKE_WAIT_MS,
+                        &mut answer,
+                    );
+                }
+            }
+        }
+        std::thread::sleep(STROKE_GAP);
+    }
+
+    /// A process's integrity level (the last part of its label's SID:
+    /// 0x2000 medium, 0x3000 high...). None when Windows won't say, as for
+    /// an administrator's process.
+    fn integrity(process: HANDLE) -> Option<u32> {
+        // SAFETY: the token is checked and closed; the buffer is aligned
+        // for TOKEN_MANDATORY_LABEL and its size passed in; the SID it
+        // points to lives in the buffer.
+        unsafe {
+            let mut token: HANDLE = null_mut();
+            if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+                return None;
+            }
+            let mut buf = [0u64; 16];
+            let mut len = 0u32;
+            let ok = GetTokenInformation(
+                token,
+                TokenIntegrityLevel,
+                buf.as_mut_ptr().cast(),
+                std::mem::size_of_val(&buf) as u32,
+                &mut len,
+            );
+            CloseHandle(token);
+            if ok == 0 {
+                return None;
+            }
+            let sid = (*buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+            let count = u32::from(*GetSidSubAuthorityCount(sid));
+            (count > 0).then(|| *GetSidSubAuthority(sid, count - 1))
+        }
+    }
+
+    /// Whether the window with the keyboard runs above the agent (as
+    /// administrator): Windows drops input sent to it without a word.
+    fn foreground_is_elevated() -> bool {
+        // SAFETY: plain window and process queries; the handle is closed.
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.is_null() {
+                return false;
+            }
+            let Some(own) = integrity(GetCurrentProcess()) else {
+                return false;
+            };
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if process.is_null() {
+                return true;
+            }
+            let theirs = integrity(process);
+            CloseHandle(process);
+            theirs.is_none_or(|level| level > own)
+        }
     }
 
     fn title(hwnd: HWND) -> String {
@@ -316,7 +443,9 @@ mod windows {
                 // SAFETY: plain window queries.
                 let (visible, ex) =
                     unsafe { (IsWindowVisible(h) != 0, GetWindowLongPtrW(h, GWL_EXSTYLE)) };
-                visible && ex as u32 & WS_EX_TOOLWINDOW == 0 && !cloaked(h)
+                // Windows that cannot take the keyboard (WinUI's popups,
+                // Notepad's key tips) are not ones to list.
+                visible && ex as u32 & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) == 0 && !cloaked(h)
             })
             .filter_map(|h| {
                 let title = title(h);
@@ -359,20 +488,20 @@ mod windows {
                 ShowWindow(hwnd, SW_RESTORE);
             }
             // Windows lets a program take the foreground only after input
-            // it sent itself: tap Alt first.
-            let alt = super::Key::Vk {
-                code: 0x12,
-                extended: false,
+            // it sent itself: tap Alt first, around an unassigned key so
+            // the window does not take it for its menu (or key tips).
+            let key = |code, down| KeyEvent {
+                key: Key::Vk {
+                    code,
+                    extended: false,
+                },
+                down,
             };
-            let _ = send(&[
-                KeyEvent {
-                    key: alt,
-                    down: true,
-                },
-                KeyEvent {
-                    key: alt,
-                    down: false,
-                },
+            let _ = send_now(&[
+                key(VK_MENU, true),
+                key(VK_MASK, true),
+                key(VK_MASK, false),
+                key(VK_MENU, false),
             ]);
             SetForegroundWindow(hwnd);
         }
@@ -484,5 +613,18 @@ mod tests {
             assert!(pair[0].down && !pair[1].down && pair[0].key == pair[1].key);
         }
         assert!(text("").is_empty());
+    }
+
+    #[test]
+    fn strokes_are_whole_characters_and_whole_chords() {
+        // Each character on its own, an emoji's two units together.
+        let ev = text("a😀\n");
+        let got: Vec<usize> = strokes(&ev).iter().map(|s| s.len()).collect();
+        assert_eq!(got, [2, 4, 2]);
+        assert_eq!(strokes(&ev).concat(), ev);
+        // A chord goes as one: Ctrl stays down around S.
+        let ev = chord(&keys(&["ctrl", "s"])).unwrap();
+        assert_eq!(strokes(&ev), [&ev[..]]);
+        assert!(strokes(&[]).is_empty());
     }
 }

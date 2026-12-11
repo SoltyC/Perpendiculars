@@ -185,7 +185,14 @@ planned.
    ours (macOS CI job). DNS through 10.0.2.3 and shared folders
    (`guestfwd`) are unaffected; UDP is blocked like TCP.
 2. `perp-sandbox` and the `swtpm` profile (the simplest), with the CI probe
-   harness.
+   harness. **Done** (fifth session): `tools/perp-sandbox` (launcher,
+   `profiles/swtpm.sb`, and `perp-sandbox-probe` with
+   `tests/profiles.rs`, run in the macOS CI job). The engine now opens
+   swtpm's socket itself and passes it as fd 4 (`--ctrl type=unixio,fd=4`),
+   so the profile grants no sockets. macOS can't cap memory with rlimits
+   (`RLIMIT_AS` is `RLIMIT_RSS` there, and not enforced), so the launcher
+   sets core dumps off and, on request, open files; memory stays with the
+   balloon and the engine.
 3. The QEMU profile (the largest risk), then `smbd`, then the engine.
    Each profile ships only with its probe tests.
 4. Shared-folder defaults and vetoes in the New VM sheet and `smb.rs`.

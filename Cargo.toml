@@ -9,6 +9,7 @@ members = [
     "engine/qemu",
     "engine/perp-engine",
     "tools/perpctl",
+    "tools/perp-sandbox",
     "guest/windows/service",
 ]
 

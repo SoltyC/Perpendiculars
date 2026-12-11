@@ -231,6 +231,26 @@ pub fn run(guest_tools_found: bool) -> Vec<Check> {
                     )
                 });
             }
+            if cfg!(target_os = "macos") {
+                checks.push(match &tools.sandbox {
+                    Some(p) => check(
+                        "sandbox",
+                        "Sandbox",
+                        Status::Ok,
+                        format!("swtpm runs in its own sandbox ({})", p.display()),
+                    ),
+                    None => check(
+                        "sandbox",
+                        "Sandbox",
+                        Status::Warning,
+                        "perp-sandbox not found: swtpm runs with your full access",
+                    )
+                    .fix(
+                        "use perpctl from Perpendiculars.app or the preview download, which \
+                         bring perp-sandbox beside it",
+                    ),
+                });
+            }
             checks.push(match &tools.swtpm {
                 Some(p) => check("swtpm", "TPM (swtpm)", Status::Ok, p.display().to_string()),
                 None => check(

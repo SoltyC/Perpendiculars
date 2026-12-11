@@ -193,6 +193,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p perp-qemu --no-run
+      - run: cargo build -p perp-sandbox
       - name: Bundle QEMU, swtpm and Samba
         run: |
           own="--qemu build/qemu-prefix --samba build/samba-prefix --swtpm build/swtpm-prefix"
@@ -292,6 +293,8 @@ jobs:
           PERP_TEST_FIRMWARE_DIR: ${{ github.workspace }}/build/firmware
           PERP_ACCEL: tcg
           PERP_RUN_HVF_TESTS: "1"
+          # swtpm runs in its Seatbelt profile.
+          PERP_SANDBOX: ${{ github.workspace }}/target/debug/perp-sandbox
         run: |
           cargo test -p perp-qemu --test secure_boot --test boot_firmware -- --nocapture 2>&1 | tee t.log
           cargo test -p perp-qemu --test display 2>&1 | tee -a t.log
@@ -306,6 +309,9 @@ jobs:
           grep -q "host_loopback_off_keeps_the_guest_off_the_hosts_localhost ... ok" t.log
           grep -q "RPC server: .*/build/qemu-test/bin/samba-dcerpcd" t.log
           if grep -q -e "skipping" -e "not checking the share list" t.log; then exit 1; fi
+      - name: What the sandbox refused
+        if: failure()
+        run: log show --last 30m --style compact --predicate 'sender == "Sandbox"' | tail -n 200 || true
       - name: Crash reports from the test step
         if: failure()
         run: |
@@ -337,6 +343,14 @@ jobs:
       # Tests that boot VMs skip here: hosted runners are VMs without nested
       # virtualization, so Hypervisor.framework cannot start a guest.
       - run: cargo test --workspace
+      # Each Seatbelt profile against the probe (ADR 0005).
+      - name: Sandbox profiles
+        run: |
+          cargo test -p perp-sandbox -- --nocapture 2>&1 | tee sandbox-test.log
+          grep -q "swtpm_reaches_its_state_and_nothing_else ... ok" sandbox-test.log
+      - name: What the sandbox refused
+        if: failure()
+        run: log show --last 15m --style compact --predicate 'sender == "Sandbox"' | tail -n 200 || true
       # The real pasteboard; hosted runners may not allow it, so this only informs.
       - name: Pasteboard round trip
         continue-on-error: true
@@ -362,7 +376,7 @@ jobs:
           apps/macos/build-app.sh --skip-cargo --out build
       # Tarballs keep the executable bits and signatures that artifact zips drop.
       - run: |
-          tar -czf perpctl-macos-arm64.tar.gz -C target/release perpctl perp-engine
+          tar -czf perpctl-macos-arm64.tar.gz -C target/release perpctl perp-engine perp-sandbox
           tar -czf Perpendiculars-app.tar.gz -C build Perpendiculars.app
       - uses: actions/upload-artifact@v4
         with:

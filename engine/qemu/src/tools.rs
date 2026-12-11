@@ -31,6 +31,10 @@ pub struct QemuTools {
     pub qemu: PathBuf,
     pub swtpm: Option<PathBuf>,
     pub firmware: Firmware,
+    /// `perp-sandbox`, which runs the helpers in their Seatbelt profiles
+    /// (docs/decisions/0005-protecting-the-mac.md). macOS only; without it
+    /// they run unconfined.
+    pub sandbox: Option<PathBuf>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -53,8 +57,23 @@ impl QemuTools {
             qemu,
             swtpm,
             firmware,
+            sandbox: find_sandbox(),
         })
     }
+}
+
+/// `PERP_SANDBOX` (empty: none), else on macOS `perp-sandbox` beside this
+/// program (the app's `Contents/MacOS`, the preview download).
+pub fn find_sandbox() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("PERP_SANDBOX") {
+        return (!p.is_empty()).then(|| PathBuf::from(p));
+    }
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    let p = exe.parent()?.join("perp-sandbox");
+    p.is_file().then_some(p)
 }
 
 /// Directories searched after `PATH`, for apps started outside a shell

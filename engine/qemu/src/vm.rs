@@ -128,6 +128,7 @@ impl QemuVm {
             let swtpm = tools.swtpm.as_ref().ok_or(VmError::SwtpmNotFound)?;
             Some(start_swtpm(
                 swtpm,
+                tools.sandbox.as_deref(),
                 &bundle.tpm_dir(),
                 &runtime.tpm_socket,
                 &logs.join("swtpm.log"),
@@ -581,6 +582,7 @@ fn connect_qmp(qemu: &mut Child, socket: &Path, log: &Path) -> Result<Qmp, VmErr
 
 fn start_swtpm(
     swtpm: &Path,
+    sandbox: Option<&Path>,
     state_dir: &Path,
     socket: &Path,
     log: &Path,
@@ -595,24 +597,33 @@ fn start_swtpm(
     let _ = std::fs::remove_file(&link);
     std::os::unix::fs::symlink(state_dir, &link)
         .map_err(io_ctx(format!("linking {}", link.display())))?;
+    // The socket QEMU connects to is ours, handed to swtpm as fd 4: swtpm
+    // needs no right to make sockets, and QEMU can connect at once.
+    let listener = std::os::unix::net::UnixListener::bind(socket)
+        .map_err(io_ctx(format!("listening on {}", socket.display())))?;
     let log_file = open_log(log)?;
-    let log_fd = std::os::fd::AsRawFd::as_raw_fd(&log_file);
-    let mut cmd = Command::new(swtpm);
-    // SAFETY: dup2 is async-signal-safe; log_fd stays open until spawn
-    // returns.
+    let fds = [
+        std::os::fd::AsRawFd::as_raw_fd(&log_file),
+        std::os::fd::AsRawFd::as_raw_fd(&listener),
+    ];
+    let mut cmd = match sandbox {
+        // perp-sandbox applies the swtpm profile, then runs swtpm.
+        Some(sandbox) => {
+            let mut cmd = Command::new(sandbox);
+            cmd.args(["--profile", "swtpm", "--param"])
+                .arg(param("TPM_DIR", state_dir))
+                .arg("--param")
+                .arg(param("TPM_LINK", &link))
+                .arg("--")
+                .arg(swtpm);
+            cmd
+        }
+        None => Command::new(swtpm),
+    };
+    // SAFETY: pass_fds only calls async-signal-safe functions; the fds stay
+    // open until spawn returns.
     unsafe {
-        std::os::unix::process::CommandExt::pre_exec(&mut cmd, move || {
-            let ok = if log_fd == 3 {
-                // Already there: just keep it open across exec.
-                libc::fcntl(3, libc::F_SETFD, 0) >= 0
-            } else {
-                libc::dup2(log_fd, 3) >= 0
-            };
-            if !ok {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
+        std::os::unix::process::CommandExt::pre_exec(&mut cmd, move || pass_fds(&fds));
     }
     let mut child = cmd
         .arg("socket")
@@ -620,7 +631,7 @@ fn start_swtpm(
         .arg("--tpmstate")
         .arg(format!("dir={}", link.display()))
         .arg("--ctrl")
-        .arg(format!("type=unixio,path={}", socket.display()))
+        .arg("type=unixio,fd=4")
         .arg("--log")
         .arg("fd=3,level=1")
         // Exit when QEMU disconnects, so no TPM process outlives its VM.
@@ -630,16 +641,59 @@ fn start_swtpm(
         .stderr(open_log(log)?)
         .spawn()
         .map_err(io_ctx(format!("starting {}", swtpm.display())))?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !socket.exists() {
-        if child.try_wait().ok().flatten().is_some() || Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+    drop(listener);
+    // A swtpm that can't start (or a sandbox that won't let it) exits at
+    // once; say so here rather than as QEMU's TPM error.
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < deadline {
+        if child.try_wait().ok().flatten().is_some() {
             return Err(VmError::SwtpmFailed { log: tail(log, 20) });
         }
         std::thread::sleep(Duration::from_millis(20));
     }
     Ok(child)
+}
+
+/// `KEY=path` for perp-sandbox's `--param`.
+fn param(key: &str, path: &Path) -> std::ffi::OsString {
+    let mut p = std::ffi::OsString::from(format!("{key}="));
+    p.push(path);
+    p
+}
+
+/// In a child about to exec: `fds[i]` becomes fd `3 + i`, kept open across
+/// exec. Only async-signal-safe calls.
+fn pass_fds(fds: &[std::os::fd::RawFd]) -> io::Result<()> {
+    let first = 3;
+    let last = first + fds.len() as i32;
+    // Move any source in the way of a target out of the range first.
+    let mut moved = [0; 8];
+    assert!(fds.len() <= moved.len());
+    for (i, &fd) in fds.iter().enumerate() {
+        moved[i] = if (first..last).contains(&fd) && fd != first + i as i32 {
+            // SAFETY: plain fcntl on an fd we own.
+            let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD, last) };
+            if copy < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            copy
+        } else {
+            fd
+        };
+    }
+    for (i, &fd) in moved[..fds.len()].iter().enumerate() {
+        let target = first + i as i32;
+        // SAFETY: as above.
+        let ok = if fd == target {
+            unsafe { libc::fcntl(target, libc::F_SETFD, 0) >= 0 }
+        } else {
+            unsafe { libc::dup2(fd, target) >= 0 }
+        };
+        if !ok {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 fn open_log(path: &Path) -> Result<File, VmError> {

@@ -462,6 +462,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "perp-sandbox"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "perp-service"
 version = "0.1.0"
 dependencies = [

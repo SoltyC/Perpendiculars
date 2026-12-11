@@ -1,0 +1,24 @@
+[package]
+name = "perp-sandbox"
+description = "Runs a Perpendiculars helper (QEMU, swtpm, smbd) inside its macOS Seatbelt profile"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "perp-sandbox"
+path = "src/main.rs"
+
+# Tries what a profile should forbid; for the tests only, never shipped.
+[[bin]]
+name = "perp-sandbox-probe"
+path = "src/bin/probe.rs"
+
+[dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

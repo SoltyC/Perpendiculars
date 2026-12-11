@@ -697,6 +697,31 @@ owner's M4 test report doc either): ask the owner.
    - DNS (10.0.2.3) is not affected, even when the Mac's resolver is on
      127.0.0.1: libslirp translates the DNS address before the loopback
      check. CHECKLIST row "Windows can't reach the Mac's own services".
+7. **ADR 0005 step 2: `perp-sandbox`** (`tools/perp-sandbox`). A launcher
+   that turns core dumps off, applies a Seatbelt profile with
+   `sandbox_init_with_parameters` (paths as parameters, canonicalized, a
+   final symlink kept as one) and `exec`s the program, passing open fds
+   through. Each profile is `(deny default)` plus `(import "system.sb")`
+   and what the program needs; perp-sandbox adds `PROGRAM` (the only
+   program it may run) and `PROGRAM_ROOT` (the folder above its `bin`).
+   - First profile: swtpm (`profiles/swtpm.sb`): its TPM folder, the link
+     to it, its libraries. The engine binds swtpm's socket and hands it
+     over as fd 4, beside the log on fd 3 (`vm.rs` `pass_fds`).
+   - The engine uses it when `QemuTools::sandbox` is found: `PERP_SANDBOX`
+     (empty turns it off), else `perp-sandbox` beside the running program
+     (macOS only). The app bundle and the preview download carry it;
+     `perpctl doctor` says whether swtpm is sandboxed.
+   - Tests: `tests/profiles.rs` runs `perp-sandbox-probe` without and with
+     the profile: reading a planted `~/.ssh` key, writing a launch agent,
+     listing the home folder, connecting to 127.0.0.1, running `/bin/sh`
+     and reading another VM's disk must work without and fail with it;
+     reading and writing the TPM state must work with it. The macOS job
+     runs it; the bundled-tools job boots with `PERP_SANDBOX` set, so
+     the real swtpm runs in its profile. On failure both jobs print the
+     unified log's Sandbox denials.
+   - Written without a Mac: whether `system.sb` imports from a profile
+     string, and whether swtpm needs more than the profile gives, is
+     settled by those CI jobs.
 
 ## Where CI stands at handoff
 
@@ -736,8 +761,8 @@ owner's M4 test report doc either): ask the owner.
 ## Next steps, in order
 
 0. Carry on with [ADR 0005](decisions/0005-protecting-the-mac.md)
-   (accepted; step 1 done, fifth session item 6) from step 2, `perp-sandbox`
-   and the swtpm profile, and [ADR 0006](decisions/0006-agent-control-over-mcp.md)
+   (accepted; steps 1 and 2 done, fifth session items 6 and 7) from step 3,
+   the QEMU profile (then smbd, then the engine), and [ADR 0006](decisions/0006-agent-control-over-mcp.md)
    (accepted) from step 1, `perp-mcp`. See their "Order of work".
    Ask the owner for the round 2 bisect output and the balloon footprint
    measurement (fifth session, item 2) when they next test.

@@ -1,0 +1,28 @@
+;; Copyright 2026 The Perpendiculars Authors
+;; SPDX-License-Identifier: Apache-2.0
+;;
+;; swtpm, the VM's TPM: its state folder and nothing else of the user's.
+;; The engine opens swtpm's socket and log and hands them over as fds 3
+;; and 4, so it makes no sockets and opens no other files for writing.
+;;
+;; Parameters: PROGRAM and PROGRAM_ROOT (from perp-sandbox), TPM_DIR (the
+;; VM's tpm folder), TPM_LINK (the link to it in the runtime folder).
+
+(version 1)
+(deny default)
+(import "system.sb")
+
+;; The program, and the libraries bundled beside it or from Homebrew.
+(allow process-exec (literal (param "PROGRAM")))
+(allow file-read* (subpath (param "PROGRAM_ROOT")))
+(allow file-read* (subpath "/opt/homebrew") (subpath "/usr/local"))
+(allow file-read-metadata)
+
+;; The TPM's state.
+(allow file-read* file-write* (subpath (param "TPM_DIR")))
+(allow file-read* (literal (param "TPM_LINK")))
+
+(allow file-read* (literal "/dev/urandom") (literal "/dev/random"))
+(allow file-read* file-write* (literal "/dev/null"))
+(allow sysctl-read)
+(allow signal (target self))

@@ -956,6 +956,12 @@ driven through `perp-mcp` and `perpctl`. Results are in
 
 ## Where CI stands at handoff
 
+- fb65080 (seventh session, one-click install, merged with the sixth's
+  M4 fixes): run 49175436848 all green. The Swift for Install Windows
+  compiles without warnings and the 26 PerpKit tests pass; the preview
+  job installed the app twice from its fresh disk image with
+  `install.sh --dmg` (checksum checked, signature verified, perpctl
+  runs). The sheet itself is untested on a Mac: CHECKLIST 3c.
 - 42a7ce1 (sixth session, shutdown and agent fixes): run 48889422476
   all green. 56b9866 (typing by layout keys): run 48891195095 all green,
   including both macOS jobs and the preview bundle.

@@ -49,7 +49,7 @@ use windows_sys::Win32::System::Time::FileTimeToSystemTime;
 
 use crate::log;
 use crate::relay::Relay;
-use crate::session::{self, Guest, GuestInfo, StopSignal, Timing};
+use crate::session::{self, Guest, GuestInfo, ShutdownError, StopSignal, Timing};
 
 pub const SERVICE_NAME: &str = "PerpService";
 pub const DISPLAY_NAME: &str = "Perpendiculars Guest Tools";
@@ -494,30 +494,41 @@ impl Guest for WindowsGuest {
         Ok(())
     }
 
-    fn shutdown(&self, mode: ShutdownMode) -> Result<(), String> {
-        enable_privilege("SeShutdownPrivilege")?;
-        let flags = match mode {
-            ShutdownMode::PowerOff => SHUTDOWN_POWEROFF,
-            ShutdownMode::Reboot => SHUTDOWN_RESTART,
-        };
-        // No forcing: apps with unsaved work may ask the user, just as when
-        // Windows is shut down from the Start menu.
-        let rc = unsafe {
-            InitiateShutdownW(
-                null(),
-                null(),
-                0,
-                flags,
-                SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER | SHTDN_REASON_FLAG_PLANNED,
-            )
-        };
-        if rc != 0 {
-            return Err(format!(
-                "InitiateShutdown: {}",
-                io::Error::from_raw_os_error(rc as i32)
-            ));
-        }
-        Ok(())
+    fn shutdown(&self, mode: ShutdownMode) -> Result<(), ShutdownError> {
+        initiate_shutdown(mode)
+    }
+}
+
+/// `InitiateShutdownW`'s answer when users other than the caller's are
+/// signed in.
+const ERROR_SHUTDOWN_USERS_LOGGED_ON: u32 = 1191;
+
+/// Starts a clean shutdown or restart of Windows and returns at once.
+pub fn initiate_shutdown(mode: ShutdownMode) -> Result<(), ShutdownError> {
+    enable_privilege("SeShutdownPrivilege").map_err(ShutdownError::Failed)?;
+    let flags = match mode {
+        ShutdownMode::PowerOff => SHUTDOWN_POWEROFF,
+        ShutdownMode::Reboot => SHUTDOWN_RESTART,
+    };
+    // No forcing: apps with unsaved work may ask the user, just as when
+    // Windows is shut down from the Start menu.
+    // SAFETY: no strings; Windows only reads the flags.
+    let rc = unsafe {
+        InitiateShutdownW(
+            null(),
+            null(),
+            0,
+            flags,
+            SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER | SHTDN_REASON_FLAG_PLANNED,
+        )
+    };
+    match rc {
+        0 => Ok(()),
+        ERROR_SHUTDOWN_USERS_LOGGED_ON => Err(ShutdownError::SomeoneSignedIn),
+        rc => Err(ShutdownError::Failed(format!(
+            "InitiateShutdown: {}",
+            io::Error::from_raw_os_error(rc as i32)
+        ))),
     }
 }
 

@@ -72,6 +72,7 @@ fn agent_may_send(message: &Message) -> bool {
             | Message::Opened { .. }
             | Message::Windows { .. }
             | Message::InputDone { .. }
+            | Message::ShutdownStarted
     )
 }
 

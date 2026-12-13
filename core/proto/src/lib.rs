@@ -398,6 +398,11 @@ pub const KEY_NAMES: &[&str] = &[
     "volumemute",
 ];
 
+/// The start of the guest tools' answer to typing or keys when a window
+/// running as administrator has the keyboard: Windows does not let them
+/// reach it (the Mac's keys, by position, still can).
+pub const INPUT_ELEVATED: &str = "a window running as administrator has the keyboard";
+
 /// Whether [`Message::PressKeys`] takes `name`: one of [`KEY_NAMES`], a
 /// letter, a digit, or F1–F24.
 pub fn is_key_name(name: &str) -> bool {

@@ -4,11 +4,21 @@
 //! Typing, keys and windows for the Mac (the `input` feature), in the
 //! signed-in user's session: the agent does this, not the service.
 //!
-//! Text is typed as characters (`SendInput` with `KEYEVENTF_UNICODE`), so
-//! it comes out right whatever the keyboard layout, unlike the engine's
-//! keys, which go by position. Keys are Windows virtual keys, by name.
+//! Text comes out right whatever the keyboard layout, unlike the engine's
+//! keys, which go by position: a character on Windows' current layout is
+//! typed as its key (with Shift, or AltGr, as the layout says), and any
+//! other as a character (`SendInput` with `KEYEVENTF_UNICODE`). Keys are
+//! Windows virtual keys, by name.
 //! Windows that run as administrator don't take input from the agent
-//! (Windows' rule), and say so through `SendInput`.
+//! (Windows' rule, UIPI), and `SendInput` does not say so: the agent checks
+//! the window with the keyboard first and answers
+//! [`perp_proto::INPUT_ELEVATED`].
+//!
+//! Apps read typed characters (`VK_PACKET`) late, and wrongly when they
+//! come in a burst (Notepad turns them into copies of a later one), which
+//! is why the layout's keys are used where they can be, and why each
+//! stroke goes on its own once the window has taken the one before, with
+//! a longer pause after a character.
 //!
 //! What turns text and names into key events is plain Rust, tested on any
 //! OS; only sending them, and the windows, need Windows.
@@ -143,35 +153,120 @@ pub fn text(text: &str) -> Vec<KeyEvent> {
     out
 }
 
+const VK_SHIFT: u16 = 0x10;
+const VK_CONTROL: u16 = 0x11;
+const VK_ALT: u16 = 0x12;
+
+/// The keys for a character on a keyboard layout, from `VkKeyScanEx`:
+/// the virtual key `vk` and the modifiers it needs (`state`: 1 Shift,
+/// 2 Ctrl, 4 Alt; Ctrl+Alt is AltGr). `caps_flip`: Caps Lock is on and
+/// the character is a letter, so Shift goes the other way. None when the
+/// layout needs more than those (Kana and the like).
+pub fn layout_stroke(vk: u16, state: u8, caps_flip: bool) -> Option<Vec<KeyEvent>> {
+    if state & !0b111 != 0 {
+        return None;
+    }
+    let shift = (state & 1 != 0) != caps_flip;
+    let vk_key = |code| Key::Vk {
+        code,
+        extended: false,
+    };
+    let modifiers: Vec<Key> = [
+        (shift, VK_SHIFT),
+        (state & 2 != 0, VK_CONTROL),
+        (state & 4 != 0, VK_ALT),
+    ]
+    .into_iter()
+    .filter(|&(on, _)| on)
+    .map(|(_, code)| vk_key(code))
+    .collect();
+    let downs = modifiers.iter().map(|&key| KeyEvent { key, down: true });
+    let ups = modifiers
+        .iter()
+        .rev()
+        .map(|&key| KeyEvent { key, down: false });
+    let press = [
+        KeyEvent {
+            key: vk_key(vk),
+            down: true,
+        },
+        KeyEvent {
+            key: vk_key(vk),
+            down: false,
+        },
+    ];
+    Some(downs.chain(press).chain(ups).collect())
+}
+
+/// Splits key events into strokes: one character (both halves of a
+/// surrogate pair), or one chord, each ending with every key up again.
+pub fn strokes(events: &[KeyEvent]) -> Vec<&[KeyEvent]> {
+    let low_surrogate = |e: &KeyEvent| matches!(e.key, Key::Unit(0xDC00..=0xDFFF));
+    let mut out = Vec::new();
+    let (mut start, mut down) = (0, 0usize);
+    for (i, e) in events.iter().enumerate() {
+        if e.down {
+            down += 1;
+        } else {
+            down = down.saturating_sub(1);
+        }
+        let ends = down == 0 && !events.get(i + 1).is_some_and(low_surrogate);
+        if ends {
+            out.push(&events[start..=i]);
+            start = i + 1;
+        }
+    }
+    if start < events.len() {
+        out.push(&events[start..]);
+    }
+    out
+}
+
 #[cfg(windows)]
 pub use windows::{focus, list_windows, send};
 
 #[cfg(windows)]
 mod windows {
-    use super::{Key, KeyEvent};
-    use perp_proto::WindowsWindow;
+    use super::{Key, KeyEvent, layout_stroke, strokes};
+    use perp_proto::{INPUT_ELEVATED, WindowsWindow};
+    use std::ptr::null_mut;
     use std::time::Duration;
-    use windows_sys::Win32::Foundation::{CloseHandle, FALSE, HWND, LPARAM, RECT, TRUE};
+    use windows_sys::Win32::Foundation::{CloseHandle, FALSE, HANDLE, HWND, LPARAM, RECT, TRUE};
     use windows_sys::Win32::Graphics::Dwm::{
         DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
     };
+    use windows_sys::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+        TOKEN_QUERY, TokenIntegrityLevel,
+    };
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-        QueryFullProcessImageNameW,
+        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-        KEYEVENTF_UNICODE, SendInput,
+        GetKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput, VK_CAPITAL,
+        VkKeyScanExW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
         GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-        IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
+        IsWindowVisible, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow,
+        ShowWindow, WM_NULL, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
 
-    /// How many events go to `SendInput` at once: Windows can drop input
-    /// when an app is slow to take a long burst.
-    const BATCH: usize = 64;
+    /// A pause after each stroke, once the window has taken it.
+    const STROKE_GAP: Duration = Duration::from_millis(8);
+    /// The pause after a character typed as one (not on the layout): apps
+    /// read those late.
+    const CHAR_GAP: Duration = Duration::from_millis(80);
+    /// The longest wait for a window to take a stroke: a hung one is not
+    /// waited for.
+    const TAKE_WAIT_MS: u32 = 200;
+    /// An unassigned virtual key, pressed inside Alt so that Alt alone
+    /// does not open the window's menu or show its key tips.
+    const VK_MASK: u16 = 0xE8;
+    const VK_MENU: u16 = 0x12;
 
     fn input(e: &KeyEvent) -> INPUT {
         let up = if e.down { 0 } else { KEYEVENTF_KEYUP };
@@ -196,30 +291,156 @@ mod windows {
         }
     }
 
-    /// Sends the events to whatever has the keyboard.
+    /// Sends the events to whatever has the keyboard, a stroke at a time.
     pub fn send(events: &[KeyEvent]) -> Result<(), String> {
-        for batch in events.chunks(BATCH) {
-            let inputs: Vec<INPUT> = batch.iter().map(input).collect();
-            // SAFETY: a valid array of INPUT structures and its length.
-            let sent = unsafe {
-                SendInput(
-                    inputs.len() as u32,
-                    inputs.as_ptr(),
-                    std::mem::size_of::<INPUT>() as i32,
-                )
-            };
-            if sent as usize != inputs.len() {
-                return Err(
-                    "Windows did not take the input: a window running as administrator, \
-                     or the sign-in or lock screen, has the keyboard"
-                        .into(),
-                );
-            }
-            if events.len() > BATCH {
-                std::thread::sleep(Duration::from_millis(10));
+        if foreground_is_elevated() {
+            return Err(INPUT_ELEVATED.into());
+        }
+        let (layout, caps) = foreground_layout();
+        for stroke in strokes(events) {
+            if let Some(keys) = on_layout(stroke, layout, caps) {
+                send_now(&keys)?;
+                wait_taken(STROKE_GAP);
+            } else {
+                send_now(stroke)?;
+                let typed = stroke.iter().any(|e| matches!(e.key, Key::Unit(_)));
+                wait_taken(if typed { CHAR_GAP } else { STROKE_GAP });
             }
         }
         Ok(())
+    }
+
+    /// The keyboard layout of the window with the keyboard, and whether
+    /// Caps Lock is on.
+    fn foreground_layout() -> (HKL, bool) {
+        // SAFETY: plain window and keyboard queries.
+        unsafe {
+            let thread = GetWindowThreadProcessId(GetForegroundWindow(), null_mut());
+            let caps = GetKeyState(i32::from(VK_CAPITAL)) & 1 != 0;
+            (GetKeyboardLayout(thread), caps)
+        }
+    }
+
+    /// A typed character as the keys that make it on `layout`, if it has
+    /// them.
+    fn on_layout(stroke: &[KeyEvent], layout: HKL, caps: bool) -> Option<Vec<KeyEvent>> {
+        let [
+            KeyEvent {
+                key: Key::Unit(unit),
+                down: true,
+            },
+            KeyEvent { down: false, .. },
+        ] = stroke
+        else {
+            return None;
+        };
+        let c = char::from_u32(u32::from(*unit))?;
+        // SAFETY: a plain keyboard query.
+        let scan = unsafe { VkKeyScanExW(*unit, layout) };
+        if scan == -1 {
+            return None;
+        }
+        let (vk, state) = ((scan as u16) & 0xFF, ((scan as u16) >> 8) as u8);
+        layout_stroke(vk, state, caps && (c.is_lowercase() || c.is_uppercase()))
+    }
+
+    fn send_now(events: &[KeyEvent]) -> Result<(), String> {
+        let inputs: Vec<INPUT> = events.iter().map(input).collect();
+        // SAFETY: a valid array of INPUT structures and its length.
+        let sent = unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            )
+        };
+        if sent as usize != inputs.len() {
+            return Err(
+                "Windows did not take the input: the sign-in or lock screen has the keyboard"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Waits until the window with the keyboard has read what was sent:
+    /// it answers a message only between reading others. Twice, as the
+    /// first answer can come just before it reads the input.
+    fn wait_taken(gap: Duration) {
+        // SAFETY: plain window calls; the answer goes to a local.
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if !hwnd.is_null() {
+                let mut answer = 0usize;
+                for _ in 0..2 {
+                    SendMessageTimeoutW(
+                        hwnd,
+                        WM_NULL,
+                        0,
+                        0,
+                        SMTO_ABORTIFHUNG,
+                        TAKE_WAIT_MS,
+                        &mut answer,
+                    );
+                }
+            }
+        }
+        std::thread::sleep(gap);
+    }
+
+    /// A process's integrity level (the last part of its label's SID:
+    /// 0x2000 medium, 0x3000 high...). None when Windows won't say, as for
+    /// an administrator's process.
+    fn integrity(process: HANDLE) -> Option<u32> {
+        // SAFETY: the token is checked and closed; the buffer is aligned
+        // for TOKEN_MANDATORY_LABEL and its size passed in; the SID it
+        // points to lives in the buffer.
+        unsafe {
+            let mut token: HANDLE = null_mut();
+            if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+                return None;
+            }
+            let mut buf = [0u64; 16];
+            let mut len = 0u32;
+            let ok = GetTokenInformation(
+                token,
+                TokenIntegrityLevel,
+                buf.as_mut_ptr().cast(),
+                std::mem::size_of_val(&buf) as u32,
+                &mut len,
+            );
+            CloseHandle(token);
+            if ok == 0 {
+                return None;
+            }
+            let sid = (*buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+            let count = u32::from(*GetSidSubAuthorityCount(sid));
+            (count > 0).then(|| *GetSidSubAuthority(sid, count - 1))
+        }
+    }
+
+    /// Whether the window with the keyboard runs above the agent (as
+    /// administrator): Windows drops input sent to it without a word.
+    fn foreground_is_elevated() -> bool {
+        // SAFETY: plain window and process queries; the handle is closed.
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.is_null() {
+                return false;
+            }
+            let Some(own) = integrity(GetCurrentProcess()) else {
+                return false;
+            };
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if process.is_null() {
+                return true;
+            }
+            let theirs = integrity(process);
+            CloseHandle(process);
+            theirs.is_none_or(|level| level > own)
+        }
     }
 
     fn title(hwnd: HWND) -> String {
@@ -316,7 +537,9 @@ mod windows {
                 // SAFETY: plain window queries.
                 let (visible, ex) =
                     unsafe { (IsWindowVisible(h) != 0, GetWindowLongPtrW(h, GWL_EXSTYLE)) };
-                visible && ex as u32 & WS_EX_TOOLWINDOW == 0 && !cloaked(h)
+                // Windows that cannot take the keyboard (WinUI's popups,
+                // Notepad's key tips) are not ones to list.
+                visible && ex as u32 & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) == 0 && !cloaked(h)
             })
             .filter_map(|h| {
                 let title = title(h);
@@ -359,20 +582,20 @@ mod windows {
                 ShowWindow(hwnd, SW_RESTORE);
             }
             // Windows lets a program take the foreground only after input
-            // it sent itself: tap Alt first.
-            let alt = super::Key::Vk {
-                code: 0x12,
-                extended: false,
+            // it sent itself: tap Alt first, around an unassigned key so
+            // the window does not take it for its menu (or key tips).
+            let key = |code, down| KeyEvent {
+                key: Key::Vk {
+                    code,
+                    extended: false,
+                },
+                down,
             };
-            let _ = send(&[
-                KeyEvent {
-                    key: alt,
-                    down: true,
-                },
-                KeyEvent {
-                    key: alt,
-                    down: false,
-                },
+            let _ = send_now(&[
+                key(VK_MENU, true),
+                key(VK_MASK, true),
+                key(VK_MASK, false),
+                key(VK_MENU, false),
             ]);
             SetForegroundWindow(hwnd);
         }
@@ -484,5 +707,61 @@ mod tests {
             assert!(pair[0].down && !pair[1].down && pair[0].key == pair[1].key);
         }
         assert!(text("").is_empty());
+    }
+
+    #[test]
+    fn strokes_are_whole_characters_and_whole_chords() {
+        // Each character on its own, an emoji's two units together.
+        let ev = text("a😀\n");
+        let got: Vec<usize> = strokes(&ev).iter().map(|s| s.len()).collect();
+        assert_eq!(got, [2, 4, 2]);
+        assert_eq!(strokes(&ev).concat(), ev);
+        // A chord goes as one: Ctrl stays down around S.
+        let ev = chord(&keys(&["ctrl", "s"])).unwrap();
+        assert_eq!(strokes(&ev), [&ev[..]]);
+        assert!(strokes(&[]).is_empty());
+    }
+
+    #[test]
+    fn layout_keys_press_their_modifiers_around_the_key() {
+        let vk = |code| Key::Vk {
+            code,
+            extended: false,
+        };
+        let (shift, ctrl, alt, a) = (vk(0x10), vk(0x11), vk(0x12), vk(0x41));
+        let ev = |key, down| KeyEvent { key, down };
+        // VkKeyScanEx: 'a' is A; 'A' is Shift+A; AltGr is Ctrl+Alt.
+        assert_eq!(
+            layout_stroke(0x41, 0, false),
+            Some(vec![ev(a, true), ev(a, false)])
+        );
+        assert_eq!(
+            layout_stroke(0x41, 1, false),
+            Some(vec![
+                ev(shift, true),
+                ev(a, true),
+                ev(a, false),
+                ev(shift, false)
+            ])
+        );
+        assert_eq!(
+            layout_stroke(0x45, 6, false).unwrap(),
+            [
+                ev(ctrl, true),
+                ev(alt, true),
+                ev(vk(0x45), true),
+                ev(vk(0x45), false),
+                ev(alt, false),
+                ev(ctrl, false),
+            ]
+        );
+        // With Caps Lock on, a letter's Shift is the other way round.
+        assert_eq!(
+            layout_stroke(0x41, 1, true),
+            Some(vec![ev(a, true), ev(a, false)])
+        );
+        assert_eq!(layout_stroke(0x41, 0, true).unwrap().len(), 4);
+        // Kana, OEM-specific and other states: typed as characters instead.
+        assert_eq!(layout_stroke(0x41, 8, false), None);
     }
 }

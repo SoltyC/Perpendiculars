@@ -13,12 +13,14 @@ use perp_proto::{
     Channel, Hello, Incoming, Message, PROTOCOL_VERSION, Role, ShutdownMode, feature,
 };
 use perp_service::relay::Relay;
-use perp_service::session::{self, Guest, GuestInfo, Timing};
+use perp_service::session::{self, Guest, GuestInfo, ShutdownError, Timing};
 
 #[derive(Default)]
 struct FakeWindows {
     times: Mutex<Vec<i64>>,
     shutdowns: Mutex<Vec<ShutdownMode>>,
+    /// Someone is signed in: Windows refuses the service's shutdown.
+    someone_signed_in: bool,
 }
 
 impl Guest for FakeWindows {
@@ -37,8 +39,11 @@ impl Guest for FakeWindows {
         self.times.lock().unwrap().push(unix_ms);
         Ok(())
     }
-    fn shutdown(&self, mode: ShutdownMode) -> Result<(), String> {
+    fn shutdown(&self, mode: ShutdownMode) -> Result<(), ShutdownError> {
         self.shutdowns.lock().unwrap().push(mode);
+        if self.someone_signed_in {
+            return Err(ShutdownError::SomeoneSignedIn);
+        }
         Ok(())
     }
 }
@@ -190,6 +195,73 @@ fn display_requests_reach_the_agent() {
     link.stop();
 }
 
+/// With someone signed in, Windows refuses the service's shutdown (to the
+/// service, that is another user): the agent, in their session, starts it
+/// and the engine hears that it has.
+#[test]
+fn shuts_down_through_the_agent_when_someone_is_signed_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("agent.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let link = AgentLink::start(socket, quiet);
+    let relay = Arc::new(Relay::new());
+    let windows = Arc::new(FakeWindows {
+        someone_signed_in: true,
+        ..FakeWindows::default()
+    });
+    let timing = Timing {
+        hello_retry: Duration::from_millis(100),
+        info_refresh: Duration::from_secs(60),
+    };
+    {
+        let (relay, guest) = (relay.clone(), windows.clone());
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let reader = stream.try_clone().unwrap();
+            let _ = session::run(reader, stream, guest, &timing, Some(relay));
+        });
+    }
+    wait_for("the handshake", || link.state().connected);
+    let (service_end, agent_end) = std::os::unix::net::UnixStream::pair().unwrap();
+    {
+        let relay = relay.clone();
+        let writer = service_end.try_clone().unwrap();
+        std::thread::spawn(move || relay.serve_agent(service_end, Box::new(writer)));
+    }
+    let mut agent = Channel::new(agent_end);
+    agent
+        .send(
+            &Message::Hello(Hello {
+                protocol_version: PROTOCOL_VERSION,
+                role: Role::Guest,
+                software: "Perpendiculars Agent test".into(),
+                features: vec![feature::INPUT.into()],
+            }),
+            &[],
+        )
+        .unwrap();
+    wait_for("the agent", || link.has(feature::INPUT));
+
+    link.request_shutdown(ShutdownMode::PowerOff).unwrap();
+    loop {
+        match agent.recv().unwrap().message {
+            Incoming::Known(Message::Shutdown { mode }) => {
+                assert_eq!(mode, ShutdownMode::PowerOff);
+                break;
+            }
+            Incoming::Known(other) => panic!("the agent got {other:?}"),
+            Incoming::Unknown { .. } => {}
+        }
+    }
+    assert_eq!(*windows.shutdowns.lock().unwrap(), [ShutdownMode::PowerOff]);
+    assert!(!link.state().shutdown_started, "not until Windows says so");
+    agent.send(&Message::ShutdownStarted, &[]).unwrap();
+    wait_for("Windows to say it is shutting down", || {
+        link.state().shutdown_started
+    });
+    link.stop();
+}
+
 /// Guest tools that install updates into a folder, as Windows does.
 struct UpdatableWindows {
     dir: std::path::PathBuf,
@@ -206,7 +278,7 @@ impl Guest for UpdatableWindows {
     fn set_time(&self, _: i64) -> Result<(), String> {
         Ok(())
     }
-    fn shutdown(&self, _: ShutdownMode) -> Result<(), String> {
+    fn shutdown(&self, _: ShutdownMode) -> Result<(), ShutdownError> {
         Ok(())
     }
     fn update_tools(&self, files: &[(String, Vec<u8>)]) -> Result<(), String> {

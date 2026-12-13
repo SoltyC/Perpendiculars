@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use perp_clipboard::{ClipSync, LocalClipboard, is_clipboard_message};
 use perp_proto::{
     Channel, Hello, Incoming, MappedFolder, Message, OpenTarget, PROTOCOL_VERSION, Role,
-    SharedFolder, WindowsApp, encode, feature, negotiate,
+    SharedFolder, ShutdownMode, WindowsApp, encode, feature, negotiate,
 };
 
 use crate::apps::{PathError, ShareLocation, windows_path};
@@ -56,6 +56,9 @@ pub struct AgentState {
     pub tools_digest: Option<String>,
     /// The guest tools' answer to the last update: ok, and why not.
     pub tools_answer: Option<(bool, String)>,
+    /// Windows said it is shutting down, since the last
+    /// [`AgentLink::request_shutdown`].
+    pub shutdown_started: bool,
 }
 
 /// Why new guest tools were not installed.
@@ -285,6 +288,13 @@ impl AgentLink {
             return Err("the guest tools are not running in Windows".into());
         }
         self.inner.send(message, &[])
+    }
+
+    /// Asks Windows to shut down or restart; `state().shutdown_started`
+    /// turns true when it has begun.
+    pub fn request_shutdown(&self, mode: ShutdownMode) -> Result<(), String> {
+        lock(&self.inner.state).shutdown_started = false;
+        self.send(&Message::Shutdown { mode })
     }
 
     /// Sends new guest tools (file name, contents) and has Windows install
@@ -629,7 +639,10 @@ impl Inner {
             Message::Ping { seq } => {
                 let _ = self.send(&Message::Pong { seq }, &[]);
             }
-            Message::ShutdownStarted => log("guest tools: Windows is shutting down".into()),
+            Message::ShutdownStarted => {
+                lock(&self.state).shutdown_started = true;
+                log("guest tools: Windows is shutting down".into());
+            }
             Message::DisplayChanged {
                 width,
                 height,

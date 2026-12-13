@@ -27,18 +27,25 @@ struct ContentView: View {
                     ContentUnavailableView {
                         Label("No Windows VMs", systemImage: "macwindow")
                     } description: {
-                        Text("Create one from the Windows 11 ARM64 ISO.")
+                        Text("Install Windows 11 in one step: Perpendiculars gets it from Microsoft and sets it up.")
                     } actions: {
-                        Button("New Windows VM…") { library.showingNewVM = true }
+                        Button("Install Windows") { library.showingInstallWindows = true }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
+                        Button("Use an ISO…") { library.showingNewVM = true }
+                            .buttonStyle(.link)
                     }
                 }
             }
             .toolbar {
                 ToolbarItem {
-                    Button {
-                        library.showingNewVM = true
+                    Menu {
+                        Button("Install Windows…") { library.showingInstallWindows = true }
+                        Button("New VM from an ISO…") { library.showingNewVM = true }
                     } label: {
                         Label("New VM", systemImage: "plus")
+                    } primaryAction: {
+                        library.showingInstallWindows = true
                     }
                 }
             }
@@ -52,6 +59,10 @@ struct ContentView: View {
         }
         .sheet(isPresented: $library.showingNewVM) {
             NewVMSheet()
+                .environmentObject(library)
+        }
+        .sheet(isPresented: $library.showingInstallWindows) {
+            InstallWindowsSheet()
                 .environmentObject(library)
         }
         .sheet(isPresented: $library.showingSetup) {

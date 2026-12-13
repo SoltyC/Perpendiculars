@@ -164,6 +164,104 @@ pub fn classify_windows_iso(files: &[String]) -> WindowsIsoKind {
     }
 }
 
+/// What an ISO is, for setting up a VM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IsoKind {
+    /// A Windows 11 installer for ARM64: what a VM installs from.
+    WindowsArm64,
+    /// A Windows installer for Intel/AMD: no use on Apple silicon.
+    WindowsX64,
+    /// Fedora's virtio-win, with the ARM64 Windows 11 network driver.
+    VirtioWin,
+    /// Anything else.
+    Other,
+}
+
+impl IsoKind {
+    pub fn slug(self) -> &'static str {
+        match self {
+            IsoKind::WindowsArm64 => "windows-arm64",
+            IsoKind::WindowsX64 => "windows-x64",
+            IsoKind::VirtioWin => "virtio-win",
+            IsoKind::Other => "other",
+        }
+    }
+}
+
+/// An ISO looked into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IsoInfo {
+    pub kind: IsoKind,
+    /// A Windows installer's display languages (`en-US`).
+    pub languages: Vec<String>,
+    /// A virtio-win ISO's ARM64 Windows 11 drivers ([`crate::drivers::WANTED`]
+    /// names), and those it lacks.
+    pub drivers: Vec<String>,
+    pub missing_drivers: Vec<String>,
+}
+
+/// The wanted drivers with a `<Driver>/w11/ARM64/` folder among `files`,
+/// and those without.
+pub fn arm64_drivers(files: &[String]) -> (Vec<String>, Vec<String>) {
+    let (mut found, mut missing) = (Vec::new(), Vec::new());
+    for (name, _) in crate::drivers::WANTED {
+        let prefix = format!("/{name}/w11/arm64/").to_ascii_lowercase();
+        if files
+            .iter()
+            .any(|f| f.to_ascii_lowercase().starts_with(&prefix))
+        {
+            found.push(name.to_string());
+        } else {
+            missing.push(name.to_string());
+        }
+    }
+    (found, missing)
+}
+
+/// What `files` (an ISO's, as [`list_files`] gives them) make it.
+pub fn classify(files: &[String]) -> IsoKind {
+    match classify_windows_iso(files) {
+        WindowsIsoKind::Arm64 => IsoKind::WindowsArm64,
+        WindowsIsoKind::X64 => IsoKind::WindowsX64,
+        WindowsIsoKind::Unknown => {
+            let (found, _) = arm64_drivers(files);
+            if found.iter().any(|d| d == "NetKVM") {
+                IsoKind::VirtioWin
+            } else {
+                IsoKind::Other
+            }
+        }
+    }
+}
+
+/// Looks into the ISO at `iso`.
+pub fn inspect(iso: &Path) -> Result<IsoInfo, DriverError> {
+    let files = list_files(iso)?;
+    let kind = classify(&files);
+    let mut info = IsoInfo {
+        kind,
+        languages: Vec::new(),
+        drivers: Vec::new(),
+        missing_drivers: Vec::new(),
+    };
+    match kind {
+        IsoKind::WindowsArm64 | IsoKind::WindowsX64 => {
+            if let Some(ini) = files
+                .iter()
+                .find(|f| f.eq_ignore_ascii_case("/sources/lang.ini"))
+                && let Ok(bytes) = read_file(iso, ini)
+            {
+                info.languages = ui_languages(&String::from_utf8_lossy(&bytes));
+            }
+        }
+        IsoKind::VirtioWin => {
+            (info.drivers, info.missing_drivers) = arm64_drivers(&files);
+        }
+        IsoKind::Other => {}
+    }
+    Ok(info)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,6 +284,34 @@ mod tests {
             classify_windows_iso(&v(&["/readme.txt"])),
             WindowsIsoKind::Unknown
         );
+    }
+
+    #[test]
+    fn tells_windows_from_drivers() {
+        assert_eq!(
+            classify(&v(&["/efi/boot/bootaa64.efi", "/sources/install.wim"])),
+            IsoKind::WindowsArm64
+        );
+        assert_eq!(
+            classify(&v(&["/EFI/BOOT/BOOTX64.EFI", "/sources/install.wim"])),
+            IsoKind::WindowsX64
+        );
+        let virtio = v(&[
+            "/NetKVM/w11/ARM64/netkvm.inf",
+            "/NetKVM/w11/amd64/netkvm.inf",
+            "/vioserial/w11/ARM64/vioser.inf",
+            "/viostor/w10/ARM64/viostor.inf",
+        ]);
+        assert_eq!(classify(&virtio), IsoKind::VirtioWin);
+        let (found, missing) = arm64_drivers(&virtio);
+        assert_eq!(found, ["NetKVM", "vioserial"]);
+        assert!(missing.contains(&"viostor".to_string()), "w10 only");
+        // Drivers, but no ARM64 network driver: not what a VM needs.
+        assert_eq!(
+            classify(&v(&["/NetKVM/w11/amd64/netkvm.inf"])),
+            IsoKind::Other
+        );
+        assert_eq!(classify(&v(&["/readme.txt"])), IsoKind::Other);
     }
 
     #[test]

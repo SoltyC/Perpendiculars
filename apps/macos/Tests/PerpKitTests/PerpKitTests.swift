@@ -127,6 +127,71 @@ final class PerpKitTests: XCTestCase {
         XCTAssertEqual(vms[1].discs, ["installer", "setup", "drivers"])
     }
 
+    /// As `perpctl isos --json` prints it.
+    func testFindsWindowsAndDrivers() throws {
+        let json = """
+        {
+          "download_dir": "/Users/me/Library/Application Support/Perpendiculars/Downloads",
+          "isos": [
+            {"path": "/Users/me/Downloads/Win11_24H2_English_x64.iso", "kind": "windows-x64",
+             "size_bytes": 6000000000, "modified": 1800000300, "languages": ["en-US"]},
+            {"path": "/Users/me/Downloads/Win11_24H2_EnglishInternational_Arm64.iso", "kind": "windows-arm64",
+             "size_bytes": 5800000000, "modified": 1800000200, "languages": ["en-GB"]},
+            {"path": "/Users/me/Library/Application Support/Perpendiculars/Downloads/virtio-win.iso",
+             "kind": "virtio-win", "size_bytes": 700000000, "modified": 1800000100,
+             "drivers": ["NetKVM", "vioserial"], "missing_drivers": ["viofs"]},
+            {"path": "/Users/me/Downloads/broken.iso", "kind": "other", "size_bytes": 12,
+             "modified": 1800000000, "error": "hdiutil failed"}
+          ]
+        }
+        """
+        let found = try PerpJSON.decoder().decode(FoundISOs.self, from: Data(json.utf8))
+        XCTAssertEqual(found.windows?.url.lastPathComponent, "Win11_24H2_EnglishInternational_Arm64.iso")
+        XCTAssertEqual(found.windows?.languages ?? [], ["en-GB"])
+        XCTAssertEqual(found.drivers?.drivers ?? [], ["NetKVM", "vioserial"])
+        XCTAssertNil(found.onlyX64Windows, "an ARM64 one is there")
+        XCTAssertEqual(found.isos.last?.error, "hdiutil failed")
+
+        let onlyX64 = try PerpJSON.decoder().decode(FoundISOs.self, from: Data("""
+        {"download_dir": "/d", "isos": [{"path": "/x.iso", "kind": "windows-x64", "size_bytes": 1, "modified": 1}]}
+        """.utf8))
+        XCTAssertNil(onlyX64.windows)
+        XCTAssertEqual(onlyX64.onlyX64Windows?.path, "/x.iso")
+    }
+
+    func testTakesOnlyMicrosoftsWindowsDownload() {
+        let link = URL(string: "https://software.download.prss.microsoft.com/dbazure/Win11_24H2_English_Arm64.iso?t=abc&e=1800000000&h=xyz")!
+        XCTAssertTrue(WindowsSources.isWindowsDownload(link))
+        XCTAssertEqual(WindowsSources.fileName(for: link), "Win11_24H2_English_Arm64.iso")
+        // Not Microsoft's, not HTTPS, not an ISO.
+        XCTAssertFalse(WindowsSources.isWindowsDownload(URL(string: "https://example.com/Win11_Arm64.iso")!))
+        XCTAssertFalse(WindowsSources.isWindowsDownload(URL(string: "https://microsoft.com.example.com/Win11.iso")!))
+        XCTAssertFalse(WindowsSources.isWindowsDownload(URL(string: "http://software.download.prss.microsoft.com/Win11.iso")!))
+        XCTAssertFalse(WindowsSources.isWindowsDownload(URL(string: "https://www.microsoft.com/software-download/windows11arm64")!))
+        XCTAssertTrue(WindowsSources.isMicrosoftHost("www.microsoft.com"))
+        XCTAssertFalse(WindowsSources.isMicrosoftHost("notmicrosoft.com"))
+        XCTAssertEqual(WindowsSources.fileName(for: URL(string: "https://x.microsoft.com/download")!), "Win11_Arm64.iso")
+        XCTAssertEqual(WindowsSources.fileName(for: URL(string: "https://x.microsoft.com/.iso")!), "Win11_Arm64.iso")
+    }
+
+    func testNamesWhatIsNew() {
+        let folder = URL(fileURLWithPath: "/Users/me/Downloads")
+        let taken: Set<String> = ["/Users/me/Downloads/Win11.iso", "/Users/me/Downloads/Win11 2.iso"]
+        XCTAssertEqual(WindowsSources.freeFile("Win11.iso", in: folder) { taken.contains($0.path) }.lastPathComponent,
+                       "Win11 3.iso")
+        XCTAssertEqual(WindowsSources.freeFile("Other.iso", in: folder) { taken.contains($0.path) }.lastPathComponent,
+                       "Other.iso")
+        XCTAssertEqual(freeVMName(taken: []), "Windows 11")
+        XCTAssertEqual(freeVMName(taken: ["windows 11", "Windows 11 2"]), "Windows 11 3")
+    }
+
+    func testSpaceForWindows() {
+        let installed = WindowsSources.installedBytes
+        XCTAssertEqual(WindowsSources.spaceNeeded(downloadingWindows: false, downloadingDrivers: false), installed)
+        XCTAssertEqual(WindowsSources.spaceNeeded(downloadingWindows: true, downloadingDrivers: true),
+                       installed + WindowsSources.windowsBytes + WindowsSources.driversBytes)
+    }
+
     func testCreateArguments() {
         var r = CreateRequest()
         XCTAssertFalse(r.isComplete)

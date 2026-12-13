@@ -17,6 +17,8 @@ final class Library: ObservableObject {
     @Published private(set) var busy: Set<String> = []
     @Published private(set) var screens: [String: NSImage] = [:]
     @Published var showingNewVM = false
+    /// The one-click "Install Windows" sheet.
+    @Published var showingInstallWindows = false
     /// This Mac's limits for VM settings.
     @Published private(set) var host: HostSummary?
     /// What this Mac has and lacks (QEMU, swtpm, Samba, ...).
@@ -36,6 +38,11 @@ final class Library: ObservableObject {
         }
         Task {
             await refresh()
+            // The installer opens the app with this to go straight on to
+            // Windows.
+            if perpctl != nil && CommandLine.arguments.contains("--install-windows") {
+                showingInstallWindows = true
+            }
             host = try? await perpctl?.info()
             await checkSetup()
         }

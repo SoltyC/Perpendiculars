@@ -190,7 +190,10 @@ Exit criteria:
 **Goal:** something we can recommend to non-technical users.
 
 Work:
-- Setup Assistant v2: one click from "I have nothing" to a Windows desktop,
+- Setup Assistant v2: one click from "I have nothing" to a Windows desktop
+  (built: **Install Windows** finds the ISOs on the Mac or downloads them,
+  Windows through Microsoft's own page in the app, then creates and starts
+  the VM; `install.sh` installs the app itself in one command),
   progress and time estimates (built: four steps from Windows' restarts,
   minutes so far against the usual 25–30), clear licence-key step (built:
   the generic key without one), recovery from failed installs (noticing

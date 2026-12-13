@@ -29,6 +29,24 @@ in a window:
 
 You need an Apple silicon Mac with macOS 14 or later.
 
+**In one step.** Once a release is published, this installs the app into
+Applications (checking the download against the release's `SHA256SUMS`)
+and opens it on **Install Windows**:
+
+```bash
+curl -fsSL https://github.com/SoltyC/Perpendiculars/releases/latest/download/install.sh | bash
+```
+
+**Install Windows** then does the rest with one button. It uses a Windows 11
+ARM64 ISO and the virtio-win drivers ISO already in Downloads or on the
+Desktop, or gets them: the drivers from the Fedora virtio-win project, and
+Windows from Microsoft's own download page, shown inside the app, where you
+choose the language and press Download. Perpendiculars never ships or
+hosts Windows. Then it makes the VM, starts it and Windows installs by
+itself in its window. **Other Options…** (or **File → New Windows VM…**)
+lets you choose the ISOs, the edition, a product key and the VM's size
+yourself. `perpctl isos` lists the ISOs it would use.
+
 **The app.** Each green CI run (the repository's **Actions** tab) offers a
 `perpendiculars-preview` download with `Perpendiculars.zip`: the app with
 `perpctl`, the engine, the Windows guest tools, our own UEFI firmware (with
@@ -41,8 +59,9 @@ notarized yet, so after unzipping, clear the download flag once:
 xattr -dr com.apple.quarantine Perpendiculars.app
 ```
 
-Then open it, choose **New Windows VM**, pick the Windows 11 ARM64 ISO
-(and the virtio-win ISO for drivers) and press **Start**. Windows opens in
+Then open it and press **Install Windows**, or choose **New Windows VM**,
+pick the Windows 11 ARM64 ISO (and the virtio-win ISO for drivers) and
+press **Start**. Windows opens in
 its own window: click into it to type and use the mouse. Keys go by their
 place on the keyboard, so Windows' own keyboard layout applies. Mac
 shortcuts work as on a Mac: Command-C, V, X, Z, A, S, F, T, W and the like

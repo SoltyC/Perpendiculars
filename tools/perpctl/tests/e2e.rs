@@ -996,3 +996,106 @@ fn suspends_and_resumes() {
     assert!(!text.contains("Resuming"), "{text}");
     env.ok(&["stop", "Sleepy", "--force"], None);
 }
+
+/// `perpctl isos` tells a Windows ARM64 installer, an x64 one and the
+/// drivers disc apart, in Downloads and in the app's downloads folder.
+#[test]
+fn finds_windows_and_driver_isos() {
+    if !have("xorriso") {
+        eprintln!("skipping: needs xorriso to make ISO images");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let home = base.join("mac-home");
+    let downloads = home.join("Downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    let perp_home = base.join("perp");
+    let app_downloads = perp_home.join("Downloads");
+    std::fs::create_dir_all(&app_downloads).unwrap();
+
+    make_iso(
+        &base.join("win"),
+        &[
+            ("efi/boot/bootaa64.efi", "x"),
+            ("sources/install.wim", "x"),
+            (
+                "sources/lang.ini",
+                "[Available UI Languages]\r\nen-gb = 3\r\n",
+            ),
+        ],
+        &downloads.join("Win11_24H2_EnglishInternational_Arm64.iso"),
+    );
+    make_iso(
+        &base.join("x64"),
+        &[("efi/boot/bootx64.efi", "x"), ("sources/install.wim", "x")],
+        &downloads.join("Win11_24H2_English_x64.iso"),
+    );
+    make_iso(
+        &base.join("virtio"),
+        &[
+            ("NetKVM/w11/ARM64/netkvm.inf", "x"),
+            ("vioserial/w11/ARM64/vioser.inf", "x"),
+        ],
+        &app_downloads.join("virtio-win.iso"),
+    );
+    std::fs::write(downloads.join("notes.txt"), "not an ISO").unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_perpctl"))
+        .args(["isos", "--json"])
+        .env("HOME", &home)
+        .env("PERP_HOME", &perp_home)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let found: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        found["download_dir"].as_str().unwrap(),
+        app_downloads.to_str().unwrap()
+    );
+    let isos = found["isos"].as_array().unwrap();
+    assert_eq!(isos.len(), 3, "{found:#}");
+    let by_kind = |kind: &str| {
+        isos.iter()
+            .find(|i| i["kind"] == kind)
+            .unwrap_or_else(|| panic!("no {kind} in {found:#}"))
+    };
+    let win = by_kind("windows-arm64");
+    assert!(
+        win["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("EnglishInternational_Arm64.iso")
+    );
+    assert_eq!(win["languages"], serde_json::json!(["en-GB"]));
+    assert!(win["size_bytes"].as_u64().unwrap() > 0);
+    by_kind("windows-x64");
+    let drivers = by_kind("virtio-win");
+    assert_eq!(
+        drivers["drivers"],
+        serde_json::json!(["NetKVM", "vioserial"])
+    );
+    assert!(
+        drivers["missing_drivers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d == "viostor")
+    );
+
+    // A file named on the command line, and the words for people.
+    let out = Command::new(env!("CARGO_BIN_EXE_perpctl"))
+        .arg("isos")
+        .arg(app_downloads.join("virtio-win.iso"))
+        .env("HOME", &home)
+        .env("PERP_HOME", &perp_home)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("Drivers (virtio-win: 2 ARM64)"), "{text}");
+    assert!(!text.contains("Windows 11"), "{text}");
+}

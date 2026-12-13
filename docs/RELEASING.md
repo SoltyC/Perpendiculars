@@ -16,8 +16,13 @@ command-line `perpendiculars-preview.tar.gz`. A tag makes them a release.
 4. CI makes a **draft** release with the disk image, the app as a zip, the
    command-line preview, the source archives of every bundled package
    (QEMU, swtpm, Samba and their libraries: the GPL wants them beside the
-   binaries) and `SHA256SUMS`.
+   binaries), `install.sh` and `SHA256SUMS`.
 5. Write the notes (what is new, what is known not to work), then publish.
+   Once it is published (not a draft, not a pre-release),
+   `curl -fsSL https://github.com/SoltyC/Perpendiculars/releases/latest/download/install.sh | bash`
+   installs it: the script takes the newest release's `SHA256SUMS`,
+   downloads the disk image named there, checks it, and copies the app
+   into Applications. Try it on a Mac before announcing the release.
 
 Never attach Windows images, product keys or anything else from Microsoft
 other than the public Secure Boot certificates already in the firmware

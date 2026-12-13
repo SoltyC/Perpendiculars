@@ -28,6 +28,16 @@ pub fn library_dir() -> PathBuf {
     }
 }
 
+/// Where the app keeps what it downloads for VMs (the drivers ISO, and a
+/// Windows ISO saved there): beside the VM library.
+pub fn downloads_dir() -> PathBuf {
+    let library = library_dir();
+    library
+        .parent()
+        .map(|p| p.join("Downloads"))
+        .unwrap_or_else(|| library.join("Downloads"))
+}
+
 /// Folder for sockets and pid files of running VMs.
 ///
 /// Unix socket paths are limited to 104 bytes on macOS, and VM bundles live

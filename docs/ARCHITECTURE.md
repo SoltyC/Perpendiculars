@@ -124,8 +124,11 @@ perpendiculars/
 
 ### Setup Assistant (the "first five minutes")
 1. Detect the chip and its capabilities (see §8) and explain what will work.
-2. Get Windows: link to Microsoft's official Windows 11 ARM64 ISO download, or
-   let the user pick an ISO they already have. Verify it is an ARM64 image.
+2. Get Windows: Microsoft's official Windows 11 ARM64 download page, shown
+   in the app (the user picks the language and presses Download; the app
+   takes the ISO link the page gives and downloads it), or an ISO already
+   on the Mac (`perpctl isos` finds it). Verify it is an ARM64 image. The
+   virtio-win drivers ISO comes from the Fedora project the same way.
 3. Ask for edition, account name, password, optional product key (stored in
    the Keychain, never sent anywhere but the VM) and language.
 4. Generate an `autounattend.xml` and a small secondary ISO containing it and

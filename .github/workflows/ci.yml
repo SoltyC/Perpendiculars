@@ -45,7 +45,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - name: Shell scripts parse
-        run: for f in spikes/stage0/*.sh tools/perp-probe/build.sh tools/firmware/build-edk2.sh apps/macos/build-app.sh tools/release/sign-macos.sh tools/release/make-dmg.sh; do bash -n "$f"; done
+        run: for f in spikes/stage0/*.sh tools/perp-probe/build.sh tools/firmware/build-edk2.sh apps/macos/build-app.sh tools/release/sign-macos.sh tools/release/make-dmg.sh tools/release/install.sh; do bash -n "$f"; done
       - run: python3 -m py_compile tools/bundle/bundle-macos-tools.py
       - name: Every Rust crate has a licence we accept
         run: |
@@ -487,6 +487,17 @@ jobs:
           src/tools/release/sign-macos.sh Perpendiculars.app
           ditto -c -k --keepParent Perpendiculars.app Perpendiculars.zip
           src/tools/release/make-dmg.sh Perpendiculars.app "Perpendiculars-$version.dmg"
+      # The one-step installer, from the disk image just made, as a person
+      # would run it (into a folder of its own rather than /Applications).
+      - name: Install from the disk image
+        run: |
+          cp src/tools/release/install.sh .
+          (shasum -a 256 Perpendiculars-*.dmg | sed 's/ \*/  /') > SHA256SUMS
+          ./install.sh --dmg Perpendiculars-*.dmg --dir installed --no-open
+          ./install.sh --dmg Perpendiculars-*.dmg --dir installed --no-open
+          installed/Perpendiculars.app/Contents/MacOS/perpctl --version
+          codesign --verify --deep --strict installed/Perpendiculars.app
+          rm -rf installed SHA256SUMS
       # Best effort: GitHub's Macs cannot use Hypervisor.framework, so the VM
       # is emulated and only gets as far as the firmware.
       - name: Screenshots of the app with a running VM
@@ -524,6 +535,7 @@ jobs:
             perpendiculars-preview.tar.gz
             Perpendiculars.zip
             Perpendiculars-*.dmg
+            install.sh
 
   # A tag like v0.1.0 makes a draft release with the disk image, the
   # command-line preview and the sources of everything bundled.

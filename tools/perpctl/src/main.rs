@@ -14,6 +14,7 @@ use std::time::Duration;
 
 mod diagnose;
 mod doctor;
+mod isos;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
@@ -52,6 +53,15 @@ enum Cmd {
     /// Show what this Mac supports and which tools Perpendiculars found.
     Info {
         /// Machine-readable output: this Mac's limits and VM defaults.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the Windows installers and driver discs on this Mac (in
+    /// Downloads, on the Desktop and in the app's downloads folder).
+    Isos {
+        /// Files or folders to look in instead.
+        paths: Vec<PathBuf>,
+        /// Machine-readable output (for the app).
         #[arg(long)]
         json: bool,
     },
@@ -494,6 +504,19 @@ fn run(cli: Cli) -> Result<()> {
             if !doctor::print(&checks) {
                 std::process::exit(1);
             }
+            Ok(())
+        }
+        Cmd::Isos { paths, json } => {
+            let places = if paths.is_empty() {
+                isos::default_places()
+            } else {
+                paths
+            };
+            let found = isos::find(&places);
+            if json {
+                return print_json(&found);
+            }
+            isos::print(&found);
             Ok(())
         }
         Cmd::Info { json: false } => info(),

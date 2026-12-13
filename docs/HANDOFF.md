@@ -848,6 +848,44 @@ owner's M4 test report doc either): ask the owner.
       side without an MCP client. `perp_client::pick_window` is shared
       with perp-mcp.
 
+11. **One-click install** (the owner: "I want you to create a one click
+    install"; asked, they chose both the app and Windows, with Windows
+    from Microsoft's page in the app). The pieces:
+    - `perpctl isos [PATHS] [--json]` (`tools/perpctl/src/isos.rs`) lists
+      the ISOs in ~/Downloads, ~/Desktop and `~/Library/Application
+      Support/Perpendiculars/Downloads` (or the paths given), newest
+      first, each classed by `perp_unattend::iso::inspect` as
+      `windows-arm64`, `windows-x64`, `virtio-win` (with the ARM64
+      drivers it holds and lacks) or `other`, with Windows' languages.
+    - The app's **Install Windows** sheet (`InstallWindowsSheet.swift`):
+      account, password, share-home; then it uses the newest ISOs found
+      or downloads them (`FileDownload.swift`: URLSession with resume on
+      Retry, the Mac kept awake). Drivers come from Fedora's stable
+      `virtio-win.iso`; Windows from Microsoft's page in a WKWebView
+      (`MicrosoftDownloadView.swift`, no stored cookies), which stays on
+      microsoft.com hosts and hands over only an HTTPS `.iso` link on a
+      Microsoft host (`WindowsSources.isWindowsDownload`). Downloads are
+      checked with `perpctl isos FILE` before use, then it creates
+      "Windows 11" (or "Windows 11 2", ...), starts it and opens its
+      window. Expired Microsoft links (HTTP 403/410) offer "Get a New
+      Link". Empty state, toolbar (+ menu) and File → Install Windows…
+      (⇧⌘N) open it; `--install-windows` on the command line too.
+      **Other Options…** opens the old New VM sheet.
+    - `tools/release/install.sh`: checks the Mac (Apple silicon, macOS
+      14+), takes the latest (or `--version`) release's `SHA256SUMS`,
+      downloads and checks the disk image named there (or `--dmg FILE`),
+      refuses while the installed app or its VMs run, swaps the app into
+      /Applications (~/Applications if not writable), verifies its
+      signature, links perpctl into /usr/local/bin when writable, and
+      opens the app on Install Windows when there are no VMs. It is a
+      release asset; CI installs from the fresh disk image twice
+      (`--dir installed --no-open`). With no release published yet it
+      says so and points at the README.
+    - Not run on a Mac yet: the Swift side builds and is tested only in
+      macOS CI. CHECKLIST 3c has rows for both. Microsoft's page may
+      change; if the Download button stops being caught, look at what
+      URL it leads to (`isWindowsDownload`).
+
 ## Where CI stands at handoff
 
 - 7313d27 (the fifth session's sandbox work, ADR 0006 step 2, perpctl

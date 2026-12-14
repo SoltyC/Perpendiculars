@@ -11,7 +11,7 @@ macOS's own) into OUT_DIR:
 
     bin/qemu-system-aarch64  bin/swtpm  bin/smbd  bin/pdbedit
     bin/samba-dcerpcd  bin/rpcd_*   (Samba's RPC server, for share lists)
-    lib/*.dylib              share/qemu/ (QEMU's data, without firmware)
+    lib/*.dylib              share/qemu/ (QEMU's data, with its aarch64 UEFI firmware)
     SOURCES.txt              each Homebrew package, version and licence
     licenses/<package>/      the licence files each package ships
     licenses/packages.txt    the package names (to fetch their sources)
@@ -178,11 +178,20 @@ def main():
             packages.add(package)
     ents[os.path.join(out, "bin", "qemu-system-aarch64")].update(HYPERVISOR | AUDIO_INPUT)
 
-    # QEMU's data (keymaps, option ROMs), without the big firmware images:
-    # Perpendiculars brings its own firmware.
+    # QEMU's data (keymaps, option ROMs), without the big firmware images
+    # but its aarch64 UEFI firmware: Perpendiculars brings its own, which
+    # hangs under Hypervisor.framework for now (docs/HANDOFF.md), so the
+    # engine starts VMs with QEMU's there (engine/qemu/src/tools.rs).
     qemu_share = os.path.join(own_qemu or prefix, "share", "qemu")
-    shutil.copytree(os.path.realpath(qemu_share), os.path.join(out, "share", "qemu"),
-                    ignore=shutil.ignore_patterns("edk2-*", "*.fd", "firmware"))
+    keep = {"edk2-aarch64-code.fd", "edk2-aarch64-vars.fd", "edk2-arm-vars.fd"}
+    drop = shutil.ignore_patterns("edk2-*", "*.fd", "firmware")
+
+    def ignore(folder, names):
+        return {n for n in drop(folder, names) if n not in keep}
+
+    shutil.copytree(os.path.realpath(qemu_share), os.path.join(out, "share", "qemu"), ignore=ignore)
+    if not os.path.isfile(os.path.join(out, "share", "qemu", "edk2-aarch64-code.fd")):
+        sys.exit(f"QEMU's edk2-aarch64-code.fd is not in {qemu_share}")
 
     # QEMU's loadable modules, if this build has them (found at ../lib/qemu).
     qemu_exe = todo[0][0]

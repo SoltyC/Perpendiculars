@@ -33,6 +33,14 @@ run on real Apple hardware yet. Everything so far is verified on Linux
   `spikes/stage0/results/m4-air-macos27.md` and the owner's "Perpendiculars
   M4 test report" doc. Six bugs found there are fixed (commits bbcff72,
   2445f77, 6940473, 090ce1e, a075b6a, b6d293e).
+- **Until the blocker below is fixed, Macs use QEMU's firmware** (seventh
+  session, for the 0.1.0 release): under Hypervisor.framework the engine
+  picks QEMU's own EDK2 (bundled in the app's `share/qemu` since then)
+  before ours, and every answer file sets Setup's `LabConfig
+  BypassSecureBootCheck`, the setup that reached the desktop on the M4.
+  Secure Boot is off in Windows. Once ours boots under HVF, delete
+  `own_firmware_first`'s HVF case (`engine/qemu/src/tools.rs`);
+  `PERP_OWN_FIRMWARE=1` tries ours meanwhile.
 - **The blocker:** our own EDK2 202608 firmware hangs at "Start boot
   option" under HVF (it never gets a timer interrupt; QEMU's stock 202408
   build does), so Windows ran without Secure Boot, with Setup's check
@@ -953,6 +961,20 @@ driven through `perp-mcp` and `perpctl`. Results are in
      macOS CI. CHECKLIST 3c has rows for both. Microsoft's page may
      change; if the Download button stops being caught, look at what
      URL it leads to (`isWindowsDownload`).
+
+2. **0.1.0 boots on a Mac** (the owner chose this over holding the
+   release). The app used only our firmware, which hangs under HVF, so
+   Install Windows could not have worked on any Mac. Now: `QemuTools::
+   discover` puts QEMU's firmware first under HVF (`own_firmware_first`,
+   `PERP_OWN_FIRMWARE=1|0` to override); `bundle-macos-tools.py` keeps
+   QEMU's `edk2-aarch64-code.fd` and vars (it dropped all firmware
+   before) and fails without them; the answer file's windowsPE pass adds
+   `BypassSecureBootCheck`; `doctor` explains the firmware warning;
+   CI's preview job checks the installed app's `perpctl info` names
+   `Resources/share/qemu/edk2-aarch64-code.fd`. Release from a phone:
+   the release job adds its files to a release made on GitHub's website
+   (RELEASING.md). Not run on a Mac: a fresh install from the release
+   (CHECKLIST 3c).
 
 ## Where CI stands at handoff
 

@@ -257,7 +257,19 @@ impl UnattendOptions {
         write_locales(w, locale, "      ");
         w.push_str("    </component>\n");
         let _ = writeln!(w, "    {}", c("Microsoft-Windows-Setup"));
+        // Setup refuses a PC without Secure Boot. On Apple silicon the VM
+        // starts with QEMU's own firmware, which has none, until ours stops
+        // hanging under Hypervisor.framework (docs/HANDOFF.md, "The
+        // blocker"); Microsoft's LabConfig switch lets Setup carry on. With
+        // our firmware Secure Boot is on and the check passes anyway.
         w.push_str(concat!(
+            "      <RunSynchronous>\n",
+            "        <RunSynchronousCommand wcm:action=\"add\">\n",
+            "          <Order>1</Order>\n",
+            "          <Description>Install on firmware without Secure Boot</Description>\n",
+            "          <Path>reg.exe add HKLM\\SYSTEM\\Setup\\LabConfig /v BypassSecureBootCheck /t REG_DWORD /d 1 /f</Path>\n",
+            "        </RunSynchronousCommand>\n",
+            "      </RunSynchronous>\n",
             "      <DiskConfiguration>\n",
             "        <Disk wcm:action=\"add\">\n",
             "          <DiskID>0</DiskID>\n",
@@ -604,6 +616,13 @@ mod tests {
         assert_eq!(texts(&xml, "MetaData/Value"), vec!["Windows 11 Pro"]);
         assert_eq!(texts(&xml, "LocalAccount/Name"), vec!["Ada"]);
         assert_eq!(texts(&xml, "ComputerName"), vec!["WINDOWS-11"]);
+        // Setup goes on without Secure Boot (QEMU's firmware on Apple silicon).
+        let commands = texts(&xml, "RunSynchronousCommand/Path");
+        assert!(
+            commands
+                .iter()
+                .any(|c| c.contains("LabConfig") && c.contains("BypassSecureBootCheck"))
+        );
         // No key given: Pro's generic install key, so Setup asks nothing.
         assert_eq!(
             texts(&xml, "ProductKey/Key"),

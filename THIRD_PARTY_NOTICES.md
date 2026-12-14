@@ -54,6 +54,13 @@ TianoCore EDK2 by `tools/firmware/build-edk2.sh`, unmodified.
   PC's firmware does, enrolled with virt-firmware
   (https://gitlab.com/kraxel/virt-firmware).
 
+QEMU's own aarch64 EDK2 build (`edk2-aarch64-code.fd` and its variable
+store, from the QEMU release in `share/qemu/`) is bundled too, unchanged:
+on Apple silicon the engine uses it until ours starts under
+Hypervisor.framework. Same EDK2 licences; QEMU's source archive, among
+the release's source archives, includes the EDK2 sources it was built
+from.
+
 ## Rust crates
 
 `perpctl`, the engine and the guest tools are built with the crates listed

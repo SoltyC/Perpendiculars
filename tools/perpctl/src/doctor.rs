@@ -172,6 +172,22 @@ pub fn run(guest_tools_found: bool) -> Vec<Check> {
                         tools.firmware.code.display()
                     ),
                 )
+            } else if !perp_qemu::tools::own_firmware_first(
+                perp_qemu::Platform::detect().accelerator,
+                std::env::var("PERP_OWN_FIRMWARE").ok().as_deref(),
+            ) {
+                // Chosen on purpose: ours hangs under Hypervisor.framework.
+                check(
+                    "firmware",
+                    "UEFI firmware",
+                    Status::Warning,
+                    format!(
+                        "{}: QEMU's, without Secure Boot, so it is off in Windows (Windows 11 \
+                         installs anyway). Perpendiculars' own firmware, with Secure Boot, does \
+                         not start under Hypervisor.framework yet",
+                        tools.firmware.code.display()
+                    ),
+                )
             } else {
                 check(
                     "firmware",

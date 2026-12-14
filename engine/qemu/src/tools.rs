@@ -12,8 +12,16 @@
 //! keys enrolled. It is looked for in the app (`Contents/Resources/firmware`)
 //! and in a `firmware` folder beside the programs (the preview download).
 //! QEMU's own aarch64 firmware, which Homebrew ships, has no Secure Boot.
+//!
+//! Under Hypervisor.framework our firmware hangs at "Start boot option"
+//! (docs/HANDOFF.md, "The blocker"), so there QEMU's own comes first, the
+//! one the app bundles beside its QEMU, until ours is fixed: Windows then
+//! runs with Secure Boot off. `PERP_OWN_FIRMWARE=1` puts ours first anyway
+//! (the firmware bisect), `PERP_OWN_FIRMWARE=0` puts it last everywhere.
 
 use std::path::{Path, PathBuf};
+
+use crate::platform::{Accelerator, Platform};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Firmware {
@@ -52,7 +60,11 @@ impl QemuTools {
         let qemu =
             find_program("PERP_QEMU", "qemu-system-aarch64").ok_or(ToolsError::QemuNotFound)?;
         let swtpm = find_program("PERP_SWTPM", "swtpm");
-        let firmware = find_firmware(&qemu).ok_or(ToolsError::FirmwareNotFound)?;
+        let own_first = own_firmware_first(
+            Platform::detect().accelerator,
+            std::env::var("PERP_OWN_FIRMWARE").ok().as_deref(),
+        );
+        let firmware = find_firmware(&qemu, own_first).ok_or(ToolsError::FirmwareNotFound)?;
         Ok(Self {
             qemu,
             swtpm,
@@ -190,7 +202,18 @@ fn has_ms_keys(vars: &Path) -> bool {
     name.ends_with(".ms.fd") || name.ends_with("-ms.fd")
 }
 
-fn find_firmware(qemu: &Path) -> Option<Firmware> {
+/// Whether our own firmware is tried before QEMU's: not under
+/// Hypervisor.framework, where it hangs, unless `PERP_OWN_FIRMWARE`
+/// (`setting`) says otherwise.
+pub fn own_firmware_first(accelerator: Accelerator, setting: Option<&str>) -> bool {
+    match setting {
+        Some("1") => true,
+        Some("0") => false,
+        _ => accelerator != Accelerator::Hvf,
+    }
+}
+
+fn find_firmware(qemu: &Path, own_first: bool) -> Option<Firmware> {
     if let (Some(code), Some(vars)) = (
         std::env::var_os("PERP_FIRMWARE_CODE"),
         std::env::var_os("PERP_FIRMWARE_VARS"),
@@ -202,15 +225,19 @@ fn find_firmware(qemu: &Path) -> Option<Firmware> {
             vars_template,
         });
     }
-    let mut candidates: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
+    let mut own: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         for dir in own_firmware_dirs(&exe) {
-            candidates.push((
+            own.push((
                 dir.join(OWN_FIRMWARE_CODE),
                 dir.join(OWN_FIRMWARE_VARS),
                 true,
             ));
         }
+    }
+    let mut candidates: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
+    if own_first {
+        candidates.append(&mut own);
     }
     // QEMU's own share directory: <prefix>/bin/qemu → <prefix>/share/qemu.
     let real_qemu = std::fs::canonicalize(qemu).unwrap_or_else(|_| qemu.to_path_buf());
@@ -229,6 +256,7 @@ fn find_firmware(qemu: &Path) -> Option<Firmware> {
             candidates.push((share.join("edk2-aarch64-code.fd"), share.join(vars), false));
         }
     }
+    candidates.append(&mut own);
     candidates.extend([
         // Debian/Ubuntu: firmware with Microsoft keys enrolled, then plain.
         (
@@ -265,6 +293,38 @@ fn find_firmware(qemu: &Path) -> Option<Firmware> {
 
 #[cfg(test)]
 mod tests {
+    /// The app's layout: Resources/bin/qemu-system-aarch64 with QEMU's
+    /// firmware in Resources/share/qemu.
+    #[test]
+    fn finds_qemus_firmware_beside_qemu() {
+        if std::env::var_os("PERP_FIRMWARE_CODE").is_some() {
+            return; // an override wins, whatever is beside QEMU
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let share = dir.join("share/qemu");
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::create_dir_all(&share).unwrap();
+        let qemu = dir.join("bin/qemu-system-aarch64");
+        std::fs::write(&qemu, b"").unwrap();
+        std::fs::write(share.join("edk2-aarch64-code.fd"), b"").unwrap();
+        std::fs::write(share.join("edk2-arm-vars.fd"), b"").unwrap();
+        let fw = super::find_firmware(&qemu, false).unwrap();
+        assert_eq!(fw.code, share.join("edk2-aarch64-code.fd"));
+        assert_eq!(fw.vars_template, share.join("edk2-arm-vars.fd"));
+        assert!(!fw.secure_boot_keys);
+    }
+
+    #[test]
+    fn qemus_firmware_first_under_hvf() {
+        use super::{Accelerator, own_firmware_first};
+        assert!(!own_firmware_first(Accelerator::Hvf, None));
+        assert!(own_firmware_first(Accelerator::Hvf, Some("1")));
+        assert!(own_firmware_first(Accelerator::Tcg, None));
+        assert!(own_firmware_first(Accelerator::Kvm, Some("")));
+        assert!(!own_firmware_first(Accelerator::Tcg, Some("0")));
+    }
+
     #[test]
     fn reads_qemu_versions() {
         assert_eq!(

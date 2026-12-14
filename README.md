@@ -49,9 +49,10 @@ yourself. `perpctl isos` lists the ISOs it would use.
 
 **The app.** Each green CI run (the repository's **Actions** tab) offers a
 `perpendiculars-preview` download with `Perpendiculars.zip`: the app with
-`perpctl`, the engine, the Windows guest tools, our own UEFI firmware (with
-Secure Boot, which QEMU's firmware lacks), and QEMU, swtpm and Samba
-inside, so nothing else needs installing. (The same download has the
+`perpctl`, the engine, the Windows guest tools, UEFI firmware, and QEMU,
+swtpm and Samba inside, so nothing else needs installing. (Secure Boot is
+off in Windows for now: our own firmware, which has it, does not yet
+start under Hypervisor.framework, so on a Mac the VM uses QEMU's.) (The same download has the
 command-line tools with all of these beside them.) It is not
 notarized yet, so after unzipping, clear the download flag once:
 

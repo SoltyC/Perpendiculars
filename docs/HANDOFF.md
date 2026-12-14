@@ -978,6 +978,10 @@ driven through `perp-mcp` and `perpctl`. Results are in
 
 ## Where CI stands at handoff
 
+- d3d4078 (QEMU's firmware on Macs, release from the website): run
+  49187307072 all green; the preview job's installed app reports
+  `Resources/qemu/share/qemu/edk2-aarch64-code.fd`, Secure Boot off.
+  This is the commit for v0.1.0.
 - fb65080 (seventh session, one-click install, merged with the sixth's
   M4 fixes): run 49175436848 all green. The Swift for Install Windows
   compiles without warnings and the 26 PerpKit tests pass; the preview

@@ -20,6 +20,9 @@ command-line `perpendiculars-preview.tar.gz`. A tag makes them a release.
    that release (it is published already, so for the half hour CI takes
    `install.sh` says no release is ready yet). If no CI run starts for
    the tag, start one: Actions → CI → Run workflow, on the tag.
+   If a job hangs, cancel the run on its page (… → Cancel workflow) and
+   then Re-run failed jobs: the release job adds the files when it
+   finishes.
 4. CI makes a **draft** release with the disk image, the app as a zip, the
    command-line preview, the source archives of every bundled package
    (QEMU, swtpm, Samba and their libraries: the GPL wants them beside the

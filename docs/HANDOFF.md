@@ -35,8 +35,8 @@ run on real Apple hardware yet. Everything so far is verified on Linux
   2445f77, 6940473, 090ce1e, a075b6a, b6d293e).
 - **Until the blocker below is fixed, Macs use QEMU's firmware** (seventh
   session, for the 0.1.0 release): under Hypervisor.framework the engine
-  picks QEMU's own EDK2 (bundled in the app's `share/qemu` since then)
-  before ours, and every answer file sets Setup's `LabConfig
+  picks QEMU's own EDK2 (bundled in the app's
+  `Resources/qemu/share/qemu` since then) before ours, and every answer file sets Setup's `LabConfig
   BypassSecureBootCheck`, the setup that reached the desktop on the M4.
   Secure Boot is off in Windows. Once ours boots under HVF, delete
   `own_firmware_first`'s HVF case (`engine/qemu/src/tools.rs`);
@@ -971,7 +971,7 @@ driven through `perp-mcp` and `perpctl`. Results are in
    before) and fails without them; the answer file's windowsPE pass adds
    `BypassSecureBootCheck`; `doctor` explains the firmware warning;
    CI's preview job checks the installed app's `perpctl info` names
-   `Resources/share/qemu/edk2-aarch64-code.fd`. Release from a phone:
+   `Resources/qemu/share/qemu/edk2-aarch64-code.fd`. Release from a phone:
    the release job adds its files to a release made on GitHub's website
    (RELEASING.md). Not run on a Mac: a fresh install from the release
    (CHECKLIST 3c).

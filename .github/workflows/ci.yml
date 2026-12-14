@@ -499,7 +499,7 @@ jobs:
           # Under Hypervisor.framework the app uses QEMU's firmware, bundled
           # beside its QEMU (ours hangs there for now).
           PERP_ACCEL=hvf installed/Perpendiculars.app/Contents/MacOS/perpctl info | tee info.txt
-          grep -q "Resources/share/qemu/edk2-aarch64-code.fd" info.txt
+          grep -q "Resources/qemu/share/qemu/edk2-aarch64-code.fd" info.txt
           rm info.txt
           codesign --verify --deep --strict installed/Perpendiculars.app
           rm -rf installed SHA256SUMS

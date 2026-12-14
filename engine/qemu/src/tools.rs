@@ -293,8 +293,8 @@ fn find_firmware(qemu: &Path, own_first: bool) -> Option<Firmware> {
 
 #[cfg(test)]
 mod tests {
-    /// The app's layout: Resources/bin/qemu-system-aarch64 with QEMU's
-    /// firmware in Resources/share/qemu.
+    /// The app's layout: Resources/qemu/bin/qemu-system-aarch64 with QEMU's
+    /// firmware in Resources/qemu/share/qemu.
     #[test]
     fn finds_qemus_firmware_beside_qemu() {
         if std::env::var_os("PERP_FIRMWARE_CODE").is_some() {

@@ -13,6 +13,13 @@ command-line `perpendiculars-preview.tar.gz`. A tag makes them a release.
    from the commit you will tag (at least the install, the screen window,
    the guest tools and shared folders).
 3. Tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
+   Without a computer (from a phone), make the tag on GitHub's website
+   instead: Releases → Draft a new release → choose a tag → type `v0.1.0`
+   → "Create new tag on publish", target the branch to release, write
+   the notes and publish. CI then adds the disk image and the rest to
+   that release (it is published already, so for the half hour CI takes
+   `install.sh` says no release is ready yet). If no CI run starts for
+   the tag, start one: Actions → CI → Run workflow, on the tag.
 4. CI makes a **draft** release with the disk image, the app as a zip, the
    command-line preview, the source archives of every bundled package
    (QEMU, swtpm, Samba and their libraries: the GPL wants them beside the

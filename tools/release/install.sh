@@ -73,7 +73,7 @@ else
     if [ -n "$version" ]; then
       die "there is no release $version (https://github.com/$repo/releases)."
     fi
-    die "no release of Perpendiculars is published yet. Until there is, build it from source: see https://github.com/$repo#readme"
+    die "no release of Perpendiculars is ready yet (a new one can take half an hour to appear). Until then, build it from source: see https://github.com/$repo#readme"
   fi
   name=$(grep -E '  Perpendiculars-[0-9A-Za-z.+-]+\.dmg$' "$tmp/SHA256SUMS" | head -n 1 | sed 's/^[0-9a-f]*  //')
   [ -n "$name" ] || die "the release has no disk image."

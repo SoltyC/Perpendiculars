@@ -555,7 +555,10 @@ jobs:
         with:
           name: perpendiculars-sources
           path: sources
-      - name: Make the draft release
+      # A tag pushed with git gets a new draft release. A release made on
+      # GitHub's website (which creates the tag when it is published) gets
+      # these files added to it, and keeps its title and notes.
+      - name: Make the draft release, or add the files to the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -563,6 +566,10 @@ jobs:
           tar -czf "dist/perpendiculars-$TAG-third-party-sources.tar.gz" -C sources .
           (cd dist && sha256sum * > SHA256SUMS)
           cat dist/SHA256SUMS
-          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --draft \
-            --title "Perpendiculars ${TAG#v}" \
-            --notes "Draft: see docs/RELEASING.md for the checklist before publishing."
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --draft \
+              --title "Perpendiculars ${TAG#v}" \
+              --notes "Draft: see docs/RELEASING.md for the checklist before publishing."
+          fi

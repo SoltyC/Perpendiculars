@@ -978,6 +978,13 @@ driven through `perp-mcp` and `perpctl`. Results are in
 
 ## Where CI stands at handoff
 
+- v0.1.0 (374bd53, published from GitHub's website): run 49193105225
+  hung for 50 min in the macOS job's "Shared folders with Homebrew's
+  Samba" test: Homebrew's `samba-dcerpcd` could not bind port 135
+  (the same intermittent failure as run 48869562714) and the share-list
+  test then waited with no limit. Cancelled and re-run. 558893c adds
+  time limits (that step 10 min, the macOS jobs 45/120 min); the test
+  itself should get a deadline on its share-list wait.
 - d3d4078 (QEMU's firmware on Macs, release from the website): run
   49187307072 all green; the preview job's installed app reports
   `Resources/qemu/share/qemu/edk2-aarch64-code.fd`, Secure Boot off.
